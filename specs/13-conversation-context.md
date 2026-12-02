@@ -77,7 +77,7 @@ export async function buildHistoryFor(
 
 ### 自己的 assistant message（role='assistant' && agentId === currentAgentId）
 
-把 parts 数组按出现顺序处理。跨 run 历史只保留公开输出；`thinking` / `tool_use` / `tool_result` 一律丢。within-run 的工具调用链仍由 adapter 内部维护，本节只处理已经落库的历史消息。
+把 parts 数组按出现顺序处理。跨 Run 历史以公开输出为主。当前 Agent 的中断消息可携带尚未配对的工具调用，Provider 序列化前按 Spec 18 补中断结果。跨 Agent 输出继续使用公开文本和产物引用，正常完成的工具结果留在原 Run。
 
 收集：
 - `text` / `code` → 拼到 assistant content
@@ -365,3 +365,8 @@ compact 成功后，service 额外写一条 `role='system'` 的提示消息，�
 - Spec 05（adapter interface）：`AdapterInput.history` 字段在 spec 05 描述
 - Spec 06（orchestrator flow）：两条上下文注入路径**已分工、不重叠**——被 Orchestrator 分派的 sub-agent（`args.overridePrompt` 已设）跳过本 spec 的 `buildHistoryFor`，只用 spec 06 的 `buildSubAgentPrompt`（`<recent_conversation>` + pinned + artifacts + task）作唯一上下文；只有普通会话轮次（用户直发 / @mention）才走 `buildHistoryFor` 注入 `[名字]` 前缀历史。这同时守住了 spec 06「子 agent 不看完整群聊历史」的隔离原则
 - Spec 09（frontend）：pinned 消息的 UI 操作不变，本 spec 仅消费其结果
+
+
+## Spec 19 中断续接
+
+新顶层 Run 在没有更新的摘要或已完成顶层 Run 时，继承同 Agent 最近 aborted/paused/interrupted 检查点中本轮新增的 assistant/tool 序列。已完成但尚未进入检查点消息列表的结果从 `run_steps` 补齐，再调用既有悬空修复器。单工具结果超过 4000 字符时做头尾截断，总历史预算默认 24000 tokens；替换源 Run 的纯文本气泡，保留中断的半截回复。原地恢复则直接复用同 Run 的检查点和已完成步骤。

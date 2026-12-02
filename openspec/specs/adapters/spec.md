@@ -35,12 +35,12 @@ CustomAgentAdapter SHALL call OpenAI Chat Completions-compatible endpoints for D
 
 ### Requirement: ClaudeCodeAdapter SHALL bridge SDK tool approvals
 
-ClaudeCodeAdapter MUST use `@anthropic-ai/claude-agent-sdk` and route supported tool approvals through AgentHub path checks, pending writes, and command blacklist policy.
+ClaudeCodeAdapter MUST serialize requests to the Python Anthropic Messages API and use the shared AgentHub runtime for path checks, command blacklist enforcement, durable approval, and tool execution.
 
 #### Scenario: Claude Code proposes a file write in review mode
-- **WHEN** the SDK asks to use a write/edit tool
-- **THEN** the adapter creates a pending write
-- **AND** waits for user approval before allowing the SDK tool.
+- **WHEN** the model proposes a workspace write in Ask mode
+- **THEN** the runtime persists a pending approval
+- **AND** resumes the tool step after the user's decision.
 
 ### Requirement: CodexAdapter SHALL use the Codex SDK
 
@@ -51,16 +51,16 @@ CodexAdapter MUST use `@openai/codex-sdk` `runStreamed()` rather than treating C
 - **THEN** the adapter starts or resumes a Codex thread
 - **AND** translates thread, item, tool, and usage events into StreamEvent.
 
-### Requirement: SDK adapters SHALL expose allowlisted AgentHub tools through MCP
+### Requirement: SDK adapters with an MCP bridge SHALL expose allowlisted AgentHub tools
 
-Claude Code and Codex adapters MUST expose allowlisted AgentHub tools through adapter-owned MCP bridges rather than consuming per-agent `toolNames`.
+An adapter with an MCP bridge MUST expose only allowlisted AgentHub tools. The Python ClaudeCodeAdapter resolves AgentHub tools through the shared registry.
 
 #### Scenario: Codex creates and deploys an artifact or workspace build
 - **WHEN** Codex calls the AgentHub MCP `write_artifact`, `deploy_artifact`, or `deploy_workspace` tool
 - **THEN** the adapter translates the MCP result into `artifact.create` or `deploy.status`.
 
 #### Scenario: SDK agent asks a structured user question
-- **WHEN** Claude Code or Codex calls the AgentHub MCP `ask_user` tool
+- **WHEN** an adapter exposes the AgentHub `ask_user` tool
 - **THEN** AgentHub routes it through the shared pending question flow.
 
 ### Requirement: Codex Base URL SHALL be Responses compatible

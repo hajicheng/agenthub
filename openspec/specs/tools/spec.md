@@ -160,3 +160,12 @@ AgentHub MUST provide a `report_task_result` tool for Orchestrator-dispatched ch
 - **WHEN** a child run calls `report_task_result` with `status="blocked"`
 - **THEN** the dispatch task is treated as not complete
 - **AND** blocker details remain available to aggregation.
+
+
+### Requirement: Commands SHALL stream bounded output and support background ownership
+
+Bash SHALL stream stdout/stderr at 100ms intervals, retain bounded tails and 5MB logs, reclaim its process tree before stop finalization, and transfer existing processes to independently cancellable background task ownership. Background management tools SHALL enforce conversation ownership.
+
+#### Scenario: The user transfers a running command
+- **WHEN** the user transfers a running command
+- **THEN** the same process continues in the background and the main run releases the composer.

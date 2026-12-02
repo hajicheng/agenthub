@@ -64,7 +64,9 @@ conversations {
   agent_ids                text JSON         // string[]
   pinned_message_ids       text JSON         // string[]，default '[]'
   archived                 int  bool default 0
-  fs_write_approval_mode   text NOT NULL default 'review'  // 'auto'|'review'，agent fs_write 审批策略
+  fs_write_approval_mode   text NOT NULL default 'review'  // 兼容旧客户端
+  approval_mode            text NOT NULL default 'ask'    // 'ask'|'auto'|'full'
+  run_token_budget         int                            // null 继承全局预算
   created_at               int  NOT NULL
   updated_at               int  NOT NULL
 }
@@ -74,7 +76,7 @@ INDEX idx_conv_updated ON (updated_at)
 **约束**：
 - `mode='single'` 时 `agent_ids.length === 1`，`group` 时 `>= 2`
 - 群聊里 `is_orchestrator=1` 的 agent 最多 1 个（service 层 enforce）
-- `fs_write_approval_mode`：详见 Spec 07「fs_write 审批模式」。人手编辑文件不走审批，只控制 agent
+- `approval_mode`：详见 Spec 18。迁移时旧 `review` 对应 `ask`，旧 `auto` 对应 `full`。
 - `pinned_message_ids` 上限 5（`PIN_LIMIT_PER_CONVERSATION`，service 层 enforce）；toggle 时**不**更新 `updated_at`（pin 不算「会话活跃」）。UI 入口见 Spec 09
 
 **索引说明**：`idx_conv_updated` 用于侧边栏「按最近活跃排序」列表。
@@ -185,7 +187,19 @@ agent_runs {
   conversation_id     text NOT NULL FK→conversations.id  ON DELETE CASCADE
   agent_id            text NOT NULL FK→agents.id
   trigger_message_id  text              // 可空：错误降级 run 没有触发消息
-  status              text NOT NULL     // 'queued'|'running'|'complete'|'failed'|'aborted'
+  status              text NOT NULL     // 'queued'|'running'|'complete'|'failed'|'aborted'|'interrupted'
+  state               text NOT NULL     // status 的运行时细化，另含 stopping、paused、waiting_signal、sleeping
+  stop_reason         text              // Spec 18 运行终止原因
+  request_id          text              // 同会话唯一，可空
+  rollback_snapshot_json text JSON      // 编辑/重生成前的消息、产物与关联 Run 快照
+  paused_at           int               // 最近一次暂停时间
+  checkpoint_json     text JSON
+  trace_context_json  text JSON
+  restart_count       int NOT NULL default 0
+  wake_at             int
+  override_prompt     text
+  parent_queue_run_id text
+  waiting_signal_key  text              // 当前挂起步骤的信号键
   error               text              // failed 时存错误概要
   parent_run_id       text              // Orchestrator 派出的子 run 指向父 run
   usage               text JSON         // RunUsage：{ inputTokens, outputTokens, cacheCreationTokens, cacheReadTokens, lastInputTokens?, model? }；null = 该 run 未上报（mock / 中途失败）
@@ -197,7 +211,7 @@ INDEX idx_runs_parent ON (parent_run_id)
 
 **索引说明**：`idx_runs_parent` 用于 DispatchPlanCard 聚合子 run 状态（按 parent_run_id 拿子 run 列表）。
 
-**生命周期**：`queued → running → (complete|failed|aborted)`，单向流转，service 层 enforce 不允许回退。
+**持久化执行**：`run_steps` 保存模型与工具步骤并按 `(run_id, step_id)` 去重。`run_signals` 以 `(run_id, signal_key)` 去重信号，支持到期时间。`run_message_queue` 保存输入、附件 ID 与顺序，并用 `(conversation_id, request_id)` 去重。`tool_approvals` 关联待审批信号，`tool_approval_grants` 按会话、工具及精确作用域唯一。`app_settings.guardrails_config` 保存全局运行策略。表结构与状态详见 Spec 18 §11。
 
 ---
 
@@ -334,3 +348,8 @@ app_settings ──(独立，无外键)── 单行表，与任何业务表都�
 | AppSettings | `'singleton'` | 不用 nanoid，固定字面量 |
 
 ID 生成器统一在 `src/server/ids.ts`，nanoid 长度 12，URL-safe alphabet。`app_settings.id` 不走 nanoid，由 `settings-service.SINGLETON_ID` 直接写入。
+
+
+## 后台任务（Spec 19）
+
+Python bootstrap 幂等创建 `background_tasks`：`id`（PK）、`conversation_id`（FK → conversations，级联删除）、`source_run_id`、`source_call_id`、`kind`（bash/mcp）、`title`、`command_or_tool`、`status`（running/input_required/completed/failed/cancelled）、`log_path`、`result_json`、`error`、`trace_context_json`、`cancel_requested_at`、`created_at`、`updated_at`、`finished_at`。索引为 `(conversation_id, status, created_at DESC)`。恢复时本地运行中任务标记失败；关闭服务时回收托管的进程树。完整 DDL 见 Spec 19 §6.1。

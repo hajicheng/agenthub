@@ -12,7 +12,7 @@
 |---|---|
 | `MockAdapter` | ✅ 已实现，用于开发期不烧 token |
 | `CustomAgentAdapter` | ✅ 已实现，覆盖 DeepSeek / OpenAI / 火山方舟 / per-agent OpenAI-compatible Base URL（OpenAI Chat Completions 兼容协议）；**Anthropic 路径在 buildClient 里直接 throw，待实装** |
-| `ClaudeCodeAdapter` | ✅ 已实现，基于 `@anthropic-ai/claude-agent-sdk` `query()` + `canUseTool` 审批桥 |
+| `ClaudeCodeAdapter` | 使用 Python Anthropic Messages API，工具执行与 Custom 共用 Spec 18 运行时 |
 | `CodexAdapter` | ✅ 已实现，基于 `@openai/codex-sdk` `runStreamed()`；Review 模式只读，Auto 模式 workspace-write；自定义 Base URL 必须支持 Codex/Responses |
 
 ---
@@ -204,20 +204,7 @@ DeepSeek 的多模态模型（`deepseek-v4-flash`）走标准 OpenAI image_url �
 
 ## 工具执行：Adapter 与 Runner 的边界
 
-源文件：`src/server/adapters/custom-agent-adapter.ts:47`
-
-```typescript
-import { toolRegistry } from '@/server/tools/registry'
-// ...
-const result = await toolRegistry.execute(name, args, ctx)
-```
-
-**为什么放宽 §3.1 铁律**：
-
-| 方案 | 描述 | 取舍 |
-|---|---|---|
-| **A. Adapter 自调 toolRegistry**（现状） | 模块顶部 import，loop 中直接 execute | 代码简单；Adapter 多一个依赖 |
-| **B. Adapter 只 yield 事件，Runner 执行后注入** | Adapter 必须支持「暂停-等待 result-继续」 | 干净；async iterator 双向通信复杂 |
+`backend/app/runner/model_loop.py` 在 Custom / ClaudeCode 两个适配器之间复用工具循环。适配器负责协议序列化和流式读取，L3 在调用模型及工具的边界执行护栏、检查点、队列和审批。持久化信号结束当前执行阶段，唤醒后用同一 Run 的检查点重建执行。
 
 ---
 
@@ -318,7 +305,7 @@ class MockAdapter implements AgentPlatformAdapter {
 
 ---
 
-## ClaudeCodeAdapter
+## ClaudeCodeAdapter（旧版 TypeScript SDK 参考）
 
 源文件：`src/server/adapters/claude-code-adapter.ts`
 

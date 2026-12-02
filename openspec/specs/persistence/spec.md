@@ -59,3 +59,12 @@ Global API settings MUST be stored in the single-row `app_settings` table and SH
 - **WHEN** the settings API receives `deployment_publish_enabled`, `deployment_publish_dir`, or `deployment_public_base_url`
 - **THEN** it normalizes empty strings to null
 - **AND** stores the values in the single `app_settings` row.
+
+
+### Requirement: Pause and background task state SHALL survive restart
+
+SQLite bootstrap SHALL migrate rollback_snapshot_json and paused_at on agent_runs and create the background_tasks table and index defined by Spec 19. Restart SHALL preserve paused runs and fail stale local background tasks.
+
+#### Scenario: The backend restarts while a local background task is running
+- **WHEN** the backend restarts while a local background task is running
+- **THEN** the persistent task is marked failed with an interruption explanation.

@@ -302,6 +302,8 @@ Codex adapter 额外约束：运行时 `CODEX_HOME` / `CODEX_SQLITE_HOME` 指向
 - `13-conversation-context.md` — 跨 run 对话历史序列化（MessagePart → OpenAI ChatMessage、pinned 注入、agent 视角）
 - `14-mobile-remote.md` — 移动端伴随 App（Capacitor / Tailscale / 远程审批）
 - `15-external-mcp.md` — 外部 MCP 工具接入（设计提案,未实现;统一三 adapter 接入用户配置的 MCP server）
+- `18-runtime-guardrails-and-hitl.md` — Custom 与 ClaudeCode 的共享运行时，涵盖循环检测、悬空 tool_call 修复、Token 预算、Steering / Follow-up、三档审批和 SQLite 续跑。关键 Bash 命令始终要求人工批准。
+- `19-pause-stop-and-long-tools.md` — 暂停/稳健中止、收尾屏障、编辑回滚、续接工具上下文、Bash 流式日志与后台任务抽屉。L3 `CommandScope` / `BackgroundTaskService` 管理进程生命周期；工具 `list_background_tasks` / `cancel_background_task` 管理本会话后台任务；Langfuse 记录控制与后台生命周期，内容仍须显式开启并脱敏。
 
 ### `skills/`（可复用开发任务模板）
 

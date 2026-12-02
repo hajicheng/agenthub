@@ -45,3 +45,12 @@ Compacting conversation history MUST clear SDK session caches whose internal sta
 #### Scenario: Conversation is compacted
 - **WHEN** compaction writes a new summary and deletes old messages
 - **THEN** Claude Code and Codex session ids for that conversation are cleared.
+
+
+### Requirement: New turns SHALL inherit interrupted tool evidence
+
+The next top-level turn for the same agent SHALL inherit bounded paired assistant/tool evidence from the immediately prior aborted/paused/interrupted checkpoint, including completed run_steps and partial text, unless superseded by a context summary. It SHALL repair dangling calls without duplicating text bubbles.
+
+#### Scenario: A user sends continue after two completed reads and an interruption
+- **WHEN** a user sends continue after two completed reads and an interruption
+- **THEN** the next provider payload contains both reads and their results within the history budget.

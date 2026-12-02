@@ -75,6 +75,8 @@ interface AppState {
 
 ## applyEvent reducer
 
+Spec 18 的桌面端运行状态由 `run.state`（含 `phase?: 'model' | 'tool'`）、`run.guardrail`、`run.queue.updated` 和 `tool.approval.*` 驱动。对话快照合并活跃或可恢复运行、队列和待审批。审批模式通过 Deer-Flow 风格 shadcn `DropdownMenu` 提供 Ask / Auto / Full（带说明与勾选态）、授权撤销和预算覆盖。输入区按运行阶段自动分流：无工具执行（纯思考或流式回答）时不显示模式切换器，直接发送会立即打断当前生成（保留半截内容）并响应新消息；仅在工具执行中或挂起等待态显示 Deer-Flow 风格 shadcn `DropdownMenu`（默认「排队执行」，可切「调整当前任务」），并在上方队列条支持调序、暂停项恢复和退回草稿。所有新增选择器与勾选框均复用 `src/components/ui/` 的 shadcn/ui 组件，不使用裸原生 `<select>` 或 `<input type="checkbox">`。
+
 源文件：`src/stores/app-store.ts:274-442`
 
 逐 `event.type` 分发，所有 case 都在一个 `set((s) => switch)` 内，依赖 immer 直接 mutate。
@@ -316,3 +318,8 @@ pendingPlanId?: string
 `dispatch.plan.pending` attaches single-task review controls to the originating lead message. The card shows the worker and assignment. The composer sends revision feedback to the review endpoint.
 
 The `messageId` on dispatch events identifies the card. The message parts retain the call and result for reloads. Child messages with `parentRunId` appear inside their task card.
+
+
+## Spec 19 运行控制与终端
+
+Store 的 `liveToolOutputByCallId` 保存有界实时输出，`backgroundTasksByConv` 保存任务快照与 SSE 更新。Composer 提供暂停、停止、正在停止过渡态和取消编辑/重生成并还原。队列条显示暂停后的继续执行/彻底结束。Bash 卡片自动展开实时终端，保留用户手动滚动位置，并提供转后台与完整日志。顶栏后台任务抽屉使用现有 shadcn Dialog、Button、Badge，按运行中/最近完成分组并支持独立取消。

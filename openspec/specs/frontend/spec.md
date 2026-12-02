@@ -57,3 +57,12 @@ Create/edit agent UI MUST show provider, model, tool, key, and base URL fields a
 - **WHEN** `adapterKind='codex'`
 - **THEN** provider and AgentHub tool checkboxes are hidden
 - **AND** Base URL copy says it must support Codex/Responses.
+
+
+### Requirement: The UI SHALL expose durable pause and independent background tasks
+
+Composer SHALL expose pause, stopping and rollback controls. Bash cards SHALL display bounded live logs and a background transfer action. A background tasks drawer SHALL display active/recent tasks, logs and cancellation independently of main chat.
+
+#### Scenario: The main run ends after a command handoff
+- **WHEN** the main run ends after a command handoff
+- **THEN** the task remains visible in the drawer and the composer accepts a new message.

@@ -99,3 +99,12 @@ Failures MUST be represented in both AgentRun status and conversation-visible me
 - **THEN** AgentRunner marks streaming messages as `error`
 - **AND** persists and publishes error `tool_result` events for unresolved tool calls in the run
 - **AND** appends or creates a visible `[失败]` message.
+
+
+### Requirement: Control and command updates SHALL be reconciled via SSE
+
+StreamEvent SHALL include tool.output.delta, conversation.updated and background_task.updated, and expose stopping/paused states and paused/rolled_back stop reasons. Snapshot recovery SHALL include background tasks.
+
+#### Scenario: The user pauses a command
+- **WHEN** the user pauses a command
+- **THEN** clients retain partial output, close the execution phase and expose resume controls.

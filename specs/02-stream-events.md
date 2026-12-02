@@ -25,7 +25,12 @@ interface BaseEvent {
 type StreamEvent = BaseEvent & (
   // —— Run 生命周期 ——
   | { type: 'run.start',    runId: string, agentId: string, triggerMessageId: string, parentRunId?: string }
-  | { type: 'run.end',      runId: string, status: 'complete' | 'failed' | 'aborted', error?: string }
+  | { type: 'run.end',      runId: string, status: 'complete' | 'failed' | 'aborted' | 'interrupted', stopReason?: RunStopReason, error?: string }
+  | { type: 'run.state', runId: string, state: RunState, phase?: 'model' | 'tool', wakeAt?: number, restartCount?: number, canRollback?: boolean }
+  | { type: 'run.guardrail', runId: string, kind: 'loop_warn' | 'loop_capped' | 'budget_warn' | 'budget_capped' | 'dangling_repaired', detail: string }
+  | { type: 'run.queue.updated', runId: string, items: QueuedRunInput[] }
+  | { type: 'tool.approval.pending', approval: PendingToolApproval }
+  | { type: 'tool.approval.resolved', approvalId: string, decision: 'approve' | 'reject' | 'expired', editedArgs?: Record<string, unknown> }
 
   // —— Message 生命周期 ——
   | { type: 'message.start', messageId: string, agentId: string, runId: string }
@@ -38,8 +43,12 @@ type StreamEvent = BaseEvent & (
   | { type: 'part.delta',  messageId: string, partIndex: number, delta: PartDelta }
   | { type: 'part.end',    messageId: string, partIndex: number }
 
+  | { type: 'conversation.updated', title?: string }
+  | { type: 'background_task.updated', task: BackgroundTaskRecord }
+
   // —— 工具调用 ——
   | { type: 'tool.call',   messageId: string, callId: string, toolName: string, args: any }
+  | { type: 'tool.output.delta', runId: string, messageId: string, callId: string, stream: 'stdout' | 'stderr', chunk: string, elapsedMs: number, truncated?: boolean }
   | { type: 'tool.result', messageId: string, callId: string, result: any, isError: boolean }
 
   // —— 产物 ——
@@ -216,6 +225,8 @@ dispatch.end      (parentRunId=r1, taskId=t3, status='skipped', error='Upstream 
 
 ## 持久化 vs 透传
 
+审批修改工具参数后，Runner 会用原 `messageId` 与 `callId` 再发一次 `tool.call`。持久化与前端都按这两个 ID 更新原工具调用，保留单条调用记录。
+
 | 事件 | 是否落库 | 备注 |
 |---|---|---|
 | `run.*` | ✅ 落到 `agent_runs` 表 | start/end 更新 status |
@@ -314,3 +325,14 @@ Plan review adds two dispatch events before the existing `dispatch.plan` executi
 `dispatch.plan.pending` means AgentRunner has compiled and validated a plan, registered it in the in-memory pending plan queue, and is waiting for user action. `dispatch.plan.resolved` removes that pending review from the UI. The existing `dispatch.plan` event remains the signal that an approved compiled plan is now executing.
 
 These events are pass-through and are not persisted. The pending queue is recoverable through `GET /api/conversations/:id/pending-dispatch-plans` while the server process is alive.
+
+
+## Spec 19 控制与耗时工具
+
+`RunState` 新增 `stopping`、`paused`；`RunStopReason` 新增 `paused`、`rolled_back`。暂停先发布 `run.end(status='aborted', stopReason='paused')`，再发布 `run.state(state='paused')`，关闭当前执行切片但保留恢复入口。`run.state.canRollback` 同步编辑/重生成回滚入口。
+
+`tool.output.delta` 仅用于实时终端，按 100ms 合并，客户端每条流最多保留 32KB / 256 行；对应 `tool.result` 持久化尾部输出、耗时、logId 与中断动作，完成后清除实时缓存。完整日志经会话归属验证的 REST 端点读取，单文件最多 5MB。`background_task.updated` 按任务 ID 幂等更新，快照的 `backgroundTasks` 供断线后重建。`conversation.updated` 更新本地自动生成的标题。回滚使用既有 `message.removed`、`message.added`、`artifact.create` 恢复各客户端。
+
+AgentHub 托管工具将供应商调用 ID 规范化为全局唯一 `call_<nanoid>` 并在执行前写入检查点，工具事件、模型历史、日志和后台移交统一引用该 ID，避免供应商重复 ID 导致跨会话日志覆盖。
+
+运行快照还包含 `toolOutputs: Record<callId, LiveToolOutput>`，从当前托管命令恢复有界尾窗；刷新或 SSE 重同步后，仍在执行的终端可立即显示已取得的日志。

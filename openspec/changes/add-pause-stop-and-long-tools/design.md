@@ -1,0 +1,3 @@
+# Design
+
+Use Spec 19 §§3–8 as the implementation contract. Keep process ownership in L3: a command scope owns foreground commands, a persistent background task service takes ownership without restarting a command. Cancellation must drain partial output before run finalization; conversation mutations wait on a bounded barrier. Paused checkpoints retain completed steps, with expired approvals recreated on resume. Rollback restores database rows atomically and broadcasts reconciliation events. All log reads validate conversation ownership and bound files to 5MB. All telemetry content remains opt-in and redacted.

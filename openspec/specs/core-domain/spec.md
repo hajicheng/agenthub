@@ -41,3 +41,12 @@ Each agent execution MUST create an AgentRun record with trigger message, parent
 - **WHEN** an adapter stream fails
 - **THEN** the AgentRun status becomes `failed`
 - **AND** the user sees an error message in the conversation.
+
+
+### Requirement: Runs SHALL preserve resumable execution state
+
+AgentRun SHALL expose paused/stopping state, resumable and canRollback according to Spec 19; background task records SHALL have independent conversation ownership.
+
+#### Scenario: A run is paused
+- **WHEN** a run is paused
+- **THEN** the execution phase closes, its checkpoint remains resumable and completed tool steps are retained.

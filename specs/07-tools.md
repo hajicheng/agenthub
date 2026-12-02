@@ -212,13 +212,13 @@ write_artifact({
 
 每次 1-4 个问题；每题 2-4 个选项。`header` 是短标签，`question` 是完整问题，`options[].description` 用来说明取舍。推荐方案应放在第一个选项，并在描述里解释原因。
 
-**返回值**：`{ answers: Record<question, string> }`，其中 value 是用户选择的 label 列表与可选 freeform note 拼接后的文本。
+**返回值**：`{ answers: Record<string, { selectedLabels: string[]; freeformNote?: string }> }`，键为题目原文。
 
-**运行机制**：handler 注册 `PendingQuestion`，通过 SSE 推 `ask_user.pending`；桌面端 `AskUserQuestionDialog` 与移动端 pending question UI 都可以提交答案。答案提交后 `pendingQuestions.answer()` 唤醒工具调用并继续 agent run。
+**运行机制**：Custom 与 ClaudeCode 持久化 `ask_user` 信号并发布 `ask_user.pending`。桌面端和移动端提交答案后，原运行从工具步骤继续。
 
 **装备与注入**：
 - Custom agent 只有 `toolNames` 包含 `ask_user` 才能调用；内置 agents 与新建自定义 agent 默认装备。
-- Claude Code / Codex adapter 通过 AgentHub MCP 暴露 `ask_user`，不依赖 `Agent.toolNames`。
+- Python ClaudeCodeAdapter 通过注册表使用 `ask_user`，未指定工具列表时采用工作区默认工具组。
 - 主 Agent 可以使用 `ask_user` 澄清关键需求。
 
 ### delegate_task
@@ -288,24 +288,11 @@ write_artifact({
 
 **冲突追踪**：写入成功后记录 `(runId, absolutePath, 内容 hash)`（`dispatch-file-writes.ts`），供 Orchestrator 检测同波次多个子 Agent 写同一文件（详见 Spec 06「代码冲突检测」）。bash / SDK adapter 自写盘不经 `fs_write`，是已知盲区。
 
-#### fs_write 审批模式
+#### 统一工具审批模式
 
-人手编辑（FileTab 内自己改保存）**不走审批** —— 用户改自己的代码不需要审批自己。
-**Agent** 调 `fs_write` 才走审批，由 `conversation.fsWriteApprovalMode` 决定：
+Agent 的 `fs_write`、`bash`、部署和委派通过 Spec 18 的 L3 审批。会话设置支持 Ask、Auto 与 Full。待审批保存到 SQLite，编辑参数后重新校验工作区和命令底线。关键 Bash 命令始终要求当次人工批准。用户在 FileTab 保存自己的编辑时直接调用文件 API。
 
-- `'auto'`：直接写，工具立即返回 `applied: 'auto'`。适合反复改、信任度高的场景
-- `'review'`（默认）：注册 PendingWrite，发 `fs_write.pending` SSE，前端弹 `PendingWriteApprovalDialog`
-  显示 `react-diff-viewer-continued` 双栏 diff。用户决定后：
-  - **应用** → handler 调 `writeFileInWorkspace` 真写盘，发 `fs_write.resolved { applied: true }`，工具返回 `applied: 'review'`
-  - **拒绝** → 不写盘，发 `fs_write.resolved { applied: false }`，工具返回 `{ ok: false, error: 'User rejected the file change' }`
-  - **run abort** → 静默取消（不发 SSE），工具返回 rejected
-
-实现细节：
-- `pendingWrites` 是模块级单例（HMR-safe via globalThis），见 `src/server/pending-writes.ts`
-- handler 注册后 `await new Promise(resolve => pendingWrites.attachResolver(id, resolve))` 阻塞，直到 approve / reject / abort 触发 resolver
-- pending 队列**纯内存**，dev server 重启即丢失。前端 `PendingWriteApprovalDialog` mount 时 `GET /api/conversations/[id]/pending-writes` 拉一次兜底（处理刷新场景）
-
-切换模式：`PATCH /api/conversations/[id]` body `{ fsWriteApprovalMode: 'auto' | 'review' }`。Chat panel header 有 Shield/Zap 图标 toggle 按钮。
+工具的 `replay_policy` 默认是 `unsafe`。只有明确声明的只读或幂等工具可在崩溃后重放。审批参数和精确授权见 Spec 18 §8、§11。
 
 ### bash
 
@@ -506,3 +493,13 @@ AgentHub 额外给 Codex 注入一个 stdio MCP bridge，只暴露 allowlist：`
 - Spec 01：定义了 `Agent.toolNames`（引用本 spec 的工具名；Claude Code / Codex agent 强制 `[]`）
 - Spec 05：定义了 `AdapterInput.toolNames`（同上）；说明 Custom / Claude Code / Codex 路径如何分别使用工具
 - Spec 06 描述主 Agent 的逐项委派流程。
+
+
+## Spec 19：耗时 Bash 与后台工具
+
+Bash 通过 L3 `CommandProcess` / `CommandScope` 托管，100ms 检查取消并广播 stdout/stderr，保留每条流尾部 32KB / 256 行与完整 5MB 日志。`timeoutMs` 默认 30 秒，最长 24 小时，超时和中断均返回已取得的输出。工具结果同时保留 `stdout`、`stderr`、`elapsedMs`、`exitCode`、`logId`、`outputBytes`、`truncated`，错误结果不会再丢弃这些字段。转后台接管原进程，返回 `backgrounded`、`taskId`，主 Run 结束当前轮次。
+
+- `list_background_tasks({ activeOnly?: boolean })`：列出本会话活跃或近期任务，`replay_policy='safe'`。
+- `cancel_background_task({ taskId?: string })`：独立取消本会话任务；仅一个活跃任务时可省略 ID，`replay_policy='safe'`。
+
+日志 REST、后台任务列表/日志/取消与运行中工具移交端点详见 Spec 19 §6.3。所有命令仍经过原工作区边界、黑名单与关键命令人工审批。

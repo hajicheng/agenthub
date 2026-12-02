@@ -62,11 +62,9 @@ interface Conversation {
   agentIds: string[]            // 参与的 Agent（单聊 1 个；群聊 ≥ 2 个）
   pinnedMessageIds: string[]    // 用户 pin 的关键消息，作为长期上下文
 
-  /** Agent fs_write 工具的审批策略（人手编辑文件不走审批）：
-   *  - 'review' (默认): Agent 调 fs_write 时弹 diff 对话框等用户应用 / 拒绝
-   *  - 'auto'         : Agent 写入直接生效，不询问
-   *  详见 Spec 07「fs_write 审批模式」。 */
-  fsWriteApprovalMode: 'auto' | 'review'
+  approvalMode: 'ask' | 'auto' | 'full'  // Spec 18 统一工具审批
+  runTokenBudget: number | null          // null 时继承全局预算
+  fsWriteApprovalMode: 'auto' | 'review' // 旧客户端兼容投影
 
   archived: boolean
   createdAt: number
@@ -188,6 +186,7 @@ interface ToolDef {
   name: string                  // 全局唯一，如 'write_artifact'
   description: string           // LLM 看到的描述，影响调用决策
   parameters: Record<string, unknown>  // 标准 JSON Schema
+  replayPolicy: 'safe' | 'unsafe'      // Python 使用 replay_policy，默认 unsafe
   handler: (args: unknown, ctx: ToolContext) => Promise<ToolResult>
 }
 
@@ -223,7 +222,14 @@ interface AgentRun {
   agentId: string
   triggerMessageId?: string     // 由哪条消息触发；错误降级 run 可能没有 trigger
 
-  status: 'queued' | 'running' | 'complete' | 'failed' | 'aborted'
+  status: 'queued' | 'running' | 'complete' | 'failed' | 'aborted' | 'interrupted'
+  state: 'running' | 'stopping' | 'paused' | 'waiting_signal' | 'sleeping' | 'complete' | 'failed' | 'aborted' | 'interrupted'
+  stopReason?: 'complete' | 'paused' | 'rolled_back' | 'failed' | 'aborted' | 'interrupted' | 'loop_capped' | 'budget_capped' | 'restart_limit'
+  wakeAt?: number
+  canRollback?: boolean
+  pausedAt?: number | null
+  resumable?: boolean
+  restartCount: number
   error?: string
 
   parentRunId?: string          // Orchestrator 调度的子 run 通过此字段链回
@@ -304,3 +310,6 @@ Conversation ─1:1─ Workspace
      │
      └─1:N─ Attachment
 ```
+
+
+Spec 19 的真暂停使用 `state='paused'`、`status='aborted'`、`stopReason='paused'` 表示当前执行切片已停止且可原地恢复；正常完成后清除回滚快照。后台任务使用独立的 `BackgroundTaskRecord`（详见 Spec 19 §6.2），归属于会话，生命周期独立于源 Run。

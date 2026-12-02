@@ -101,7 +101,7 @@ createdAt     integer
 1. **显式 opt-in 两道**:server 由用户**手动登记**;Agent 由用户**手动勾选**。默认不启用任何外部 MCP。
 2. **trust 级别**:
    - `always`:直接放行(用户明确信任的 server)。
-   - `ask`(默认):MCP 工具调用走**审批门**(复用 `fs_write` 的 `pending` 机制,spec 07 / `pending-writes`)。**粒度 = per-tool-per-conversation**:某 `mcp__server__tool` 在一次会话内**首次**调用时弹审批,批准后该会话内该工具免再问;拒绝则该次调用返回 `isError`。(每次都问太吵;整个 server 一次批又太粗——同一 server 可能既有安全的读、又有危险的写。)
+   - `ask`（默认）：外部 MCP 接入时复用 Spec 18 的统一审批。授权依据为会话、工具和批准的精确作用域，用户选择记住后可在会话权限中撤销。
 3. **stdio 收敛**:子进程 `cwd` 尽量限定到 workspace 的 effective cwd;`env` 走白名单(复用 `buildChildProcessEnv`);可执行命令做基本校验(不在本 spec 的 Bash 黑名单内,但应有独立的「危险命令」提示)。
 4. **失败隔离**:某 server 连接/调用失败 → 该 server 工具标记不可用 + 警告,**不崩整个 run**。
 5. **中止**:`AbortSignal` 触发时关闭所有 MCP 连接、杀 stdio 进程树。
