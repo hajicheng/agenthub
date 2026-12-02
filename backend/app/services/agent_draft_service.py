@@ -38,7 +38,7 @@ async def create_agent_config_draft(payload: dict[str, Any]) -> dict[str, Any]:
                         "Generate a JSON object for an AgentHub agent configuration with keys: "
                         "name (string, max 32 chars), avatar (single emoji), description (string, max 200 chars), "
                         "capabilities (array of 2-5 short strings), systemPrompt (detailed markdown string), "
-                        "toolNames (subset of ['write_artifact','read_artifact','deploy_artifact','read_attachment','fs_list','fs_read','fs_write','bash','ask_user']). "
+                        "toolNames (subset of ['write_artifact','read_artifact','deploy_artifact','read_attachment','fs_list','fs_read','fs_write','bash','ask_user','list_background_tasks','cancel_background_task']). "
                         "Return ONLY valid JSON."
                     ),
                 },

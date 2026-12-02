@@ -4,6 +4,7 @@ import { Check, ChevronDown, ChevronRight, Copy, Download, ExternalLink, FileTex
 import type { KeyboardEvent, MouseEvent, ReactNode } from 'react'
 import { memo, useEffect, useMemo, useState } from 'react'
 
+import { BashLiveOutput } from '@/components/bash-live-output'
 import { Card, CardContent } from '@/components/ui/card'
 import { AttachmentChip } from '@/components/attachment-chip'
 import { Button } from '@/components/ui/button'
@@ -83,6 +84,7 @@ function PartListImpl({
               toolName={t.part.toolName}
               args={t.part.args}
               callId={t.part.callId}
+              conversationId={conversationId}
               completion={resultByCallId.get(t.part.callId)}
             />
           )
@@ -91,6 +93,7 @@ function PartListImpl({
           <ToolCluster
             key={`cluster-${i}`}
             tools={c.tools}
+            conversationId={conversationId}
             resultByCallId={resultByCallId}
           />
         )
@@ -317,11 +320,13 @@ const ToolUsePart = memo(function ToolUsePart({
   toolName,
   args,
   callId,
+  conversationId,
   completion,
 }: {
   toolName: string
   args: unknown
   callId: string
+  conversationId: string
   completion?: { result: unknown; isError: boolean }
 }) {
   const [showDetails, setShowDetails] = useState(false)
@@ -409,6 +414,7 @@ const ToolUsePart = memo(function ToolUsePart({
           />
         )}
 
+        {isBashToolName(toolName) && <BashLiveOutput conversationId={conversationId} callId={callId} completion={completion} />}
         {showDetails && (
           <div className="min-w-0 space-y-2 pt-1">
             {remainingArgs !== null && (
@@ -584,9 +590,11 @@ function omitCommand(value: unknown): unknown | null {
 }
 
 function extractBashResult(value: unknown): BashResultPreview | null {
-  if (!isPlainRecord(value) || typeof value.output !== 'string') return null
+  if (!isPlainRecord(value)) return null
+  const output = typeof value.output === 'string' ? value.output : [value.stdout, value.stderr].filter((item) => typeof item === 'string').join('\n')
+  if (!output && typeof value.exitCode !== 'number') return null
   return {
-    output: value.output,
+    output,
     exitCode:
       typeof value.exitCode === 'number' || value.exitCode === null ? value.exitCode : undefined,
     truncated: typeof value.truncated === 'boolean' ? value.truncated : undefined,
@@ -607,8 +615,10 @@ function formatToolValue(value: unknown): string {
 // ─── 连续 tool_use 折叠 cluster ────────────────────────
 const ToolCluster = memo(function ToolCluster({
   tools,
+  conversationId,
   resultByCallId,
 }: {
+  conversationId: string
   tools: Array<{ part: Extract<MessagePart, { type: 'tool_use' }>; index: number }>
   resultByCallId: Map<string, { result: unknown; isError: boolean }>
 }) {
@@ -639,6 +649,7 @@ const ToolCluster = memo(function ToolCluster({
   const errorDistribution = formatToolDistribution(errorCounts)
   const runningDistribution = formatToolDistribution(runningCounts)
 
+  const showCluster = expanded || tools.some((tool) => isBashToolName(tool.part.toolName) && !resultByCallId.has(tool.part.callId))
   const overallState: 'running' | 'success' | 'error' =
     runningCount > 0 ? 'running' : errorCount > 0 ? 'error' : 'success'
 
@@ -710,7 +721,7 @@ const ToolCluster = memo(function ToolCluster({
           )}
         </button>
 
-        {expanded && (
+        {showCluster && (
           <div className="space-y-1.5 pl-5 pt-1">
             {tools.map((t) => (
               <ToolUsePart
@@ -718,6 +729,7 @@ const ToolCluster = memo(function ToolCluster({
                 toolName={t.part.toolName}
                 args={t.part.args}
                 callId={t.part.callId}
+                conversationId={conversationId}
                 completion={resultByCallId.get(t.part.callId)}
               />
             ))}

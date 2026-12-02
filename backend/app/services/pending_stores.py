@@ -13,6 +13,29 @@ from app.ids import (
 from app.services.event_bus import event_bus
 
 
+def validate_questions(value: Any) -> list[dict]:
+    if not isinstance(value, list) or not 1 <= len(value) <= 4:
+        raise ValueError("questions must contain 1–4 questions")
+    keys: set[str] = set()
+    for question in value:
+        if not isinstance(question, dict) or not all(
+            isinstance(question.get(field), str) and question[field].strip()
+            for field in ("header", "question")
+        ):
+            raise ValueError("Each question requires a header and question")
+        if question["question"] in keys:
+            raise ValueError("Question text must be unique")
+        keys.add(question["question"])
+        options = question.get("options")
+        if not isinstance(options, list) or not 2 <= len(options) <= 4 or any(
+            not isinstance(option, dict) or not isinstance(option.get("label"), str)
+            or not option["label"].strip() or ("description" in option and not isinstance(option["description"], str))
+            for option in options
+        ):
+            raise ValueError("Each question requires 2–4 labeled options")
+    return value
+
+
 class PendingWritesStore:
     def __init__(self) -> None:
         self._records: dict[str, dict[str, Any]] = {}

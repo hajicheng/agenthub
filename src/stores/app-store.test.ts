@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import type { MessageRow } from '@/db/schema'
 import type { DispatchPlanItem } from '@/shared/types'
 
-import { selectDispatchForMessage, useAppStore } from './app-store'
+import { selectDispatchForMessage, selectPendingPlanReview, useAppStore } from './app-store'
 
 const PLAN: DispatchPlanItem[] = [
   {
@@ -13,6 +13,42 @@ const PLAN: DispatchPlanItem[] = [
   },
 ]
 
+describe('runtime approval state', () => {
+  beforeEach(resetStore)
+
+  it('uses the unified delegation card as the composer revision target', () => {
+    const state = useAppStore.getState()
+    state.applyEvent({
+      type: 'tool.approval.pending', conversationId: 'conv_1', timestamp: 1,
+      approval: {
+        id: 'approval', conversationId: 'conv_1', runId: 'lead', agentId: 'ag_lead', messageId: 'm1',
+        toolName: 'delegate_task', args: {}, label: 'ag_pm', mandatory: false, risk: null,
+        reviewDenied: false, preview: { workspaceMode: 'sandbox' }, createdAt: 1,
+      },
+    })
+    expect(selectPendingPlanReview(useAppStore.getState(), 'conv_1')).toEqual({ planId: 'approval', runId: 'lead' })
+    expect(selectPendingPlanReview(useAppStore.getState(), 'conv_2')).toBeNull()
+    state.removeConversation('conv_1')
+    expect(selectPendingPlanReview(useAppStore.getState(), 'conv_1')).toBeNull()
+  })
+
+  it('updates a tool call in place after edited approval and clears guardrails on resync', () => {
+    const { applyEvent, upsertMessage, resetForStreamResync } = useAppStore.getState()
+    upsertMessage(agentMessage('m1', 'run', 0))
+    const event = { type: 'tool.call' as const, conversationId: 'conv_1', timestamp: 1,
+      messageId: 'm1', callId: 'call', toolName: 'fs_write' }
+    applyEvent({ ...event, args: { content: 'old' } })
+    applyEvent({ ...event, args: { content: 'edited' } })
+    expect(useAppStore.getState().messages.m1.parts).toEqual([
+      { type: 'tool_use', callId: 'call', toolName: 'fs_write', args: { content: 'edited' } },
+    ])
+    applyEvent({ type: 'run.guardrail', conversationId: 'conv_1', timestamp: 2,
+      runId: 'run', kind: 'loop_warn', detail: 'Repeated call' })
+    resetForStreamResync()
+    expect(useAppStore.getState().guardrailsByConv).toEqual({})
+  })
+})
+
 function resetStore(): void {
   useAppStore.setState({
     conversations: {},
@@ -21,6 +57,11 @@ function resetStore(): void {
     artifacts: {},
     messageIdsByConv: {},
     runsByConv: {},
+    liveToolOutputByCallId: {},
+    backgroundTasksByConv: {},
+    runtimeQueueByConv: {},
+    runtimeApprovalsByConv: {},
+    guardrailsByConv: {},
     dispatches: {},
     activeConversationId: null,
     previewArtifactId: null,
@@ -34,6 +75,7 @@ function resetStore(): void {
     pendingBashCommandsByConv: {},
     pendingQuestionsByConv: {},
     unreadByConv: {},
+    usageVersionByConv: {},
     mobileSidebarOpen: false,
     highlightedMessageId: null,
     streamConnected: false,
@@ -270,5 +312,42 @@ describe('app-store batching and usage version tracking', () => {
     })
 
     expect(useAppStore.getState().usageVersionByConv.conv_1).toBe(1)
+  })
+})
+
+
+describe('pause and streaming command state', () => {
+  beforeEach(resetStore)
+
+  it('bounds terminal memory and preserves partial output at run end', () => {
+    const { applyEvent, upsertMessage } = useAppStore.getState()
+    upsertMessage(agentMessage('terminal-message', 'terminal-run', 1))
+    applyEvent({ type: 'tool.call', conversationId: 'conv_1', timestamp: 1,
+      messageId: 'terminal-message', callId: 'command', toolName: 'bash', args: { command: 'echo test' } })
+    applyEvent({ type: 'tool.output.delta', conversationId: 'conv_1', timestamp: 2,
+      messageId: 'terminal-message', runId: 'terminal-run', callId: 'command', stream: 'stdout',
+      chunk: '中'.repeat(20000) + '\nlast line', elapsedMs: 500 })
+    const output = useAppStore.getState().liveToolOutputByCallId.command
+    expect(new TextEncoder().encode(output.stdout).length).toBeLessThanOrEqual(32770)
+    expect(output.stdout).toContain('last line')
+    applyEvent({ type: 'run.end', conversationId: 'conv_1', timestamp: 3, runId: 'terminal-run', status: 'aborted', stopReason: 'paused' })
+    expect(useAppStore.getState().liveToolOutputByCallId.command).toBeUndefined()
+    expect(useAppStore.getState().messages['terminal-message'].parts).toContainEqual(expect.objectContaining({
+      type: 'tool_result', result: expect.objectContaining({ stdout: expect.stringContaining('last line'), action: 'pause' }),
+    }))
+  })
+
+  it('upserts background tasks independently and clears transient state on resync', () => {
+    const { applyEvent, resetForStreamResync } = useAppStore.getState()
+    const task = { id: 'task', conversationId: 'conv_1', sourceRunId: 'run', sourceCallId: 'call',
+      kind: 'bash' as const, title: 'Build', commandOrTool: 'build', status: 'running' as const,
+      result: null, error: null, cancelRequestedAt: null, createdAt: 1, updatedAt: 1, finishedAt: null }
+    applyEvent({ type: 'background_task.updated', conversationId: 'conv_1', timestamp: 1, task })
+    applyEvent({ type: 'background_task.updated', conversationId: 'conv_1', timestamp: 2, task: { ...task, status: 'cancelled' } })
+    expect(useAppStore.getState().backgroundTasksByConv.conv_1).toHaveLength(1)
+    expect(useAppStore.getState().backgroundTasksByConv.conv_1[0].status).toBe('cancelled')
+    expect(useAppStore.getState().runsByConv).toEqual({})
+    resetForStreamResync()
+    expect(useAppStore.getState().backgroundTasksByConv).toEqual({})
   })
 })

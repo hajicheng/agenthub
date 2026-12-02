@@ -5,10 +5,15 @@
 
 import type {
   AdapterName,
+  ApprovalMode,
   ArtifactContent,
   ArtifactType,
   MessagePart,
   ModelProvider,
+  GuardrailsConfig,
+  RunState,
+  RunPhase,
+  RunStopReason,
 } from '@/shared/types'
 
 export interface AgentRow {
@@ -41,6 +46,8 @@ export interface ConversationRow {
   archived: boolean
   pinnedAt: number | null
   fsWriteApprovalMode: 'auto' | 'review'
+  approvalMode?: ApprovalMode
+  runTokenBudget?: number | null
   createdAt: number
   updatedAt: number
 }
@@ -122,7 +129,15 @@ export interface AgentRunRow {
   conversationId: string
   agentId: string
   triggerMessageId: string | null
-  status: 'queued' | 'running' | 'complete' | 'failed' | 'aborted'
+  status: 'queued' | 'running' | 'complete' | 'failed' | 'aborted' | 'interrupted'
+  state?: RunState
+  phase?: RunPhase | null
+  stopReason?: RunStopReason | null
+  restartCount?: number
+  wakeAt?: number | null
+  resumable?: boolean
+  canRollback?: boolean
+  pausedAt?: number | null
   error: string | null
   parentRunId: string | null
   usage: RunUsage | null
@@ -157,6 +172,7 @@ export interface AppSettingsRow {
   deploymentPublishEnabled: boolean
   deploymentPublishDir: string | null
   deploymentPublicBaseUrl: string | null
+  guardrailsConfig?: GuardrailsConfig | null
   updatedAt: number
 }
 export type AppSettingsInsert = AppSettingsRow

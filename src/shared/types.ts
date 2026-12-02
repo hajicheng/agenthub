@@ -297,6 +297,7 @@ export interface PendingWrite {
   oldContent: string | null
   newContent: string
   createdAt: number
+  unified?: boolean
 }
 
 /**
@@ -337,6 +338,90 @@ export interface PendingDispatchPlan {
   messageId?: string
   plan: DispatchPlanItem[]
   createdAt: number
+  unified?: boolean
+}
+
+export type ApprovalMode = 'ask' | 'auto' | 'full'
+export type RunState = 'running' | 'stopping' | 'paused' | 'waiting_signal' | 'sleeping' | 'resuming' | 'complete' | 'aborted' | 'failed' | 'interrupted'
+export type RunStopReason = 'complete' | 'aborted' | 'paused' | 'rolled_back' | 'failed' | 'interrupted' | 'loop_capped' | 'budget_capped' | 'restart_limit'
+
+export interface BackgroundTaskRecord {
+  id: string
+  conversationId: string
+  sourceRunId: string | null
+  sourceCallId: string | null
+  kind: 'bash' | 'mcp'
+  title: string
+  commandOrTool: string
+  status: 'running' | 'input_required' | 'completed' | 'failed' | 'cancelled'
+  result: unknown
+  error: string | null
+  cancelRequestedAt: number | null
+  createdAt: number
+  updatedAt: number
+  finishedAt: number | null
+}
+
+export interface LiveToolOutput {
+  conversationId: string
+  runId: string
+  messageId: string
+  stdout: string
+  stderr: string
+  elapsedMs: number
+  truncated?: boolean
+}
+export type GuardrailKind = 'loop_warn' | 'loop_capped' | 'budget_warn' | 'budget_capped' | 'dangling_repaired'
+export type QueueMode = 'steer' | 'follow_up'
+export type RunPhase = 'model' | 'tool'
+export type RunInputMode = QueueMode | 'interrupt'
+
+export interface QueuedRunInput {
+  id: string
+  conversationId: string
+  runId: string
+  mode: QueueMode
+  content: string
+  attachmentIds: string[]
+  requestId: string | null
+  status: 'queued' | 'consumed' | 'paused' | 'returned' | 'cancelled'
+  createdAt: number
+}
+
+export interface PendingToolApproval {
+  id: string
+  conversationId: string
+  runId: string
+  agentId: string
+  messageId: string
+  toolName: string
+  args: Record<string, unknown>
+  label: string
+  mandatory: boolean
+  risk: 'low' | 'medium' | 'high' | null
+  reviewDenied: boolean
+  preview: { path?: string; oldContent?: string; workspaceMode: string }
+  createdAt: number
+}
+
+export interface ToolApprovalGrant {
+  id: string
+  toolName: string
+  label: string
+  createdAt: number
+}
+
+export interface GuardrailsConfig {
+  maxTurns: number
+  loopWindow: number
+  loopWarning: number
+  loopLimit: number
+  defaultTokenBudget: number | null
+  reviewerProvider: 'openai' | 'anthropic' | 'deepseek' | 'volcano-ark'
+  reviewerModel: string | null
+  autoResume: boolean
+  restartLimit: number
+  steeringConsumption: 'one_at_a_time' | 'all'
 }
 
 export interface PendingBashCommand {
@@ -348,6 +433,7 @@ export interface PendingBashCommand {
   cwd: string
   reason: string
   createdAt: number
+  unified?: boolean
 }
 
 export interface DeployStatusRecord {
@@ -394,7 +480,15 @@ interface BaseEvent {
 export type StreamEvent = BaseEvent &
   (
     | { type: 'run.start'; runId: string; agentId: string; triggerMessageId: string; parentRunId?: string }
-    | { type: 'run.end'; runId: string; status: 'complete' | 'failed' | 'aborted'; error?: string }
+    | { type: 'run.end'; runId: string; status: 'complete' | 'failed' | 'aborted' | 'interrupted'; error?: string; stopReason?: RunStopReason }
+    | { type: 'run.guardrail'; runId: string; kind: GuardrailKind; detail: string }
+    | { type: 'run.state'; runId: string; state: RunState; phase?: RunPhase; wakeAt?: number; restartCount?: number; canRollback?: boolean }
+    | { type: 'tool.output.delta'; runId: string; messageId: string; callId: string; stream: 'stdout' | 'stderr'; chunk: string; elapsedMs: number; truncated?: boolean }
+    | { type: 'conversation.updated'; title?: string }
+    | { type: 'background_task.updated'; task: BackgroundTaskRecord }
+    | { type: 'run.queue.updated'; runId: string; items: QueuedRunInput[] }
+    | { type: 'tool.approval.pending'; approval: PendingToolApproval }
+    | { type: 'tool.approval.resolved'; approvalId: string; decision: 'approve' | 'reject' | 'expired'; editedArgs?: Record<string, unknown> }
     | { type: 'run.usage'; runId: string; usage: RunUsageEvent }
     | { type: 'message.start'; messageId: string; agentId: string; runId: string; parentRunId?: string }
     | { type: 'message.end'; messageId: string }

@@ -101,9 +101,11 @@ function assertGroupsMatchServer(groups: EvalGroup[], evidenceGates: boolean): v
 
 function handlePending(client: AgentHubClient, conversationId: string, event: StreamEvent): void {
   const fail = (what: string) => (err: unknown) => process.stderr.write(`  ! failed to ${what}: ${String(err)}\n`)
-  if (event.type === 'dispatch.plan.pending') {
+  if (event.type === 'tool.approval.pending') {
+    client.approveTool(conversationId, event.approval.id).catch(fail('approve tool'))
+  } else if (event.type === 'dispatch.plan.pending' && !event.pendingPlan.unified) {
     client.approvePlan(conversationId, event.pendingPlan.id).catch(fail('approve plan'))
-  } else if (event.type === 'bash_command.pending') {
+  } else if (event.type === 'bash_command.pending' && !event.pendingCommand.unified) {
     client.approveBash(conversationId, event.pendingCommand.id).catch(fail('approve bash command'))
   } else if (event.type === 'ask_user.pending') {
     const answers = Object.fromEntries(

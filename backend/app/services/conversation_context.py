@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 from typing import Any
 
-from app.db.client import db_read, row_to_message
+from app.db.client import db_read, parse_json, row_to_message
+from app.observability import trace_step
 
 
 def estimate_tokens(text: str) -> int:
@@ -32,18 +34,24 @@ def build_history_for(
     exclude_message_id: str | None = None,
     after_created_at: int | None = None,
     max_tokens: int = 24000,
+    exclude_run_id: str | None = None,
+    inherited_run_id: str | None = None,
+    inherited_context: list[dict] | None = None,
 ) -> list[dict[str, Any]]:
     with db_read() as conn:
         rows = conn.execute(
             """SELECT m.* FROM messages m LEFT JOIN agent_runs r ON r.id = m.run_id
-            WHERE m.conversation_id = ? AND r.parent_run_id IS NULL ORDER BY m.created_at ASC""",
-            (conversation_id,),
+            WHERE m.conversation_id = ? AND r.parent_run_id IS NULL
+              AND (? IS NULL OR m.run_id IS NULL OR m.run_id != ?)
+            ORDER BY m.created_at ASC, m.rowid ASC""",
+            (conversation_id, exclude_run_id, exclude_run_id),
         ).fetchall()
         agent_rows = conn.execute("SELECT id, name FROM agents").fetchall()
     agent_names = {r["id"]: r["name"] for r in agent_rows}
 
     messages = [row_to_message(r) for r in rows]
     chat_msgs: list[dict[str, Any]] = []
+    inserted_inheritance = False
     for m in messages:
         if exclude_message_id and m["id"] == exclude_message_id:
             continue
@@ -51,7 +59,22 @@ def build_history_for(
             continue
         if m["status"] == "streaming":
             continue
+        if inherited_run_id and m["runId"] == inherited_run_id:
+            if not inserted_inheritance:
+                chat_msgs.extend(inherited_context or [])
+                inserted_inheritance = True
+            continue
         text = extract_text_from_parts(m["parts"])
+        if m["role"] == "agent" and m["agentId"] == current_agent_id and m["status"] in ("aborted", "error"):
+            completed = {part.get("callId") for part in m["parts"] if part.get("type") == "tool_result"}
+            pending = [
+                {"id": part.get("callId"), "type": "function",
+                 "function": {"name": part["toolName"], "arguments": json.dumps(part.get("args") or {}, ensure_ascii=False)}}
+                for part in m["parts"] if part.get("type") == "tool_use" and part.get("callId") not in completed
+            ]
+            if pending:
+                chat_msgs.append({"role": "assistant", "content": text or None, "tool_calls": pending})
+                continue
         if not text:
             continue
         if m["role"] == "user":
@@ -67,13 +90,102 @@ def build_history_for(
     total = 0
     kept: list[dict[str, Any]] = []
     for item in reversed(chat_msgs):
-        t = estimate_tokens(str(item.get("content") or ""))
+        t = estimate_tokens(str(item.get("content") or "") + str(item.get("tool_calls") or ""))
         if total + t > max_tokens and kept:
             break
         kept.append(item)
         total += t
     kept.reverse()
     return kept
+
+
+def build_resumed_tool_context(conversation_id: str, current_agent_id: str, run_id: str,
+                               max_tokens: int = 24000) -> tuple[str | None, list[dict]]:
+    from copy import deepcopy
+    from app.runner.guardrails import sanitize_messages_for_provider
+
+    with db_read() as conn:
+        source = conn.execute(
+            """SELECT * FROM agent_runs WHERE conversation_id = ? AND parent_run_id IS NULL
+               AND rowid < (SELECT rowid FROM agent_runs WHERE id = ?)
+               ORDER BY started_at DESC, rowid DESC LIMIT 1""", (conversation_id, run_id),
+        ).fetchone()
+        if not source or source["agent_id"] != current_agent_id or source["state"] not in ("aborted", "paused", "interrupted"):
+            return None, []
+        if conn.execute("SELECT 1 FROM conversation_context_summaries WHERE conversation_id = ? AND created_at >= ?",
+                        (conversation_id, source["started_at"])).fetchone():
+            return None, []
+        trigger = conn.execute("SELECT parts FROM messages WHERE id = ?", (source["trigger_message_id"],)).fetchone()
+        rows = conn.execute("SELECT parts FROM messages WHERE run_id = ? ORDER BY created_at, rowid", (source["id"],)).fetchall()
+        steps = conn.execute("SELECT * FROM run_steps WHERE run_id = ? AND kind = 'tool_exec'", (source["id"],)).fetchall()
+        call_ids = {step["tool_call_id"] for step in steps}
+    checkpoint = parse_json(source["checkpoint_json"], {})
+    original = checkpoint.get("messages", [])
+    boundary = checkpoint.get("historyLength")
+    if boundary is None:
+        prompt = extract_text_from_parts(parse_json(trigger[0], [])) if trigger else source["override_prompt"]
+        boundary = next((pos + 1 for pos in range(len(original) - 1, -1, -1)
+                         if original[pos].get("role") == "user" and original[pos].get("content") == prompt), 0)
+    original = original[boundary:]
+    for row in rows:
+        call_ids.update(part.get("callId") for part in parse_json(row[0], []) if part.get("type") == "tool_use")
+    start = next((pos for pos, message in enumerate(original) if any(
+        call.get("id") in call_ids for call in message.get("tool_calls", [])
+    )), None)
+    if start is None:
+        return None, []
+    inherited = deepcopy(original[start:])
+    completed = {step["tool_call_id"]: parse_json(step["result_json"], {}) for step in steps if step["status"] == "complete"}
+    combined = []
+    for position, message in enumerate(inherited):
+        combined.append(message)
+        calls = message.get("tool_calls") or []
+        end = next((i for i in range(position + 1, len(inherited)) if inherited[i].get("role") != "tool"), len(inherited))
+        present = {item.get("tool_call_id") for item in inherited[position + 1:end]}
+        for call in calls:
+            if call["id"] in completed and call["id"] not in present:
+                result = completed[call["id"]]
+                combined.append({"role": "tool", "tool_call_id": call["id"], "content": json.dumps(
+                    result.get("value") if result.get("value") is not None else {"error": result.get("error")}, ensure_ascii=False,
+                )})
+    inherited = combined
+    if checkpoint.get("model") is not None and rows:
+        partial = extract_text_from_parts(parse_json(rows[-1][0], []))
+        if partial:
+            inherited.append({"role": "assistant", "content": partial})
+    repaired = 0
+    def repair_notice() -> None:
+        nonlocal repaired
+        repaired += 1
+    inherited = sanitize_messages_for_provider(inherited, repair_notice)
+    if repaired:
+        from app.runner.run_queue import publish
+        publish(conversation_id, "run.guardrail", runId=run_id, kind="dangling_repaired",
+                detail="Provider tool-call pairing was repaired")
+    truncated = 0
+    for message in inherited:
+        content = message.get("content")
+        if message.get("role") == "tool" and isinstance(content, str) and len(content) > 4000:
+            message["content"] = content[:1900] + "\n[历史结果已截断，需要时可重新查询]\n" + content[-1900:]
+            truncated += 1
+    # Keep complete tool-call groups together when discarding oldest context.
+    while len(inherited) > 1 and estimate_tokens(json.dumps(inherited, ensure_ascii=False)) > max_tokens:
+        boundary = next((i for i in range(1, len(inherited)) if inherited[i].get("role") != "tool"), len(inherited))
+        inherited = inherited[boundary:]
+    calls = sum(len(message.get("tool_calls", [])) for message in inherited)
+    if not calls:
+        return None, []
+    with trace_step("context.inherit_tools", conversation_id=conversation_id,
+                    metadata={"run_id": run_id, "source_run_id": source["id"], "source_state": source["state"],
+                              "source_trace_id": (parse_json(source["trace_context_json"], {}).get("context") or {}).get("trace_id"),
+                              "inherited_tool_calls": calls,
+                              "inherited_tool_results": sum(m["role"] == "tool" for m in inherited),
+                              "repaired_dangling_count": repaired, "truncated_results_count": truncated,
+                              "estimated_tokens": estimate_tokens(json.dumps(inherited, ensure_ascii=False))}) as observation:
+        if repaired or truncated:
+            observation.level = "WARNING"
+        observation.input = [call.get("function", {}).get("name") for m in inherited for call in m.get("tool_calls", [])]
+    return source["id"], inherited
 
 
 def get_pinned_messages_block(conversation_id: str) -> str:

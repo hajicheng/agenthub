@@ -17,6 +17,7 @@ from app.services.conversation_service import (
     rename_conversation,
     send_message,
     set_conversation_approval_mode,
+    set_conversation_run_token_budget,
     toggle_archive_conversation,
     toggle_pin_conversation,
 )
@@ -25,6 +26,7 @@ from app.services.deploy_command_service import (
     handle_deploy_command,
     list_deploy_candidates,
 )
+from app.routers.runtime import runtime_snapshot
 
 router = APIRouter(prefix="/api/conversations", tags=["conversations"])
 
@@ -57,7 +59,7 @@ async def post_conversation(request: Request) -> JSONResponse:
 @router.delete("/{conv_id}")
 async def remove_conversation(conv_id: str) -> JSONResponse:
     try:
-        delete_conversation(conv_id)
+        await delete_conversation(conv_id)
         return JSONResponse({"ok": True})
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=404)
@@ -70,7 +72,7 @@ async def patch_conversation(conv_id: str, request: Request) -> JSONResponse:
     except Exception:
         return JSONResponse({"error": "Invalid body"}, status_code=400)
     if not isinstance(body, dict) or not any(
-        k in body for k in ("addAgentIds", "title", "fsWriteApprovalMode", "togglePin", "toggleArchive")
+        k in body for k in ("addAgentIds", "title", "approvalMode", "fsWriteApprovalMode", "runTokenBudget", "togglePin", "toggleArchive")
     ):
         return JSONResponse({"error": "Invalid body"}, status_code=400)
     try:
@@ -79,8 +81,15 @@ async def patch_conversation(conv_id: str, request: Request) -> JSONResponse:
             conv = rename_conversation(conv_id, str(body["title"]))
         if body.get("addAgentIds") is not None:
             conv = add_agents_to_conversation(conv_id, list(body["addAgentIds"]))
-        if body.get("fsWriteApprovalMode") is not None:
-            conv = set_conversation_approval_mode(conv_id, str(body["fsWriteApprovalMode"]))
+        if body.get("approvalMode") is not None:
+            conv = set_conversation_approval_mode(conv_id, str(body["approvalMode"]))
+        elif body.get("fsWriteApprovalMode") is not None:
+            mapped = {"review": "ask", "auto": "full"}.get(str(body["fsWriteApprovalMode"]))
+            if not mapped:
+                raise ValueError("Invalid legacy approval mode")
+            conv = set_conversation_approval_mode(conv_id, mapped)
+        if "runTokenBudget" in body:
+            conv = set_conversation_run_token_budget(conv_id, body["runTokenBudget"])
         if body.get("togglePin") is True:
             conv = toggle_pin_conversation(conv_id)
         if body.get("toggleArchive") is True:
@@ -92,7 +101,7 @@ async def patch_conversation(conv_id: str, request: Request) -> JSONResponse:
 
 @router.get("/{conv_id}/messages")
 async def get_messages(conv_id: str) -> JSONResponse:
-    return JSONResponse(list_messages_snapshot(conv_id))
+    return JSONResponse({**list_messages_snapshot(conv_id), "runtime": runtime_snapshot(conv_id)})
 
 
 @router.post("/{conv_id}/messages")

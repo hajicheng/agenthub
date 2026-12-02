@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-import asyncio
-import os
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -30,9 +27,6 @@ from app.services.platform import IS_WINDOWS
 from app.services.security import find_banned_pattern
 from app.services.workspace_utils import assert_path_within_workspace, get_effective_cwd
 from app.tools.types import ToolContext, ToolDefinition, ToolResult
-
-MAX_BASH_OUTPUT_CHARS = 16_000
-
 
 async def _write_artifact_handler(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     art_type = str(args.get("type") or "").strip()
@@ -196,7 +190,7 @@ async def _fs_write_handler(args: dict[str, Any], ctx: ToolContext) -> ToolResul
 
     conv = get_conversation(ctx.conversation_id)
     approval_mode = (conv or {}).get("fsWriteApprovalMode", "review")
-    if approval_mode == "review":
+    if approval_mode == "review" and not ctx.approval_checked:
         old_content = read_if_exists(ws, target)
         _, fut = pending_writes.register(
             conversation_id=ctx.conversation_id,
@@ -219,65 +213,67 @@ async def _fs_write_handler(args: dict[str, Any], ctx: ToolContext) -> ToolResul
 
 
 async def _bash_handler(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    from app.tools.command_scope import CommandProcess
+
     command = str(args.get("command") or "").strip()
     if not command:
-        return ToolResult(ok=False, error="command is required")
+        return ToolResult(False, error="command is required")
     banned = find_banned_pattern(command)
     if banned is not None:
-        return ToolResult(ok=False, error=f"Command blocked by security policy: {banned.pattern}")
-
+        return ToolResult(False, error=f"Command blocked by security policy: {banned.pattern}")
     ws = get_workspace_for_conversation(ctx.conversation_id)
     if not ws:
-        return ToolResult(ok=False, error="Workspace not found")
-    cwd = get_effective_cwd(ws)
-    timeout_s = min(max(int(args.get("timeoutMs") or 30_000) / 1000.0, 1.0), 300.0)
-    child_env = {
-        key: value for key, value in os.environ.items()
-        if key.upper() not in {"LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"}
-    }
+        return ToolResult(False, error="Workspace not found")
+    if not ctx.approval_checked:
+        from app.services.hitl_approval import requires_bash_approval
+        from app.services.pending_stores import pending_bash_commands
 
+        if requires_bash_approval(command):
+            _, approval = pending_bash_commands.register(
+                conversation_id=ctx.conversation_id, agent_id=ctx.agent_id, run_id=ctx.run_id,
+                command=command, cwd=get_effective_cwd(ws), reason="关键命令需要人工批准",
+            )
+            if not await approval:
+                return ToolResult(False, error="User rejected the command")
+    timeout = min(max(int(args.get("timeoutMs") or 30_000) / 1000, 1), 86400)
+    process = CommandProcess(command, get_effective_cwd(ws), timeout, ctx)
     try:
-        if IS_WINDOWS:
-            # Uvicorn reload uses a Windows Selector loop without asyncio subprocess support.
-            completed = await asyncio.to_thread(
-                subprocess.run,
-                [
-                    "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-                    "$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(); "
-                    + command,
-                ],
-                cwd=cwd,
-                env=child_env,
-                capture_output=True,
-                timeout=timeout_s,
-            )
-            stdout, stderr, exit_code = completed.stdout, completed.stderr, completed.returncode
-        else:
-            proc = await asyncio.create_subprocess_shell(
-                command,
-                cwd=cwd,
-                env=child_env,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            try:
-                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
-            except TimeoutError:
-                proc.kill()
-                raise
-            exit_code = proc.returncode
-        out_str = stdout.decode("utf-8", errors="replace")[:MAX_BASH_OUTPUT_CHARS]
-        err_str = stderr.decode("utf-8", errors="replace")[:MAX_BASH_OUTPUT_CHARS]
-        return ToolResult(
-            ok=exit_code == 0,
-            value={"exitCode": exit_code, "stdout": out_str, "stderr": err_str, "cwd": cwd},
-            error=None if exit_code == 0 else (err_str.strip() or f"Exited with code {exit_code}"),
-        )
-    except (TimeoutError, subprocess.TimeoutExpired):
-        return ToolResult(ok=False, error=f"Command timed out after {int(timeout_s)}s")
+        await process.start()
+        result = await process.foreground()
+        if ctx.observation:
+            ctx.observation.extra_metadata.update(process.metadata())
+            value = result.value or {}
+            ctx.observation.status = "backgrounded" if value.get("backgrounded") else value.get("status", "complete")
+            if ctx.observation.status in ("aborted", "timed_out") or (value.get("aborted") and not process.killed):
+                ctx.observation.level = "WARNING"
+        return result
     except Exception as exc:
-        shell = "PowerShell" if IS_WINDOWS else "workspace shell"
-        return ToolResult(ok=False, error=f"{shell} execution failed: {str(exc) or type(exc).__name__}")
+        return ToolResult(False, error=f"Workspace shell execution failed: {exc}")
+
+
+async def _list_background_tasks(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    from app.services.background_task_service import background_task_service
+
+    tasks = background_task_service.list(ctx.conversation_id, active_only=args.get("activeOnly") is True)
+    if ctx.observation:
+        ctx.observation.extra_metadata["active_count"] = sum(task["status"] in ("running", "input_required") for task in tasks)
+    return ToolResult(True, {"tasks": tasks})
+
+
+async def _cancel_background_task(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    from app.services.background_task_service import background_task_service
+
+    task_id = args.get("taskId")
+    if not task_id:
+        active = background_task_service.list(ctx.conversation_id, active_only=True)
+        if len(active) != 1:
+            return ToolResult(False, error="taskId is required unless exactly one task is active")
+        task_id = active[0]["id"]
+    try:
+        task = await background_task_service.cancel(ctx.conversation_id, str(task_id), trigger="agent_tool")
+        return ToolResult(True, {"task": task})
+    except LookupError as exc:
+        return ToolResult(False, error=str(exc))
 
 
 async def _delegate_task_handler(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
@@ -320,6 +316,16 @@ class ToolRegistry:
     def _register_builtins(self) -> None:
         defs = [
             ToolDefinition(
+                name="list_background_tasks", description="List background tasks in this conversation.",
+                parameters={"type": "object", "properties": {"activeOnly": {"type": "boolean"}}},
+                handler=_list_background_tasks, replay_policy="safe",
+            ),
+            ToolDefinition(
+                name="cancel_background_task", description="Cancel a background task in this conversation.",
+                parameters={"type": "object", "properties": {"taskId": {"type": "string"}}},
+                handler=_cancel_background_task, replay_policy="safe",
+            ),
+            ToolDefinition(
                 name="write_artifact",
                 description="Create a previewable artifact (web_app, document, image, ppt, diagram) in the current conversation.",
                 parameters={
@@ -344,6 +350,7 @@ class ToolRegistry:
                     "required": ["artifactId"],
                 },
                 handler=_read_artifact_handler,
+                replay_policy="safe",
             ),
             ToolDefinition(
                 name="deploy_artifact",
@@ -378,6 +385,7 @@ class ToolRegistry:
                     "required": ["attachmentId"],
                 },
                 handler=_read_attachment_handler,
+                replay_policy="safe",
             ),
             ToolDefinition(
                 name="fs_list",
@@ -387,6 +395,7 @@ class ToolRegistry:
                     "properties": {"path": {"type": "string"}},
                 },
                 handler=_fs_list_handler,
+                replay_policy="safe",
             ),
             ToolDefinition(
                 name="fs_read",
@@ -397,10 +406,11 @@ class ToolRegistry:
                     "required": ["path"],
                 },
                 handler=_fs_read_handler,
+                replay_policy="safe",
             ),
             ToolDefinition(
                 name="fs_write",
-                description="Write a file inside the workspace (subject to user approval in review mode).",
+                description="Write a file inside the workspace, subject to the conversation's tool approval settings.",
                 parameters={
                     "type": "object",
                     "properties": {
@@ -490,6 +500,7 @@ class ToolRegistry:
                     "required": ["status", "summary"],
                 },
                 handler=_report_task_result_handler,
+                replay_policy="safe",
             ),
         ]
         for d in defs:
@@ -501,7 +512,13 @@ class ToolRegistry:
             tools.append(self._tools["delegate_task"])
         return tools
 
+    def replay_policy(self, name: str) -> str:
+        tool = self._tools.get(name)
+        return tool.replay_policy if tool else "unsafe"
+
     async def execute(self, name: str, args: Any, ctx: ToolContext) -> ToolResult:
+        from app.runner.durable_runtime import RunSuspended
+
         tool = self._tools.get(name)
         if not tool:
             return ToolResult(ok=False, error=f"Unknown tool: {name}")
@@ -509,16 +526,29 @@ class ToolRegistry:
             args = {}
         with trace_step(
             f"tool.{tool.name}", as_type="tool", input=args, abort_event=ctx.abort_event,
+            conversation_id=ctx.conversation_id,
+            metadata={"run_id": ctx.run_id, "call_id": ctx.call_id, "step_id": ctx.step_id,
+                      "replay_policy": tool.replay_policy},
         ) as observation:
+            import time
+            started = time.monotonic()
+            ctx.observation = observation
             try:
                 result = await tool.handler(args, ctx)
+            except RunSuspended as suspension:
+                observation.status = suspension.state
+                raise
             except Exception as exc:
                 observation.fail(exc)
                 observation.output = {"error": type(exc).__name__}
                 return ToolResult(ok=False, error=str(exc))
-            if not result.ok:
+            finally:
+                observation.extra_metadata["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+                ctx.observation = None
+            observation.extra_metadata["is_error"] = not result.ok
+            if not result.ok and observation.status == "complete":
                 observation.status = "failed"
-            observation.output = result.value if result.ok else {"error": result.error}
+            observation.output = result.value if result.value is not None else {"error": result.error}
             return result
 
 

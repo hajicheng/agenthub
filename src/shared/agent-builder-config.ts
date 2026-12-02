@@ -28,6 +28,8 @@ export const AVAILABLE_AGENT_TOOLS = [
   'fs_read',
   'fs_write',
   'bash',
+  'list_background_tasks',
+  'cancel_background_task',
 ] as const
 
 export type AgentToolName = (typeof AVAILABLE_AGENT_TOOLS)[number]
@@ -51,7 +53,7 @@ export const AGENT_TOOL_PRESETS: readonly AgentToolPreset[] = [
     id: 'local-code',
     label: '本地代码',
     desc: '读写 workspace 并运行命令',
-    tools: ['deploy_workspace', 'read_artifact', 'read_attachment', 'ask_user', 'fs_list', 'fs_read', 'fs_write', 'bash'],
+    tools: ['deploy_workspace', 'read_artifact', 'read_attachment', 'ask_user', 'fs_list', 'fs_read', 'fs_write', 'bash', 'list_background_tasks', 'cancel_background_task'],
   },
   {
     id: 'artifact',
@@ -63,7 +65,7 @@ export const AGENT_TOOL_PRESETS: readonly AgentToolPreset[] = [
     id: 'review',
     label: '审查验证',
     desc: '读取产物/文件并跑检查',
-    tools: ['read_artifact', 'read_attachment', 'ask_user', 'fs_list', 'fs_read', 'bash'],
+    tools: ['read_artifact', 'read_attachment', 'ask_user', 'fs_list', 'fs_read', 'bash', 'list_background_tasks', 'cancel_background_task'],
   },
 ]
 
@@ -80,6 +82,8 @@ export const AGENT_TOOL_META: Record<AgentToolName, { label: string; desc: strin
   fs_read: { label: '读取文件', desc: '读取工作区内的文件（源码 / 配置等），仅限沙箱目录' },
   fs_write: { label: '写入文件', desc: '在工作区内新建 / 修改文件；review 模式下需用户批准' },
   bash: { label: '执行命令', desc: '在工作区内运行命令行；受命令黑名单与沙箱目录约束' },
+  list_background_tasks: { label: '查看后台任务', desc: '查看本会话后台命令与任务状态' },
+  cancel_background_task: { label: '取消后台任务', desc: '独立取消本会话的后台任务' },
 }
 
 export interface AgentDraftAssumption {

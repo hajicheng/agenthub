@@ -39,7 +39,8 @@ class DelegationContext:
     message_id: str
     request: DelegationRequest
     abort_event: asyncio.Event
-    start_child: Callable[[], tuple[str, asyncio.Task[dict[str, Any]]]]
+    start_child: Callable[[], tuple[str, asyncio.Task[dict[str, Any]] | None]]
+    wait_child: Callable[[str], dict[str, Any]] | None = None
 
     def publish(self, event_type: str, **fields: Any) -> None:
         event_bus.publish(
@@ -60,6 +61,8 @@ async def review(_state: DelegationState, runtime: Runtime[DelegationContext]) -
     ctx = runtime.context
     if ctx.abort_event.is_set():
         return {"result": {"status": "aborted"}}
+    if ctx.wait_child:
+        return {"approved": True}
     pending, decision = pending_dispatch_plans.register(
         conversation_id=ctx.conversation_id,
         agent_id=ctx.agent_id,
@@ -98,8 +101,11 @@ async def execute(_state: DelegationState, runtime: Runtime[DelegationContext]) 
     if ctx.abort_event.is_set():
         return {"result": {"status": "aborted"}}
 
-    ctx.publish("dispatch.plan", runId=ctx.run_id, plan=ctx.plan())
     child_run_id, child_task = ctx.start_child()
+    if ctx.wait_child:
+        return {"result": {**ctx.wait_child(child_run_id), "childRunId": child_run_id}}
+    assert child_task is not None
+    ctx.publish("dispatch.plan", runId=ctx.run_id, plan=ctx.plan())
     fields = {"parentRunId": ctx.run_id, "childRunId": child_run_id, "taskId": ctx.message_id}
     ctx.publish("dispatch.start", **fields, agentId=ctx.request.agentId)
     result = await child_task

@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import os
 import time
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
@@ -10,6 +12,7 @@ from fastapi.responses import JSONResponse
 from app.config import DEFAULT_COMPANION_PORT
 from app.db.client import db_read, parse_json
 from app.runner.agent_runner import agent_runner
+from app.runner.guardrails import GuardrailsConfig
 from app.services.network_hints import get_connection_hints
 from app.services.platform import current_platform, evidence_gates_enabled
 from app.services.search_service import search_messages
@@ -68,6 +71,11 @@ async def patch_settings(request: Request) -> JSONResponse:
         return JSONResponse({"error": "Invalid body"}, status_code=400)
     if not isinstance(body, dict):
         return JSONResponse({"error": "Invalid body"}, status_code=400)
+    if body.get("guardrailsConfig") is not None:
+        try:
+            body["guardrailsConfig"] = GuardrailsConfig.model_validate(body["guardrailsConfig"]).model_dump()
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
     return JSONResponse({"settings": update_app_settings(body)})
 
 
@@ -76,12 +84,20 @@ async def post_mobile_token() -> JSONResponse:
     return JSONResponse({"settings": regenerate_mobile_device_token()})
 
 
+class StopRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    action: Literal["abort", "pause", "rollback"] = "abort"
+
+
 @router.post("/runs/{run_id}/abort")
-async def post_abort_run(run_id: str) -> JSONResponse:
-    ok = agent_runner.abort(run_id)
-    if not ok:
+async def post_abort_run(run_id: str, body: StopRequest | None = None) -> JSONResponse:
+    try:
+        result = agent_runner.stop(run_id, body.action if body else "abort")
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    if not result:
         return JSONResponse({"error": "Run not found or already finished"}, status_code=404)
-    return JSONResponse({"ok": True})
+    return JSONResponse(result)
 
 
 @router.get("/connection-hints")

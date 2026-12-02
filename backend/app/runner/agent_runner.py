@@ -1,18 +1,25 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import time
+from contextlib import aclosing
 from typing import Any
 
 from pydantic import ValidationError
 
 from app.adapters.registry import adapter_registry
 from app.adapters.types import AdapterAttachment, AdapterInput
-from app.db.client import db_read, db_tx, row_to_agent, row_to_message, row_to_workspace
+from app.db.client import db_read, db_tx, execution_phase, parse_json, row_to_agent, row_to_message, row_to_run, row_to_workspace
 from app.ids import new_message_id, new_run_id
-from app.observability import Observation, trace_step
+from app.observability import Observation, capture_trace_context, trace_step
+from app.runner.durable_runtime import DurableRuntime, RunSuspended, runtime_config
 from app.runner.orchestration_graph import DelegationContext, DelegationRequest, delegation_graph
+from app.runner.run_queue import (
+    insert_queue_item, note_queue_transition, now_ms, persist_queued_message, persist_run_input, publish,
+    publish_queue, queue_item, resolve_input_attachments, settle_queue,
+)
 from app.services.artifact_service import get_artifact
 from app.services.attachment_service import get_attachment_absolute_path
 from app.services.context_compaction_service import (
@@ -21,19 +28,27 @@ from app.services.context_compaction_service import (
 )
 from app.services.conversation_context import (
     build_history_for,
+    build_resumed_tool_context,
     extract_text_from_parts,
     get_pinned_messages_block,
 )
 from app.services.event_bus import event_bus
 from app.services.workspace_utils import get_effective_cwd
+from app.tools.command_scope import command_scopes
 from app.tools.types import DelegationHandler, ToolResult
 
 
 class AgentRunner:
     def __init__(self) -> None:
         self._active_runs: dict[str, asyncio.Event] = {}
-        self._child_runs: dict[str, set[str]] = {}
         self._tasks: dict[str, asyncio.Task[dict[str, Any]]] = {}
+        self._timers: dict[str, asyncio.TimerHandle] = {}
+        self._message_buffers: dict[str, dict[str, list[dict[str, Any]]]] = {}
+        self._finalizing: dict[str, asyncio.Event] = {}
+        self._stop_actions: dict[str, str] = {}
+        self._stop_origins: dict[str, dict] = {}
+        self._stop_watchdogs: dict[str, asyncio.Task] = {}
+        self._closing = False
 
     def start_run(
         self,
@@ -43,48 +58,550 @@ class AgentRunner:
         trigger_message_id: str,
         parent_run_id: str | None = None,
         override_prompt: str | None = None,
+        request_id: str | None = None,
+        rollback_snapshot: dict | None = None,
     ) -> str:
+        with db_tx() as conn:
+            if request_id:
+                existing = conn.execute(
+                    "SELECT id FROM agent_runs WHERE conversation_id = ? AND request_id = ?",
+                    (conversation_id, request_id),
+                ).fetchone()
+                if existing:
+                    return existing["id"]
+            row = self._insert_run(conn, agent_id, conversation_id, trigger_message_id, parent_run_id, override_prompt, request_id)
+            if rollback_snapshot is not None:
+                conn.execute("UPDATE agent_runs SET rollback_snapshot_json = ? WHERE id = ?",
+                             (json.dumps(rollback_snapshot, ensure_ascii=False), row["id"]))
+        self._schedule(row)
+        return row["id"]
+
+    def _insert_run(self, conn, agent_id, conversation_id, trigger_message_id, parent_run_id=None, override_prompt=None, request_id=None, parent_queue_run_id=None):
         run_id = new_run_id()
+        conn.execute(
+            """INSERT INTO agent_runs (id, conversation_id, agent_id, trigger_message_id, status, state,
+               parent_run_id, override_prompt, request_id, parent_queue_run_id, started_at)
+               VALUES (?, ?, ?, ?, 'running', 'running', ?, ?, ?, ?, ?)""",
+            (run_id, conversation_id, agent_id, trigger_message_id, parent_run_id, override_prompt, request_id, parent_queue_run_id, now_ms()),
+        )
+        return conn.execute("SELECT * FROM agent_runs WHERE id = ?", (run_id,)).fetchone()
+
+    def _schedule(self, row, *, resumed: bool = False) -> None:
+        run_id, conversation_id, agent_id = row["id"], row["conversation_id"], row["agent_id"]
+        parent_run_id = row["parent_run_id"]
+        if self._closing or run_id in self._tasks:
+            return
+        timer = self._timers.pop(run_id, None)
+        if timer:
+            timer.cancel()
         abort_event = asyncio.Event()
         self._active_runs[run_id] = abort_event
-        if parent_run_id:
-            self._child_runs.setdefault(parent_run_id, set()).add(run_id)
 
         async def execute() -> dict[str, Any]:
-            metadata = {"run_id": run_id, "agent_id": agent_id}
+            await self.wait_for_prior_finalizing(conversation_id, exclude_run_id=run_id)
+            stored_trace = parse_json(row["trace_context_json"], {})
+            phase = stored_trace.get("phase_index", -1) + 1
+            metadata = {"run_id": run_id, "agent_id": agent_id, "phase_index": phase,
+                        "restart_count": row["restart_count"], "resumed": resumed}
             if parent_run_id:
                 metadata["parent_run_id"] = parent_run_id
+            if resumed and row["paused_at"]:
+                metadata.update(resumed_from="paused", pause_duration_ms=now_ms() - row["paused_at"])
+            if row["parent_queue_run_id"]:
+                metadata["parent_queue_run_id"] = row["parent_queue_run_id"]
+            context = stored_trace.get("context") or {}
+            context = {"trace_id": context["trace_id"]} if context.get("trace_id") else None
             with trace_step(
-                "agenthub.run",
+                "agenthub.run.phase",
                 as_type="agent",
                 conversation_id=conversation_id,
                 metadata=metadata,
                 abort_event=abort_event,
+                trace_context=context,
             ) as observation:
+                captured = context or capture_trace_context()
+                with db_tx() as conn:
+                    started = conn.execute(
+                        """UPDATE agent_runs SET trace_context_json = ?, state = 'running', status = 'running',
+                           wake_at = NULL, waiting_signal_key = NULL, finished_at = NULL, error = NULL
+                           WHERE id = ? AND state IN ('running', 'waiting_signal', 'sleeping', 'interrupted', 'paused')""",
+                        (json.dumps({"context": captured, "phase_index": phase}), run_id),
+                    ).rowcount
+                if not started:
+                    observation.status = "aborted"
+                    return {"status": "aborted", "error": None}
+                if resumed:
+                    batch = parse_json(row["checkpoint_json"], {}).get("batch")
+                    if batch:
+                        with db_tx() as conn:
+                            conn.execute("UPDATE messages SET status = 'streaming' WHERE id = ?", (batch["messageId"],))
+                    publish(conversation_id, "run.state", runId=run_id, state="resuming", restartCount=row["restart_count"])
+                    publish(conversation_id, "run.state", runId=run_id, state="running", restartCount=row["restart_count"])
+                else:
+                    publish(conversation_id, "run.start", runId=run_id, agentId=agent_id,
+                            triggerMessageId=row["trigger_message_id"],
+                            **({"parentRunId": parent_run_id} if parent_run_id else {}))
+                with db_read() as conn:
+                    snapshot = conn.execute("SELECT rollback_snapshot_json FROM agent_runs WHERE id = ?", (run_id,)).fetchone()
+                if snapshot and snapshot[0]:
+                    publish(conversation_id, "run.state", runId=run_id, state="running", canRollback=True)
                 outcome = await self._execute_run(
                     run_id=run_id,
                     abort_event=abort_event,
                     agent_id=agent_id,
                     conversation_id=conversation_id,
-                    trigger_message_id=trigger_message_id,
+                    trigger_message_id=row["trigger_message_id"],
                     parent_run_id=parent_run_id,
-                    override_prompt=override_prompt,
+                    override_prompt=row["override_prompt"],
                     observation=observation,
                 )
                 observation.status = outcome["status"]
+                if reason := outcome.get("stopReason"):
+                    observation.extra_metadata["stop_reason"] = reason
                 return outcome
 
         task = asyncio.create_task(execute())
         self._tasks[run_id] = task
-        return run_id
+
+        def cleanup(completed: asyncio.Task) -> None:
+            if run_id in self._stop_actions:
+                self._finalize_run(run_id, conversation_id, "aborted", None)
+            self._tasks.pop(run_id, None)
+            self._active_runs.pop(run_id, None)
+            self._message_buffers.pop(run_id, None)
+            self._stop_actions.pop(run_id, None)
+            self._stop_origins.pop(run_id, None)
+            command_scopes.release(run_id)
+            if watchdog := self._stop_watchdogs.pop(run_id, None):
+                watchdog.cancel()
+            self._release_finalizing(conversation_id)
+            if not self._closing:
+                with db_read() as conn:
+                    saved = conn.execute("SELECT * FROM agent_runs WHERE id = ?", (run_id,)).fetchone()
+                if saved and saved["state"] == "sleeping":
+                    self._arm_sleep(saved)
+                elif not self.resume_signal(run_id):
+                    self._arm_signal_expiry(run_id)
+
+        task.add_done_callback(cleanup)
+
+    def submit_input(self, conversation_id: str, run_id: str, mode: str, content: str,
+                     attachment_ids: list[str], request_id: str | None) -> dict:
+        if self._closing:
+            raise ValueError("Runtime is shutting down")
+        interrupt_key = f"barge-in:{request_id}" if request_id else None
+        replacement = None
+        item = None
+        with db_tx() as conn:
+            if request_id:
+                queued = conn.execute(
+                    "SELECT * FROM run_message_queue WHERE conversation_id = ? AND request_id = ?",
+                    (conversation_id, request_id),
+                ).fetchone()
+                if queued:
+                    return {"action": "queued", "item": queue_item(queued)}
+                previous = conn.execute(
+                    """SELECT r.id AS successor_id, m.* FROM agent_runs r JOIN messages m ON m.id = r.trigger_message_id
+                       WHERE r.conversation_id = ? AND r.request_id = ? AND r.parent_run_id IS NULL""",
+                    (conversation_id, interrupt_key),
+                ).fetchone()
+                if previous:
+                    return {"action": "interrupted", "message": row_to_message(previous), "runId": previous["successor_id"]}
+
+            run = conn.execute(
+                "SELECT * FROM agent_runs WHERE id = ? AND conversation_id = ?", (run_id, conversation_id),
+            ).fetchone()
+            if not run or run["parent_run_id"] or run["state"] not in ("running", "waiting_signal", "sleeping"):
+                raise ValueError("Run has ended. Send the message again as a new turn.")
+            attachments = resolve_input_attachments(conn, conversation_id, attachment_ids)
+            if len(attachments) != len(attachment_ids):
+                raise ValueError("Input attachments must belong to this conversation")
+
+            checkpoint = parse_json(run["checkpoint_json"], {})
+            task = self._tasks.get(run_id)
+            can_interrupt = (mode == "interrupt" and run["state"] == "running"
+                             and execution_phase(checkpoint) == "model" and task is not None and not task.done())
+            if can_interrupt:
+                protected = conn.execute(
+                    """SELECT EXISTS(SELECT 1 FROM agent_runs WHERE parent_run_id = ? AND status = 'running')
+                            OR EXISTS(SELECT 1 FROM run_signals WHERE run_id = ? AND status = 'pending')""",
+                    (run_id, run_id),
+                ).fetchone()[0]
+                can_interrupt = not protected
+
+            if can_interrupt:
+                history = list(checkpoint["messages"])
+                for part_row in conn.execute(
+                    "SELECT id, parts FROM messages WHERE run_id = ? AND status = 'streaming' ORDER BY rowid", (run_id,),
+                ).fetchall():
+                    parts = self._message_buffers.get(run_id, {}).get(part_row["id"], parse_json(part_row["parts"], []))
+                    conn.execute("UPDATE messages SET parts = ?, status = 'aborted' WHERE id = ?",
+                                 (json.dumps(parts, ensure_ascii=False), part_row["id"]))
+                    if text := extract_text_from_parts(parts):
+                        history.append({"role": "assistant", "content": text})
+                conn.execute(
+                    """UPDATE agent_runs SET state = 'aborted', status = 'aborted', stop_reason = 'aborted',
+                       finished_at = ? WHERE id = ?""", (now_ms(), run_id),
+                )
+                queue_status = settle_queue(conn, run_id, "aborted", "aborted")
+                message = persist_run_input(conn, conversation_id, content, attachments)
+                replacement = self._insert_run(conn, run["agent_id"], conversation_id, message["id"],
+                                               request_id=interrupt_key)
+                conn.execute("UPDATE agent_runs SET checkpoint_json = ? WHERE id = ?",
+                             (json.dumps({"bargeHistory": history}, ensure_ascii=False), replacement["id"]))
+                replacement = conn.execute("SELECT * FROM agent_runs WHERE id = ?", (replacement["id"],)).fetchone()
+            else:
+                effective_mode = "follow_up" if mode == "interrupt" else mode
+                item = insert_queue_item(conn, conversation_id, run_id, effective_mode, content, attachment_ids, request_id)
+
+        if mode == "interrupt":
+            with trace_step("queue.barge_in", conversation_id=conversation_id,
+                            trace_context=parse_json(run["trace_context_json"], {}).get("context"),
+                            metadata={"run_id": run_id, "mode": mode, "request_id": request_id,
+                                      "downgraded_to_queue": replacement is None,
+                                      "consumed_count": int(replacement is not None),
+                                      "replacement_run_id": replacement["id"] if replacement else None,
+                                      "queue_item_id": item["id"] if item else None}):
+                pass
+        if replacement is None:
+            publish_queue(conversation_id, run_id)
+            return {"action": "queued", "item": item}
+
+        self._active_runs[run_id].set()
+        task.cancel()
+        publish(conversation_id, "run.end", runId=run_id, status="aborted", stopReason="aborted")
+        if queue_status:
+            note_queue_transition(conversation_id, run_id, queue_status)
+        publish(conversation_id, "message.added", message=message)
+        contextvars.Context().run(self._schedule, replacement)
+        return {"action": "interrupted", "message": message, "runId": replacement["id"]}
+
+    async def wait_for_prior_finalizing(self, conversation_id: str, timeout: float = 3.0,
+                                        trigger: str = "start_run", exclude_run_id: str | None = None) -> None:
+        barrier = self._finalizing.get(conversation_id)
+        if barrier is None or barrier.is_set():
+            return
+        with db_read() as conn:
+            blockers = [row["id"] for row in conn.execute(
+                "SELECT id FROM agent_runs WHERE conversation_id = ? AND state = 'stopping'", (conversation_id,),
+            ) if row["id"] != exclude_run_id]
+        if not blockers:
+            return
+        started = time.monotonic()
+        with trace_step("runtime.finalizing_wait", conversation_id=conversation_id,
+                        metadata={"conversation_id": conversation_id, "trigger": trigger,
+                                  "blocking_run_ids": blockers}) as observation:
+            try:
+                await asyncio.wait_for(barrier.wait(), timeout)
+                observation.extra_metadata["timed_out"] = False
+            except TimeoutError:
+                observation.status, observation.level = "timed_out", "WARNING"
+                observation.extra_metadata["timed_out"] = True
+            finally:
+                observation.extra_metadata["waited_ms"] = int((time.monotonic() - started) * 1000)
+
+    def _release_finalizing(self, conversation_id: str) -> None:
+        with db_read() as conn:
+            stopping = conn.execute("SELECT 1 FROM agent_runs WHERE conversation_id = ? AND state = 'stopping'",
+                                    (conversation_id,)).fetchone()
+        if not stopping and conversation_id in self._finalizing:
+            self._finalizing[conversation_id].set()
 
     def abort(self, run_id: str) -> bool:
+        return self.stop(run_id, "abort") is not None
+
+    def stop(self, run_id: str, action: str = "abort") -> dict | None:
+        if action not in ("abort", "pause", "rollback"):
+            raise ValueError("Invalid run stop action")
         ev = self._active_runs.get(run_id)
-        if not ev:
+        with db_read() as conn:
+            row = conn.execute("SELECT * FROM agent_runs WHERE id = ?", (run_id,)).fetchone()
+            children = conn.execute(
+                "SELECT id FROM agent_runs WHERE parent_run_id = ? AND state IN ('running', 'waiting_signal', 'sleeping', 'paused')", (run_id,),
+            ).fetchall()
+        if not row or row["state"] not in ("running", "waiting_signal", "sleeping", "stopping", "paused"):
+            return None
+        if row["state"] == "stopping":
+            return {"ok": True, "action": self._stop_actions.get(run_id, action), "state": "stopping"}
+        if action == "pause" and row["state"] == "paused":
+            return {"ok": True, "action": action, "state": "paused"}
+        if action == "rollback" and not row["rollback_snapshot_json"]:
+            raise ValueError("Run has no rollback snapshot")
+        self._stop_actions[run_id] = action
+        self._stop_origins[run_id] = {"prev_state": row["state"], "aborted_children_count": len(children)}
+        barrier = self._finalizing.setdefault(row["conversation_id"], asyncio.Event())
+        barrier.clear()
+        with db_tx() as conn:
+            conn.execute("UPDATE agent_runs SET state = 'stopping' WHERE id = ?", (run_id,))
+        publish(row["conversation_id"], "run.state", runId=run_id, state="stopping")
+        command_scopes.request_cancel(run_id, action)
+        if ev:
+            ev.set()
+        if timer := self._timers.pop(run_id, None):
+            timer.cancel()
+        for child in children:
+            self.stop(child["id"], "pause" if action == "pause" else "abort")
+        task = self._tasks.get(run_id)
+        if task and not task.done():
+            asyncio.get_running_loop().call_soon(task.cancel)
+            async def enforce_deadline() -> None:
+                await asyncio.sleep(3)
+                scope = command_scopes.scopes.get(run_id)
+                if scope:
+                    await asyncio.gather(*(command.kill() for command in list(scope.processes.values())
+                                           if not command.background_task_id), return_exceptions=True)
+                self._finalize_run(run_id, row["conversation_id"], "aborted", None)
+                self._release_finalizing(row["conversation_id"])
+            self._stop_watchdogs[run_id] = asyncio.create_task(enforce_deadline())
+            return {"ok": True, "action": action, "state": "stopping"}
+        child_tasks = [self._tasks[child["id"]] for child in children if child["id"] in self._tasks]
+        if child_tasks:
+            async def finish_suspended_parent() -> dict:
+                try:
+                    await asyncio.wait(child_tasks, timeout=3)
+                    return self._finalize_run(run_id, row["conversation_id"], "aborted", None)
+                finally:
+                    self._tasks.pop(run_id, None)
+                    self._stop_actions.pop(run_id, None)
+                    self._stop_origins.pop(run_id, None)
+                    command_scopes.release(run_id)
+                    self._release_finalizing(row["conversation_id"])
+            self._tasks[run_id] = asyncio.create_task(finish_suspended_parent())
+            return {"ok": True, "action": action, "state": "stopping"}
+        self._finalize_run(run_id, row["conversation_id"], "aborted", None)
+        self._stop_actions.pop(run_id, None)
+        self._stop_origins.pop(run_id, None)
+        command_scopes.release(run_id)
+        self._release_finalizing(row["conversation_id"])
+        return {"ok": True, "action": action, "state": "paused" if action == "pause" else "aborted"}
+
+    def resume_signal(self, run_id: str) -> bool:
+        if self._closing or run_id in self._tasks:
             return False
-        ev.set()
-        for child_id in list(self._child_runs.get(run_id, set())):
-            self.abort(child_id)
+        with db_read() as conn:
+            row = conn.execute(
+                """SELECT r.* FROM agent_runs r JOIN run_signals s
+                   ON s.run_id = r.id AND s.signal_key = r.waiting_signal_key
+                   WHERE r.id = ? AND r.state = 'waiting_signal' AND s.status IN ('delivered', 'expired')""",
+                (run_id,),
+            ).fetchone()
+        if row:
+            self._schedule(row, resumed=True)
+        return row is not None
+
+    def run_snapshot(self, conversation_id: str) -> list[dict]:
+        with db_read() as conn:
+            active = conn.execute(
+                """SELECT * FROM agent_runs WHERE conversation_id = ? AND state IN
+                   ('running', 'stopping', 'paused', 'waiting_signal', 'sleeping', 'interrupted') ORDER BY started_at DESC""",
+                (conversation_id,),
+            ).fetchall()
+            last_cap = conn.execute(
+                """SELECT * FROM agent_runs WHERE conversation_id = ? AND parent_run_id IS NULL
+                   AND state = 'complete' ORDER BY finished_at DESC LIMIT 1""", (conversation_id,),
+            ).fetchone()
+        if last_cap and last_cap["stop_reason"] in ("loop_capped", "budget_capped"):
+            active.append(last_cap)
+        return [row_to_run(row) for row in active]
+
+    def resume(self, conversation_id: str, run_id: str) -> bool:
+        with db_read() as conn:
+            row = conn.execute(
+                "SELECT * FROM agent_runs WHERE id = ? AND conversation_id = ?", (run_id, conversation_id),
+            ).fetchone()
+            active = conn.execute(
+                """SELECT 1 FROM agent_runs WHERE conversation_id = ? AND parent_run_id IS NULL AND id != ?
+                   AND state IN ('running', 'stopping', 'waiting_signal', 'sleeping') AND id != COALESCE(?, '')""",
+                (conversation_id, run_id, row["parent_run_id"] if row else None),
+            ).fetchone()
+        if not row or active or run_id in self._tasks:
+            return False
+        if row["state"] == "paused":
+            with trace_step("run.resume", conversation_id=conversation_id,
+                            trace_context=parse_json(row["trace_context_json"], {}).get("context"),
+                            metadata={"run_id": run_id, "action": "resume", "prev_state": "paused",
+                                      "resumed_from": "paused", "phase": execution_phase(parse_json(row["checkpoint_json"], {})),
+                                      "pause_duration_ms": now_ms() - (row["paused_at"] or now_ms())}) as observation:
+                with db_tx() as conn:
+                    conn.execute("UPDATE run_message_queue SET status = 'queued' WHERE run_id = ? AND status = 'paused'", (run_id,))
+                    conn.execute("DELETE FROM run_signals WHERE run_id = ? AND status = 'expired'", (run_id,))
+                    conn.execute("UPDATE agent_runs SET stop_reason = NULL WHERE id = ?", (run_id,))
+                    children = conn.execute("SELECT id FROM agent_runs WHERE parent_run_id = ? AND state = 'paused'", (run_id,)).fetchall()
+                command_scopes.release(run_id)
+                for child in children:
+                    self.resume(conversation_id, child["id"])
+                observation.extra_metadata["resumed_children_count"] = len(children)
+                publish_queue(conversation_id, run_id)
+                self._schedule(row, resumed=True)
+                return True
+        if row["state"] == "interrupted" and row["checkpoint_json"] and row["stop_reason"] != "restart_limit":
+            with trace_step("run.resume", conversation_id=conversation_id,
+                            trace_context=parse_json(row["trace_context_json"], {}).get("context"),
+                            metadata={"run_id": run_id, "action": "resume", "prev_state": "interrupted",
+                                      "resumed_from": "interrupted", "pause_duration_ms": 0,
+                                      "phase": execution_phase(parse_json(row["checkpoint_json"], {})),
+                                      "resumed_children_count": 0}):
+                with db_tx() as conn:
+                    conn.execute("UPDATE run_message_queue SET status = 'queued' WHERE run_id = ? AND status = 'paused'", (run_id,))
+                publish_queue(conversation_id, run_id)
+                self._recover_running(row, auto=True)
+            return True
+        return self._start_follow_up(conversation_id, run_id, include_paused=True)
+
+    def _arm_sleep(self, row) -> None:
+        run_id = row["id"]
+        if existing := self._timers.pop(run_id, None):
+            existing.cancel()
+
+        def wake() -> None:
+            self._timers.pop(run_id, None)
+            with db_read() as conn:
+                latest = conn.execute("SELECT * FROM agent_runs WHERE id = ? AND state = 'sleeping'", (run_id,)).fetchone()
+            if latest:
+                self._schedule(latest, resumed=True)
+
+        self._timers[run_id] = asyncio.get_running_loop().call_later(max(0, (row["wake_at"] - now_ms()) / 1000), wake)
+
+    def _arm_signal_expiry(self, run_id: str) -> None:
+        from app.services.hitl_approval import deliver_signal
+
+        with db_read() as conn:
+            row = conn.execute(
+                """SELECT s.*, r.conversation_id FROM run_signals s JOIN agent_runs r ON r.id = s.run_id
+                   WHERE r.id = ? AND r.state = 'waiting_signal' AND s.signal_key = r.waiting_signal_key
+                     AND s.status = 'pending' AND s.expires_at IS NOT NULL
+                   ORDER BY s.expires_at LIMIT 1""", (run_id,),
+            ).fetchone()
+        if not row:
+            return
+        if existing := self._timers.pop(run_id, None):
+            existing.cancel()
+
+        def expire() -> None:
+            self._timers.pop(run_id, None)
+            if now_ms() < row["expires_at"]:
+                self._arm_signal_expiry(run_id)
+                return
+            try:
+                deliver_signal(row["conversation_id"], row["id"], row["kind"], {"action": "expired"})
+            except LookupError:
+                return
+            if not self.resume_signal(run_id):
+                self._arm_signal_expiry(run_id)
+
+        self._timers[run_id] = asyncio.get_running_loop().call_later(
+            max(0, (row["expires_at"] - now_ms()) / 1000), expire,
+        )
+
+    def _recover_running(self, row, *, auto: bool) -> None:
+        run_id, conversation_id = row["id"], row["conversation_id"]
+        config = runtime_config()
+        checkpoint = parse_json(row["checkpoint_json"], {})
+        count = row["restart_count"] + int(auto)
+        if count >= config.restartLimit:
+            with trace_step("durable.recover", conversation_id=conversation_id,
+                            trace_context=parse_json(row["trace_context_json"], {}).get("context"),
+                            metadata={"run_id": run_id, "restart_count": count, "stop_reason": "restart_limit"}) as observation:
+                observation.level = "ERROR"
+                self._finalize_run(run_id, conversation_id, "interrupted", "Run restart limit reached", reason="restart_limit")
+            return
+        with trace_step("durable.recover", conversation_id=conversation_id,
+                        trace_context=parse_json(row["trace_context_json"], {}).get("context"),
+                        metadata={"run_id": run_id, "restart_count": count, "auto_resume": auto}):
+            if not auto:
+                self._finalize_run(run_id, conversation_id, "interrupted", None)
+                return
+            wake_at = now_ms() + min(500 * (2 ** max(0, count - 1)), 10_000)
+            with db_tx() as conn:
+                if checkpoint.get("model") is not None:
+                    conn.execute(
+                        "UPDATE messages SET status = 'aborted' WHERE run_id = ? AND status = 'streaming'",
+                        (run_id,),
+                    )
+                conn.execute(
+                    "UPDATE agent_runs SET restart_count = ?, state = 'sleeping', status = 'running', wake_at = ? WHERE id = ?",
+                    (count, wake_at, run_id),
+                )
+                conn.execute(
+                    "UPDATE run_steps SET restart_count = restart_count + 1 WHERE run_id = ? AND status = 'running'",
+                    (run_id,),
+                )
+                latest = conn.execute("SELECT * FROM agent_runs WHERE id = ?", (run_id,)).fetchone()
+            publish(conversation_id, "run.state", runId=run_id, state="sleeping", wakeAt=wake_at, restartCount=count)
+            self._arm_sleep(latest)
+
+    def recover(self) -> None:
+        from app.services.hitl_approval import notify_child_settled
+
+        self._closing = False
+        with db_read() as conn:
+            rows = conn.execute(
+                "SELECT * FROM agent_runs WHERE state IN ('running', 'stopping', 'sleeping', 'waiting_signal') ORDER BY started_at",
+            ).fetchall()
+            queued = conn.execute(
+                """SELECT DISTINCT r.conversation_id, r.id FROM agent_runs r JOIN run_message_queue q ON q.run_id = r.id
+                   WHERE r.state = 'complete' AND r.stop_reason = 'complete' AND q.status = 'queued' AND q.mode = 'follow_up'""",
+            ).fetchall()
+        for row in rows:
+            if row["state"] == "stopping":
+                self._finalize_run(row["id"], row["conversation_id"], "aborted", None)
+            elif row["state"] == "waiting_signal":
+                if not self.resume_signal(row["id"]):
+                    self._arm_signal_expiry(row["id"])
+            elif row["state"] == "sleeping":
+                self._arm_sleep(row)
+            else:
+                self._recover_running(row, auto=runtime_config().autoResume and bool(row["checkpoint_json"]))
+        for row in queued:
+            self._start_follow_up(row["conversation_id"], row["id"])
+        with db_read() as conn:
+            child_waits = conn.execute(
+                """SELECT r.conversation_id, s.run_id, json_extract(s.payload_json, '$.childRunId') AS child_id
+                   FROM run_signals s JOIN agent_runs r ON r.id = s.run_id
+                   WHERE s.kind = 'child_run_settled' AND s.status = 'pending'""",
+            ).fetchall()
+        for wait in child_waits:
+            notify_child_settled(wait["conversation_id"], wait["child_id"], wait["run_id"])
+            self.resume_signal(wait["run_id"])
+
+    async def shutdown(self) -> None:
+        self._closing = True
+        for timer in self._timers.values():
+            timer.cancel()
+        self._timers.clear()
+        tasks = list(self._tasks.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    def _start_follow_up(self, conversation_id: str, run_id: str, *, include_paused: bool = False) -> bool:
+        with db_tx() as conn:
+            active = conn.execute(
+                """SELECT 1 FROM agent_runs WHERE conversation_id = ? AND parent_run_id IS NULL
+                   AND state IN ('running', 'waiting_signal', 'sleeping')""", (conversation_id,),
+            ).fetchone()
+            if active:
+                return False
+            item = conn.execute(
+                """SELECT q.*, r.agent_id FROM run_message_queue q JOIN agent_runs r ON r.id = q.run_id
+                   WHERE q.run_id = ? AND q.conversation_id = ? AND q.mode = 'follow_up'
+                   AND (q.status = 'queued' OR (? AND q.status = 'paused')) ORDER BY q.position LIMIT 1""",
+                (run_id, conversation_id, include_paused),
+            ).fetchone()
+            if not item:
+                return False
+            message = persist_queued_message(conn, item)
+            next_run = self._insert_run(conn, item["agent_id"], conversation_id, message["id"],
+                                        request_id=f"follow-up:{item['id']}", parent_queue_run_id=run_id)
+            conn.execute(
+                """UPDATE run_message_queue SET run_id = ?, status = 'queued' WHERE run_id = ?
+                   AND status IN ('queued', 'paused')""", (next_run["id"], run_id),
+            )
+        publish(conversation_id, "message.added", message=message)
+        publish_queue(conversation_id, next_run["id"])
+        # Detach from the previous run's telemetry context.
+        import contextvars
+        contextvars.Context().run(self._schedule, next_run)
         return True
 
     async def _execute_run(
@@ -139,28 +656,6 @@ class AgentRunner:
                                 )
                             )
 
-            now = int(time.time() * 1000)
-            with db_tx() as conn:
-                conn.execute(
-                    """INSERT INTO agent_runs (
-                        id, conversation_id, agent_id, trigger_message_id,
-                        status, error, parent_run_id, usage, started_at, finished_at
-                    ) VALUES (?, ?, ?, ?, 'running', NULL, ?, NULL, ?, NULL)""",
-                    (run_id, conversation_id, agent_id, trigger_message_id, parent_run_id, now),
-                )
-
-            event_bus.publish(
-                {
-                    "type": "run.start",
-                    "conversationId": conversation_id,
-                    "timestamp": now,
-                    "runId": run_id,
-                    "agentId": agent_id,
-                    "triggerMessageId": trigger_message_id,
-                    **({"parentRunId": parent_run_id} if parent_run_id else {}),
-                }
-            )
-
             outcome: dict[str, Any] = {}
             if agent["isOrchestrator"] and not parent_run_id:
                 await self._execute_orchestrator_run(
@@ -188,20 +683,33 @@ class AgentRunner:
                     observation=observation,
                 )
 
+            if abort_event.is_set():
+                await self._wait_stopped_children(run_id)
             status = "aborted" if abort_event.is_set() else "complete"
             return self._finalize_run(run_id, conversation_id, status, None, outcome)
+        except RunSuspended as suspension:
+            if abort_event.is_set():
+                await self._wait_stopped_children(run_id)
+                return self._finalize_run(run_id, conversation_id, "aborted", None)
+            return {"status": suspension.state, "error": None}
+        except asyncio.CancelledError:
+            if not self._closing and abort_event.is_set():
+                await self._wait_stopped_children(run_id)
+                return self._finalize_run(run_id, conversation_id, "aborted", None)
+            raise
         except Exception as exc:
             status = "aborted" if abort_event.is_set() else "failed"
             err_msg = None if status == "aborted" else str(exc)
             if err_msg:
                 self._emit_error_message(conversation_id, agent_id, run_id, err_msg, parent_run_id)
             return self._finalize_run(run_id, conversation_id, status, err_msg)
-        finally:
-            self._active_runs.pop(run_id, None)
-            self._tasks.pop(run_id, None)
-            if parent_run_id and parent_run_id in self._child_runs:
-                self._child_runs[parent_run_id].discard(run_id)
-            self._child_runs.pop(run_id, None)
+
+    async def _wait_stopped_children(self, run_id: str) -> None:
+        with db_read() as conn:
+            children = conn.execute("SELECT id FROM agent_runs WHERE parent_run_id = ? AND state = 'stopping'", (run_id,)).fetchall()
+        tasks = [self._tasks[row["id"]] for row in children if row["id"] in self._tasks]
+        if tasks:
+            await asyncio.wait(tasks, timeout=3)
 
     def _build_adapter_input(
         self,
@@ -232,12 +740,24 @@ class AgentRunner:
         if summary_block:
             sys_parts.append(summary_block)
 
+        source_id, inherited = (None, []) if isolated else build_resumed_tool_context(conversation_id, agent["id"], run_id)
         history = [] if isolated else build_history_for(
             conversation_id=conversation_id,
             current_agent_id=agent["id"],
             exclude_message_id=trigger_message_id,
             after_created_at=summary["coveredUntilCreatedAt"] if summary else None,
+            exclude_run_id=run_id,
+            inherited_run_id=source_id,
+            inherited_context=inherited,
         )
+        if not isolated:
+            with db_read() as conn:
+                paused = conn.execute(
+                    "SELECT id FROM agent_runs WHERE conversation_id = ? AND parent_run_id IS NULL AND state = 'paused' AND id != ?",
+                    (conversation_id, run_id),
+                ).fetchall()
+            for previous in paused:
+                self.abort(previous["id"])
 
         return AdapterInput(
             agent_id=agent["id"],
@@ -255,6 +775,7 @@ class AgentRunner:
             model_provider=agent.get("modelProvider"),
             supports_vision=bool(agent.get("supportsVision")),
             delegate_task=delegate_task,
+            runtime=DurableRuntime(run_id, conversation_id),
         )
 
     async def _execute_simple_run(
@@ -290,9 +811,8 @@ class AgentRunner:
             isolated=parent_run_id is not None,
             delegate_task=delegate_task,
         )
-        return await self._consume_stream(
-            adapter.stream(inp, abort_event), agent["id"], run_id, conversation_id, parent_run_id, observation
-        )
+        async with aclosing(adapter.stream(inp, abort_event)) as stream:
+            return await self._consume_stream(stream, agent["id"], run_id, conversation_id, parent_run_id, observation)
 
     async def _execute_orchestrator_run(
         self,
@@ -349,15 +869,35 @@ class AgentRunner:
             if request.artifactIds:
                 child_prompt += "\n\nUse read_artifact for these references: " + ", ".join(request.artifactIds)
 
-            def start_child() -> tuple[str, asyncio.Task[dict[str, Any]]]:
+            def start_child() -> tuple[str, asyncio.Task[dict[str, Any]] | None]:
+                if self._closing:
+                    raise asyncio.CancelledError
+                request_id = f"delegate:{run_id}:{message_id}"
+                with db_read() as conn:
+                    existing = conn.execute(
+                        "SELECT id FROM agent_runs WHERE conversation_id = ? AND request_id = ?",
+                        (conversation_id, request_id),
+                    ).fetchone()
+                if existing:
+                    return existing["id"], None
                 child_run_id = self.start_run(
                     agent_id=request.agentId,
                     conversation_id=conversation_id,
                     trigger_message_id=trigger_message_id,
                     parent_run_id=run_id,
                     override_prompt=child_prompt,
+                    request_id=request_id,
                 )
-                return child_run_id, self._tasks[child_run_id]
+                publish(conversation_id, "dispatch.plan", runId=run_id, messageId=message_id,
+                        plan=[{"id": message_id, "agentId": request.agentId, "task": request.task}])
+                publish(conversation_id, "dispatch.start", parentRunId=run_id, childRunId=child_run_id,
+                        messageId=message_id, taskId=message_id, agentId=request.agentId)
+                return child_run_id, self._tasks.get(child_run_id)
+
+            def wait_child(child_id: str) -> dict[str, Any]:
+                return DurableRuntime(run_id, conversation_id).signal(
+                    f"delegate:{message_id}", "child_run_settled", {"childRunId": child_id},
+                )
 
             state = await delegation_graph.ainvoke(
                 {},
@@ -369,6 +909,7 @@ class AgentRunner:
                     request=request,
                     abort_event=abort_event,
                     start_child=start_child,
+                    wait_child=wait_child,
                 ),
             )
             return ToolResult(ok=True, value=state["result"])
@@ -391,11 +932,22 @@ class AgentRunner:
         self, stream, agent_id: str, run_id: str, conversation_id: str,
         parent_run_id: str | None, observation: Observation,
     ) -> dict[str, Any]:
-        parts_by_msg: dict[str, list[dict[str, Any]]] = {}
-        artifact_ids: list[str] = []
-        summary = ""
-        delegation_calls: set[tuple[str, str]] = set()
+        with db_read() as conn:
+            rows = conn.execute(
+                "SELECT id, parts, status FROM messages WHERE run_id = ? ORDER BY created_at, rowid", (run_id,),
+            ).fetchall()
+        parts_by_msg = {row["id"]: parse_json(row["parts"], []) for row in rows}
+        self._message_buffers[run_id] = parts_by_msg
+        closed_messages = {row["id"] for row in rows if row["status"] != "streaming"}
+        artifact_ids = list(dict.fromkeys(
+            part["artifactId"] for parts in parts_by_msg.values() for part in parts if part.get("type") == "artifact_ref"
+        ))
+        summary = next((
+            text[:4000] for parts in reversed(list(parts_by_msg.values()))
+            if (text := extract_text_from_parts(parts))
+        ), "") if parent_run_id else ""
         current_msg_id: str | None = None
+        last_flush: dict[str, float] = {}
 
         async for ev in stream:
             etype = ev.get("type")
@@ -423,6 +975,7 @@ class AgentRunner:
                 while len(parts) <= idx:
                     parts.append({"type": "text", "content": ""})
                 parts[idx] = dict(ev["part"])
+                self._save_streaming_parts(mid, parts)
 
             elif etype == "part.delta":
                 mid = ev["messageId"]
@@ -431,25 +984,34 @@ class AgentRunner:
                 parts = parts_by_msg.get(mid)
                 if parts and idx < len(parts):
                     parts[idx]["content"] = str(parts[idx].get("content", "")) + str(delta.get("text", ""))
+                    now = time.monotonic()
+                    if now - last_flush.get(mid, 0) >= 0.1:
+                        self._save_streaming_parts(mid, parts)
+                        last_flush[mid] = now
+
+            elif etype == "part.end":
+                mid = ev["messageId"]
+                if mid in parts_by_msg:
+                    self._save_streaming_parts(mid, parts_by_msg[mid])
 
             elif etype == "tool.call":
                 mid = ev["messageId"]
                 parts = parts_by_msg.setdefault(mid, [])
-                parts.append(
-                    {
-                        "type": "tool_use",
-                        "callId": ev["callId"],
-                        "toolName": ev["toolName"],
-                        "args": ev.get("args"),
-                    }
-                )
-                if ev["toolName"] == "delegate_task":
-                    delegation_calls.add((mid, ev["callId"]))
-                    self._save_streaming_parts(mid, parts)
+                existing = next((p for p in parts if p["type"] == "tool_use" and p.get("callId") == ev["callId"]), None)
+                args = ev.get("args")
+                if existing:
+                    if existing.get("args") == args:
+                        continue
+                    existing["args"] = args
+                else:
+                    parts.append({"type": "tool_use", "callId": ev["callId"], "toolName": ev["toolName"], "args": args})
+                self._save_streaming_parts(mid, parts)
 
             elif etype == "tool.result":
                 mid = ev["messageId"]
                 parts = parts_by_msg.setdefault(mid, [])
+                if any(part.get("callId") == ev["callId"] and part["type"] == "tool_result" for part in parts):
+                    continue
                 parts.append(
                     {
                         "type": "tool_result",
@@ -459,23 +1021,24 @@ class AgentRunner:
                     }
                 )
 
-                if (mid, ev["callId"]) in delegation_calls:
-                    self._save_streaming_parts(mid, parts)
+                self._save_streaming_parts(mid, parts)
 
             elif etype == "artifact.create":
                 art = ev.get("artifact") or {}
-                if art.get("id"):
+                if art.get("id") and art["id"] not in artifact_ids:
                     artifact_ids.append(art["id"])
-                    if current_msg_id and current_msg_id in parts_by_msg:
+                    mid = ev.get("messageId") or current_msg_id
+                    if mid and mid in parts_by_msg:
                         ref_part = {"type": "artifact_ref", "artifactId": art["id"]}
-                        parts_by_msg[current_msg_id].append(ref_part)
+                        parts_by_msg[mid].append(ref_part)
+                        self._save_streaming_parts(mid, parts_by_msg[mid])
                         event_bus.publish(
                             {
                                 "type": "part.start",
                                 "conversationId": conversation_id,
                                 "timestamp": int(time.time() * 1000),
-                                "messageId": current_msg_id,
-                                "partIndex": len(parts_by_msg[current_msg_id]) - 1,
+                                "messageId": mid,
+                                "partIndex": len(parts_by_msg[mid]) - 1,
                                 "part": ref_part,
                             }
                         )
@@ -483,7 +1046,11 @@ class AgentRunner:
             elif etype == "deploy.status":
                 mid = ev["messageId"]
                 parts = parts_by_msg.setdefault(mid, [])
-                parts.append({"type": "deploy_status", "deployment": ev["deployment"]})
+                part = {"type": "deploy_status", "deployment": ev["deployment"]}
+                if part in parts:
+                    continue
+                parts.append(part)
+                self._save_streaming_parts(mid, parts)
 
             elif etype == "message.usage":
                 mid = ev["messageId"]
@@ -495,6 +1062,9 @@ class AgentRunner:
 
             elif etype == "message.end":
                 mid = ev["messageId"]
+                if mid in closed_messages:
+                    continue
+                closed_messages.add(mid)
                 parts = parts_by_msg.get(mid, [])
                 if parent_run_id or observation.capture_content:
                     text = extract_text_from_parts(parts)
@@ -547,6 +1117,8 @@ class AgentRunner:
             "createdAt": now,
         }
         with db_tx() as conn:
+            if not conn.execute("SELECT 1 FROM conversations WHERE id = ?", (conversation_id,)).fetchone():
+                return
             conn.execute(
                 """INSERT INTO messages (
                     id, conversation_id, role, agent_id, parts, status,
@@ -570,18 +1142,101 @@ class AgentRunner:
         status: str,
         error: str | None,
         outcome: dict[str, Any] | None = None,
+        *,
+        reason: str | None = None,
+        abort_children: list[str] | None = None,
     ) -> dict[str, Any]:
         now = int(time.time() * 1000)
         with db_tx() as conn:
+            row = conn.execute("SELECT * FROM agent_runs WHERE id = ?", (run_id,)).fetchone()
+            if not row:
+                return {"status": status, "error": error, **(outcome or {})}
+            if row["state"] in ("aborted", "paused"):
+                return {"status": row["state"], "stopReason": row["stop_reason"], "error": None}
+            action = self._stop_actions.get(run_id)
+            paused = action == "pause"
+            if action:
+                status, error = "aborted", None
+                reason = "paused" if paused else "rolled_back" if action == "rollback" else "aborted"
+            flushed = 0
+            for mid, parts in self._message_buffers.get(run_id, {}).items():
+                flushed += conn.execute("UPDATE messages SET parts = ? WHERE id = ? AND status = 'streaming'",
+                                        (json.dumps(parts, ensure_ascii=False), mid)).rowcount
+            reason = reason or (row["stop_reason"] if status == "complete" else None) or status
             conn.execute(
-                "UPDATE agent_runs SET status = ?, error = ?, finished_at = ? WHERE id = ?",
-                (status, error, now, run_id),
+                """UPDATE agent_runs SET status = ?, state = ?, stop_reason = ?, error = ?, finished_at = ?,
+                   wake_at = NULL, waiting_signal_key = NULL WHERE id = ?""",
+                (status, status, reason, error, now, run_id),
             )
-            if status in ("aborted", "failed"):
+            if paused:
+                conn.execute("UPDATE agent_runs SET state = 'paused', paused_at = ? WHERE id = ?", (now, run_id))
+            if reason == "complete":
+                conn.execute("UPDATE agent_runs SET rollback_snapshot_json = NULL, paused_at = NULL WHERE id = ?", (run_id,))
+            queue_status = settle_queue(conn, run_id, "paused" if paused else status, reason)
+            paused_queue_count = conn.execute("SELECT COUNT(*) FROM run_message_queue WHERE run_id = ? AND status = 'paused'", (run_id,)).fetchone()[0]
+            if action == "rollback":
+                conn.execute("UPDATE run_message_queue SET status = 'cancelled' WHERE run_id = ? AND status IN ('returned', 'paused', 'queued')", (run_id,))
+                queue_status = "cancelled"
+            signals = conn.execute(
+                "SELECT id, kind FROM run_signals WHERE run_id = ? AND status = 'pending'", (run_id,),
+            ).fetchall() if status != "interrupted" else []
+            if signals:
                 conn.execute(
-                    "UPDATE messages SET status = ? WHERE run_id = ? AND status = 'streaming'",
-                    ("aborted" if status == "aborted" else "error", run_id),
+                    "UPDATE run_signals SET status = 'expired', payload_json = ?, delivered_at = ? WHERE run_id = ? AND status = 'pending'",
+                    (json.dumps({"action": "expired"}), now, run_id),
                 )
+            if status in ("aborted", "failed", "interrupted"):
+                conn.execute(
+                    """UPDATE messages SET status = ? WHERE run_id = ? AND status = 'streaming'
+                       AND (? != 'interrupted' OR json_extract((SELECT checkpoint_json FROM agent_runs WHERE id = ?), '$.batch') IS NULL)""",
+                    ("error" if status == "failed" else "aborted", run_id, status, run_id),
+                )
+            auto_titled = False
+            if (action or status == "aborted") and not row["parent_run_id"]:
+                conv = conn.execute("SELECT title FROM conversations WHERE id = ?", (conversation_id,)).fetchone()
+                trigger = conn.execute("SELECT parts FROM messages WHERE id = ?", (row["trigger_message_id"],)).fetchone()
+                if conv and conv[0] in ("新对话", "New Chat") and trigger:
+                    title = " ".join(extract_text_from_parts(parse_json(trigger[0], [])).split())[:30]
+                    if title:
+                        conn.execute("UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?", (title, now, conversation_id))
+                        auto_titled = True
+            restored = None
+            if action == "rollback":
+                from app.services.run_rollback import restore_snapshot
+                try:
+                    restored = restore_snapshot(conn, conversation_id, run_id, parse_json(row["rollback_snapshot_json"], {}))
+                except Exception as exc:
+                    with trace_step("run.rollback", conversation_id=conversation_id,
+                                    trace_context=parse_json(row["trace_context_json"], {}).get("context"),
+                                    metadata={"run_id": run_id, "action": "rollback"}) as failure:
+                        failure.fail(exc)
+                    raise
+        if auto_titled:
+            publish(conversation_id, "conversation.updated", title=title)
+        if restored:
+            from app.services.run_rollback import publish_restored
+            publish_restored(conversation_id, restored)
+        if action:
+            with trace_step(f"run.{action}", conversation_id=conversation_id,
+                            trace_context=parse_json(row["trace_context_json"], {}).get("context"),
+                            metadata={"run_id": run_id, "action": action, **self._stop_origins.get(run_id, {}),
+                                      "phase": execution_phase(parse_json(row["checkpoint_json"], {})),
+                                      "flushed_buffer_messages": flushed, "expired_signals_count": len(signals),
+                                      "auto_titled": auto_titled,
+                                      "paused_queue_count": paused_queue_count,
+                                      **({"restored_messages_count": len(restored["messages"]),
+                                          "restored_artifacts_count": len(restored["artifacts"]),
+                                          "deleted_messages_count": len(restored["removed"]["messages"])} if restored else {})}) as control:
+                control.status = "rolled_back" if action == "rollback" else "paused" if paused else "complete"
+        for child_id in abort_children or ():
+            self.abort(child_id)
+        for signal in signals:
+            if signal["kind"] == "tool_approval":
+                from app.services.hitl_approval import publish_approval_resolution
+
+                publish_approval_resolution(conversation_id, signal["id"], {"action": "expired"})
+            elif signal["kind"] == "ask_user":
+                publish(conversation_id, "ask_user.resolved", pendingId=signal["id"], answered=False)
         event_bus.publish(
             {
                 "type": "run.end",
@@ -589,10 +1244,35 @@ class AgentRunner:
                 "timestamp": now,
                 "runId": run_id,
                 "status": status,
+                "stopReason": reason,
                 **({"error": error} if error else {}),
             }
         )
-        return {"status": status, "error": error, **(outcome or {})}
+        if paused:
+            publish(conversation_id, "run.state", runId=run_id, state="paused")
+        if queue_status:
+            note_queue_transition(conversation_id, run_id, queue_status)
+        if reason == "complete" and not row["parent_run_id"] and not self._start_follow_up(conversation_id, run_id):
+            with db_tx() as conn:
+                deferred = conn.execute(
+                    """UPDATE run_message_queue SET status = 'paused' WHERE run_id = ? AND status = 'queued'
+                       AND EXISTS (SELECT 1 FROM agent_runs WHERE conversation_id = ? AND parent_run_id IS NULL
+                                   AND state IN ('running', 'waiting_signal', 'sleeping'))""",
+                    (run_id, conversation_id),
+                ).rowcount
+            if deferred:
+                note_queue_transition(conversation_id, run_id, "paused")
+        if row["parent_run_id"] and not paused and (status != "interrupted" or reason == "restart_limit"):
+            from app.services.hitl_approval import notify_child_settled
+
+            if row["request_id"] and row["request_id"].startswith("delegate:"):
+                message_id = row["request_id"].rsplit(":", 1)[-1]
+                publish(conversation_id, "dispatch.end", messageId=message_id, taskId=message_id,
+                        parentRunId=row["parent_run_id"], childRunId=run_id, status=status, **({"error": error} if error else {}))
+                notify_child_settled(conversation_id, run_id, row["parent_run_id"])
+                self.resume_signal(row["parent_run_id"])
+        return {"status": "paused" if paused else "rolled_back" if action == "rollback" else status,
+                "stopReason": reason, "error": error, **(outcome or {})}
 
 
 agent_runner = AgentRunner()

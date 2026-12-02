@@ -31,7 +31,7 @@ export interface CaseResult extends CaseCounters {
   passed: boolean
   acceptExitCode: number | null
   acceptOutput: string
-  rootRunStatus: 'complete' | 'failed' | 'aborted' | 'unknown'
+  rootRunStatus: 'complete' | 'failed' | 'aborted' | 'interrupted' | 'unknown'
   timedOut: boolean
   wallMs: number
   error?: string
@@ -40,7 +40,7 @@ export interface CaseResult extends CaseCounters {
 /** 从一个会话的事件流里累计指标，并判断所有 run 是否都已结束。 */
 export class CaseTracker {
   private readonly started = new Set<string>()
-  private readonly ended = new Map<string, 'complete' | 'failed' | 'aborted'>()
+  private readonly ended = new Map<string, Exclude<CaseResult['rootRunStatus'], 'unknown'>>()
   private readonly rootRunIds = new Set<string>()
   private readonly usageByRun = new Map<string, RunUsageEvent>()
   private readonly counters: Omit<CaseCounters, 'tokens'> = {
@@ -56,10 +56,14 @@ export class CaseTracker {
     switch (event.type) {
       case 'run.start':
         this.started.add(event.runId)
+        this.ended.delete(event.runId)
         if (!event.parentRunId) this.rootRunIds.add(event.runId)
         return
       case 'run.end':
         this.ended.set(event.runId, event.status)
+        return
+      case 'run.state':
+        if (event.state === 'resuming') this.ended.delete(event.runId)
         return
       case 'run.usage':
         // adapter 可能多次上报同一 run，取最新（与 agent-runner 落库语义一致）
@@ -79,7 +83,10 @@ export class CaseTracker {
         this.counters.questions++
         return
       case 'bash_command.pending':
-        this.counters.bashApprovals++
+        if (!event.pendingCommand.unified) this.counters.bashApprovals++
+        return
+      case 'tool.approval.pending':
+        if (event.approval.toolName === 'bash') this.counters.bashApprovals++
         return
     }
   }
@@ -97,6 +104,7 @@ export class CaseTracker {
     if (statuses.length === 0 || statuses.some((s) => s === undefined)) return 'unknown'
     if (statuses.includes('aborted')) return 'aborted'
     if (statuses.includes('failed')) return 'failed'
+    if (statuses.includes('interrupted')) return 'interrupted'
     return 'complete'
   }
 

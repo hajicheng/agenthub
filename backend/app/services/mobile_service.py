@@ -12,6 +12,7 @@ from app.db.client import db_read, row_to_artifact, row_to_run
 from app.services.agent_service import list_agents_ordered
 from app.services.conversation_service import list_conversations, list_messages
 from app.services.pending_stores import pending_questions, pending_writes
+from app.services.hitl_approval import legacy_pending, pending_approvals, pending_signals
 from app.services.settings_service import get_app_settings
 
 
@@ -81,6 +82,15 @@ def _to_mobile_part(part: dict[str, Any]) -> dict[str, Any]:
     return {"type": "text", "content": ""}
 
 
+def mobile_pending_writes(conversation_id: str) -> list[dict]:
+    durable = [legacy_pending(a)[1]["pendingWrite"] for a in pending_approvals(conversation_id) if a["toolName"] == "fs_write"]
+    return [*pending_writes.list_by_conversation(conversation_id), *durable]
+
+
+def mobile_pending_questions(conversation_id: str) -> list[dict]:
+    return [*pending_questions.list_by_conversation(conversation_id), *pending_signals(conversation_id, "ask_user")]
+
+
 def get_mobile_snapshot() -> dict[str, Any]:
     convs = list_conversations()
     agents = list_agents_ordered()
@@ -91,8 +101,8 @@ def get_mobile_snapshot() -> dict[str, Any]:
     conv_summaries: list[dict[str, Any]] = []
 
     for c in convs:
-        ws = pending_writes.list_by_conversation(c["id"])
-        qs = pending_questions.list_by_conversation(c["id"])
+        ws = mobile_pending_writes(c["id"])
+        qs = mobile_pending_questions(c["id"])
         all_writes.extend(ws)
         all_questions.extend(qs)
         conv_summaries.append(
@@ -203,8 +213,8 @@ def get_mobile_conversation_detail(conversation_id: str) -> dict[str, Any]:
             }
             for r in running_runs
         ],
-        "pendingWrites": pending_writes.list_by_conversation(conversation_id),
-        "pendingQuestions": pending_questions.list_by_conversation(conversation_id),
+        "pendingWrites": mobile_pending_writes(conversation_id),
+        "pendingQuestions": mobile_pending_questions(conversation_id),
     }
 
 

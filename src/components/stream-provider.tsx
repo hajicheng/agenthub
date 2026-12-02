@@ -61,6 +61,7 @@ async function resyncFromSnapshot(): Promise<void> {
     s.setConversations(conversations)
     if (convId && snapshot) {
       s.setMessagesForConversation(convId, snapshot.messages)
+      if (snapshot.runtime) s.setRuntimeSnapshot(convId, snapshot.runtime)
       snapshotEventId = snapshot.eventId
     }
   } catch (err) {
@@ -85,10 +86,10 @@ async function refreshPendingFor(conversationId: string): Promise<void> {
     fetchPendingDispatchPlans(conversationId),
   ])
   const s = useAppStore.getState()
-  s.setPendingWritesForConversation(conversationId, writes)
-  s.setPendingBashCommandsForConversation(conversationId, bashCommands)
+  s.setPendingWritesForConversation(conversationId, writes.filter((write) => !write.unified))
+  s.setPendingBashCommandsForConversation(conversationId, bashCommands.filter((command) => !command.unified))
   s.setPendingQuestionsForConversation(conversationId, questions)
-  s.setPendingDispatchPlansForConversation(conversationId, plans)
+  s.setPendingDispatchPlansForConversation(conversationId, plans.filter((plan) => !plan.unified))
 }
 
 function connect(): void {

@@ -7,11 +7,12 @@ import os
 import re
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Literal
 
 from langfuse import Langfuse, is_langfuse_span, propagate_attributes
+from opentelemetry import trace
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 
@@ -27,9 +28,11 @@ _SECRET_TEXT = re.compile(
     r"(?i)\b(?:bearer\s+|sk-(?:lf-|ant-|proj-)?|gh[pousr]_|github_pat_)[A-Za-z0-9._~+/=-]{12,}"
     r"|\b(?:[A-Z0-9]+_)*(?:API_KEY|SECRET_KEY|ACCESS_TOKEN|PASSWORD)\s*[:=]\s*[^\s,;]+"
     r"|https?://[^/\s:@]+:[^/\s@]+@"
+    r"|\b(?:set-cookie|cookie|authorization)\s*:\s*[^\r\n]+"
     r"|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"
 )
 _OBSERVATION_PREVIEW_LIMIT = 50_000
+_NON_ERROR_STATES = ("waiting_signal", "sleeping", "paused", "rolled_back", "backgrounded", "timed_out", "cancelled")
 
 
 def _content_preview(value: object, secrets: tuple[str, ...]) -> object:
@@ -65,11 +68,12 @@ def _content_preview(value: object, secrets: tuple[str, ...]) -> object:
         return f"[{type(item).__name__} omitted]"
 
     preview = sanitize(value)
-    serialized = json.dumps(preview, ensure_ascii=False)
+    serialized = json.dumps(preview, ensure_ascii=False).encode("utf-8")
     if len(serialized) <= _OBSERVATION_PREVIEW_LIMIT:
         return preview
-    half = _OBSERVATION_PREVIEW_LIMIT // 2
-    return {"preview": serialized[:half] + "\n[truncated]\n" + serialized[-half:]}
+    half = (_OBSERVATION_PREVIEW_LIMIT - 100) // 4
+    return {"preview": serialized[:half].decode("utf-8", errors="ignore") + "\n[truncated]\n"
+            + serialized[-half:].decode("utf-8", errors="ignore")}
 
 
 @lru_cache(maxsize=1)
@@ -119,10 +123,22 @@ class Observation:
     input: object = None
     output: object = None
     secrets: tuple[str, ...] = ()
+    extra_metadata: dict[str, object] = field(default_factory=dict)
+    level: Literal["DEFAULT", "DEBUG", "WARNING", "ERROR"] = "DEFAULT"
 
     def fail(self, exc: Exception) -> None:
         self.status = "failed"
         self.error_type = type(exc).__name__
+
+
+def capture_trace_context() -> dict[str, str] | None:
+    try:
+        context = trace.get_current_span().get_span_context()
+        if context.is_valid:
+            return {"trace_id": f"{context.trace_id:032x}"}
+    except Exception as exc:
+        logger.warning("Langfuse trace context capture failed (%s)", type(exc).__name__)
+    return None
 
 
 @contextmanager
@@ -131,11 +147,12 @@ def trace_step(
     *,
     as_type: Literal["agent", "generation", "span", "tool"] = "span",
     conversation_id: str | None = None,
-    metadata: dict[str, str] | None = None,
+    metadata: dict[str, object] | None = None,
     model: str | None = None,
     input: object = None,
     secrets: tuple[str, ...] = (),
     abort_event: asyncio.Event | None = None,
+    trace_context: dict[str, str] | None = None,
 ) -> Iterator[Observation]:
     observation = Observation(model=model, input=input, secrets=secrets)
     tracing = _get_tracing()
@@ -151,12 +168,16 @@ def trace_step(
             # Streaming adapters yield across this scope, so only runs and tools activate a span.
             with propagate_attributes(session_id=conversation_id):
                 span = client.start_observation(
-                    name=name, as_type="generation", model=model, metadata=metadata
+                    name=name, as_type="generation", model=model, metadata=metadata,
+                    **({"trace_context": trace_context} if trace_context else {}),
                 )
             stack.callback(span.end)
         else:
             span = stack.enter_context(
-                client.start_as_current_observation(name=name, as_type=as_type, metadata=metadata)
+                client.start_as_current_observation(
+                    name=name, as_type=as_type, metadata=metadata,
+                    **({"trace_context": trace_context} if trace_context else {}),
+                )
             )
             if conversation_id:
                 stack.enter_context(propagate_attributes(session_id=conversation_id))
@@ -167,23 +188,27 @@ def trace_step(
     try:
         yield observation
     except (asyncio.CancelledError, GeneratorExit):
-        observation.status = "aborted"
+        if observation.status not in _NON_ERROR_STATES:
+            observation.status = "aborted"
         raise
     except Exception as exc:
-        observation.fail(exc)
+        if observation.status not in _NON_ERROR_STATES:
+            observation.fail(exc)
         raise
     finally:
-        if abort_event is not None and abort_event.is_set():
+        if abort_event is not None and abort_event.is_set() and observation.status not in _NON_ERROR_STATES:
             observation.status = "aborted"
         try:
             if span is not None:
                 status = observation.status
-                fields = {"status": status}
+                if as_type == "tool" and status in ("aborted", "timed_out") and observation.level == "DEFAULT":
+                    observation.level = "WARNING"
+                fields = {**(metadata or {}), **observation.extra_metadata, "status": status}
                 if observation.error_type and status == "failed":
                     fields["error_type"] = observation.error_type
                 span.update(
                     metadata=fields,
-                    level="ERROR" if status == "failed" else "DEFAULT",
+                    level="ERROR" if status == "failed" else observation.level,
                     status_message=status,
                 )
                 if as_type == "generation":
@@ -194,11 +219,21 @@ def trace_step(
                         if len(value) >= 6 and key.upper().endswith(("_KEY", "_TOKEN", "_PASSWORD", "_SECRET"))
                     }
                     secrets_to_mask.update(secret for secret in observation.secrets if secret)
+                    from app.db.client import stored_trace_secrets
+
+                    try:
+                        secrets_to_mask.update(stored_trace_secrets())
+                    except Exception as exc:
+                        # Without the local credential list, omit previews rather than risk leaking a key.
+                        logger.warning("Langfuse credential redaction failed (%s)", type(exc).__name__)
+                        secrets_to_mask = set()
+                        observation.capture_content = False
                     known_secrets = tuple(sorted(secrets_to_mask, key=len, reverse=True))
-                    span.update(
-                        input=_content_preview(observation.input, known_secrets),
-                        output=_content_preview(observation.output, known_secrets),
-                    )
+                    if observation.capture_content:
+                        span.update(
+                            input=_content_preview(observation.input, known_secrets),
+                            output=_content_preview(observation.output, known_secrets),
+                        )
         except Exception as exc:
             logger.warning("Langfuse observation update failed (%s)", type(exc).__name__)
         finally:
@@ -226,4 +261,17 @@ def openai_usage(usage: dict[str, object]) -> dict[str, int]:
             ("input_cached_tokens", cached),
         )
         if isinstance(count, int) and count >= 0
+    }
+
+
+def anthropic_usage(usage: object) -> dict[str, int]:
+    return {
+        key: count
+        for key, field_name in (
+            ("input", "input_tokens"),
+            ("output", "output_tokens"),
+            ("cache_read_input_tokens", "cache_read_input_tokens"),
+            ("cache_creation_input_tokens", "cache_creation_input_tokens"),
+        )
+        if isinstance(count := getattr(usage, field_name, None), int) and count >= 0
     }

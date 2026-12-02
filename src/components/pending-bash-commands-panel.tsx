@@ -24,7 +24,7 @@ export function PendingBashCommandsPanel({ conversationId }: { conversationId: s
     let cancelled = false
     fetchPendingBashCommands(conversationId)
       .then((list) => {
-        if (!cancelled) setPendingBashCommandsForConversation(conversationId, list)
+        if (!cancelled) setPendingBashCommandsForConversation(conversationId, list.filter((command) => !command.unified))
       })
       .catch((err) => {
         console.warn('[PendingBashCommandsPanel] fetch failed', err)

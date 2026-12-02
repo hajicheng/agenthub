@@ -3,6 +3,7 @@
 import {
   AlertTriangle,
   Check,
+  ChevronDown,
   Clipboard,
   Eye,
   EyeOff,
@@ -20,6 +21,7 @@ import {
 import { useEffect, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   Dialog,
   DialogContent,
@@ -28,8 +30,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import type { GuardrailsConfig } from '@/shared/types'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import type { AppSettingsRow } from '@/db/schema'
 import {
@@ -53,6 +59,20 @@ interface SettingsForm {
   deploymentPublishEnabled: boolean
   deploymentPublishDir: string
   deploymentPublicBaseUrl: string
+  guardrailsConfig: GuardrailsConfig
+}
+
+const defaultGuardrails: GuardrailsConfig = {
+  maxTurns: 24,
+  loopWindow: 20,
+  loopWarning: 3,
+  loopLimit: 5,
+  defaultTokenBudget: 250_000,
+  reviewerProvider: 'openai',
+  reviewerModel: null,
+  autoResume: false,
+  restartLimit: 3,
+  steeringConsumption: 'one_at_a_time',
 }
 
 /**
@@ -75,6 +95,7 @@ export function SettingsDialog({
   const [hintsLoading, setHintsLoading] = useState(false)
   const [tokenBusy, setTokenBusy] = useState(false)
   const [restartRequired, setRestartRequired] = useState(false)
+  const [saveError, setSaveError] = useState('')
   const [connectionHints, setConnectionHints] = useState<ConnectionHint[]>([])
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null)
   const [tab, setTab] = useState('keys')
@@ -89,6 +110,7 @@ export function SettingsDialog({
     deploymentPublishEnabled: false,
     deploymentPublishDir: '',
     deploymentPublicBaseUrl: '',
+    guardrailsConfig: defaultGuardrails,
   })
   const [reveal, setReveal] = useState<Record<keyof SettingsForm, boolean>>({
     anthropicApiKey: false,
@@ -101,6 +123,7 @@ export function SettingsDialog({
     deploymentPublishEnabled: true,
     deploymentPublishDir: true,
     deploymentPublicBaseUrl: true,
+    guardrailsConfig: true,
   })
 
   useEffect(() => {
@@ -153,6 +176,7 @@ export function SettingsDialog({
   const handleSave = async () => {
     if (busy) return
     setBusy(true)
+    setSaveError('')
     try {
       // 空串归一 null，明确「清空」语义
       const patch: AppSettingsPatchBody = {
@@ -166,11 +190,12 @@ export function SettingsDialog({
         deploymentPublishEnabled: form.deploymentPublishEnabled,
         deploymentPublishDir: form.deploymentPublishDir.trim() || null,
         deploymentPublicBaseUrl: form.deploymentPublicBaseUrl.trim() || null,
+        guardrailsConfig: { ...form.guardrailsConfig, reviewerModel: form.guardrailsConfig.reviewerModel?.trim() || null },
       }
       await updateAppSettings(patch)
       onOpenChange(false)
     } catch (err) {
-      console.error('[SettingsDialog] save failed', err)
+      setSaveError(err instanceof Error ? err.message : String(err))
     } finally {
       setBusy(false)
     }
@@ -270,6 +295,7 @@ export function SettingsDialog({
                   <FolderUp className="size-3.5" />
                   发布
                 </TabsTrigger>
+                <TabsTrigger value="runtime">运行护栏</TabsTrigger>
               </TabsList>
               {tab === 'keys' && (
                 <TooltipProvider>
@@ -367,10 +393,14 @@ export function SettingsDialog({
                   }
                 />
               </TabsContent>
+              <TabsContent value="runtime" className="mt-0 py-1">
+                <GuardrailsSettings value={form.guardrailsConfig} onChange={(guardrailsConfig) => setForm((f) => ({ ...f, guardrailsConfig }))} />
+              </TabsContent>
             </div>
           </Tabs>
         )}
 
+        {saveError && <p role="alert" className="break-words text-xs text-destructive">{saveError}</p>}
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
             取消
@@ -381,6 +411,76 @@ export function SettingsDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  )
+}
+
+function SettingsChoice<Value extends string>({ label, value, choices, onChange }: {
+  label: string
+  value: Value
+  choices: Record<Value, string>
+  onChange: (value: Value) => void
+}) {
+  return (
+    <div className="grid gap-1">
+      <span>{label}</span>
+      <DropdownMenu>
+        <DropdownMenuTrigger render={<Button type="button" variant="outline" aria-label={label} className="justify-between" />}>
+          {choices[value]}
+          <ChevronDown className="size-3 text-muted-foreground" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent>
+          <DropdownMenuRadioGroup value={value} onValueChange={(next) => onChange(next as Value)}>
+            {(Object.keys(choices) as Value[]).map((choice) => (
+              <DropdownMenuRadioItem key={choice} value={choice} closeOnClick>{choices[choice]}</DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  )
+}
+
+function GuardrailsSettings({ value, onChange }: { value: GuardrailsConfig; onChange: (value: GuardrailsConfig) => void }) {
+  const numbers = [
+    { key: 'maxTurns', label: '最大模型轮数', min: 2, max: 100 },
+    { key: 'loopWindow', label: '循环检测窗口', min: 2, max: 200 },
+    { key: 'loopWarning', label: '循环提醒次数', min: 1, max: 199 },
+    { key: 'loopLimit', label: '循环熔断次数', min: 2, max: 200 },
+    { key: 'restartLimit', label: '连续恢复次数上限', min: 1, max: 20 },
+  ] as const
+  return (
+    <div className="grid gap-3 text-sm">
+      <div className="grid grid-cols-2 gap-3">
+        {numbers.map(({ key, label, min, max }) => (
+          <label key={key} className="grid gap-1">
+            {label}
+            <Input type="number" min={min} max={max} value={value[key]} onChange={(event) => onChange({ ...value, [key]: Number(event.target.value) })} />
+          </label>
+        ))}
+        <label className="grid gap-1">
+          默认 Token 预算
+          <Input type="number" min={1} placeholder="留空关闭预算" value={value.defaultTokenBudget ?? ''}
+            onChange={(event) => onChange({ ...value, defaultTokenBudget: event.target.value ? Number(event.target.value) : null })} />
+        </label>
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <SettingsChoice label="Auto 评审供应商" value={value.reviewerProvider}
+          choices={{ openai: 'OpenAI', anthropic: 'Anthropic', deepseek: 'DeepSeek', 'volcano-ark': '火山方舟' }}
+          onChange={(reviewerProvider) => onChange({ ...value, reviewerProvider })} />
+        <label className="grid gap-1">
+          Auto 评审模型
+          <Input placeholder="留空转人工" maxLength={200} value={value.reviewerModel ?? ''}
+            onChange={(event) => onChange({ ...value, reviewerModel: event.target.value || null })} />
+        </label>
+      </div>
+      <label className="flex items-center gap-2">
+        <Checkbox checked={value.autoResume} onCheckedChange={(autoResume) => onChange({ ...value, autoResume })} />
+        自动继续崩溃中断的运行
+      </label>
+      <SettingsChoice label="插话消费方式" value={value.steeringConsumption}
+        choices={{ one_at_a_time: '逐条送达', all: '合并送达' }}
+        onChange={(steeringConsumption) => onChange({ ...value, steeringConsumption })} />
+    </div>
   )
 }
 
@@ -556,12 +656,7 @@ function DeploymentPublishSettings({
           <h3 className="text-sm font-medium">外部静态发布</h3>
         </div>
         <label className="inline-flex items-center gap-2 text-xs text-muted-foreground">
-          <input
-            type="checkbox"
-            checked={enabled}
-            onChange={(event) => onEnabledChange(event.currentTarget.checked)}
-            className="size-4 rounded border-input accent-primary"
-          />
+          <Checkbox checked={enabled} onCheckedChange={onEnabledChange} />
           启用
         </label>
       </div>
@@ -688,5 +783,6 @@ function rowToForm(row: AppSettingsRow): SettingsForm {
     deploymentPublishEnabled: row.deploymentPublishEnabled,
     deploymentPublishDir: row.deploymentPublishDir ?? '',
     deploymentPublicBaseUrl: row.deploymentPublicBaseUrl ?? '',
+    guardrailsConfig: row.guardrailsConfig ?? defaultGuardrails,
   }
 }

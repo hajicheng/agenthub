@@ -23,6 +23,7 @@ EMPTY_SETTINGS: dict[str, Any] = {
     "deploymentPublishEnabled": False,
     "deploymentPublishDir": None,
     "deploymentPublicBaseUrl": None,
+    "guardrailsConfig": None,
     "updatedAt": 0,
 }
 
@@ -64,8 +65,8 @@ def update_app_settings(patch: dict[str, Any]) -> dict[str, Any]:
                 id, anthropic_api_key, anthropic_base_url, openai_api_key,
                 deepseek_api_key, ark_api_key, companion_mode, mobile_device_token,
                 deployment_publish_enabled, deployment_publish_dir,
-                deployment_public_base_url, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                deployment_public_base_url, guardrails_config, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 anthropic_api_key = excluded.anthropic_api_key,
                 anthropic_base_url = excluded.anthropic_base_url,
@@ -77,6 +78,7 @@ def update_app_settings(patch: dict[str, Any]) -> dict[str, Any]:
                 deployment_publish_enabled = excluded.deployment_publish_enabled,
                 deployment_publish_dir = excluded.deployment_publish_dir,
                 deployment_public_base_url = excluded.deployment_public_base_url,
+                guardrails_config = excluded.guardrails_config,
                 updated_at = excluded.updated_at""",
             (
                 SINGLETON_ID,
@@ -90,6 +92,7 @@ def update_app_settings(patch: dict[str, Any]) -> dict[str, Any]:
                 1 if nxt["deploymentPublishEnabled"] else 0,
                 nxt["deploymentPublishDir"],
                 nxt["deploymentPublicBaseUrl"],
+                json.dumps(nxt["guardrailsConfig"]) if nxt["guardrailsConfig"] is not None else None,
                 nxt["updatedAt"],
             ),
         )

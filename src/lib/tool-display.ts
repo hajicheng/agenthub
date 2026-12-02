@@ -11,6 +11,8 @@ const AGENTHUB_TOOL_LABELS = {
   fs_write: '写入文件',
   bash: '执行命令',
   ask_user: '询问用户',
+  list_background_tasks: '查看后台任务',
+  cancel_background_task: '取消后台任务',
 } as const
 
 const EXTERNAL_TOOL_LABELS: Record<string, string> = {

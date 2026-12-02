@@ -21,9 +21,11 @@ import {
 } from '@/components/ui/dialog'
 import { MessageInput } from '@/components/message-input'
 import { MessageList } from '@/components/message-list'
+import { BackgroundTasksDrawer } from '@/components/background-tasks-drawer'
+import { RuntimeNotices, RuntimePolicyControls } from '@/components/RuntimeControls'
 import { UsageBadge } from '@/components/usage-badge'
 import type { AgentRow } from '@/db/schema'
-import { fetchPendingDispatchPlans } from '@/lib/api'
+import { fetchPendingDispatchPlans, fetchRuntimeSnapshot } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import {
   useActiveConversation,
@@ -70,6 +72,8 @@ export function ChatPanel() {
   const [addOpen, setAddOpen] = useState(false)
   const [filesOpen, setFilesOpen] = useState(false)
   const [artifactsOpen, setArtifactsOpen] = useState(false)
+  const conversationId = conv?.id
+  const setRuntimeSnapshot = useAppStore((s) => s.setRuntimeSnapshot)
 
   const openFiles = useOpenFiles(conv?.id ?? '')
   const activeTab = useActiveTab(conv?.id ?? '')
@@ -94,7 +98,7 @@ export function ChatPanel() {
     let cancelled = false
     fetchPendingDispatchPlans(conv.id)
       .then((list) => {
-        if (!cancelled) setPendingDispatchPlansForConversation(conv.id, list)
+        if (!cancelled) setPendingDispatchPlansForConversation(conv.id, list.filter((plan) => !plan.unified))
       })
       .catch((err) => {
         console.warn('[ChatPanel] fetch pending dispatch plans failed', err)
@@ -103,6 +107,15 @@ export function ChatPanel() {
       cancelled = true
     }
   }, [conv, setPendingDispatchPlansForConversation])
+
+  useEffect(() => {
+    if (!conversationId) return
+    let active = true
+    fetchRuntimeSnapshot(conversationId)
+      .then((snapshot) => { if (active) setRuntimeSnapshot(conversationId, snapshot) })
+      .catch((err: Error) => console.warn('[ChatPanel] runtime snapshot failed', err))
+    return () => { active = false }
+  }, [conversationId, setRuntimeSnapshot])
 
   if (!conv) {
     return (
@@ -158,6 +171,8 @@ export function ChatPanel() {
           </div>
         </div>
         <div className="flex min-w-0 max-w-[65%] shrink-0 items-center gap-1 overflow-x-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <BackgroundTasksDrawer key={`background-${conv.id}`} conversationId={conv.id} />
+          <RuntimePolicyControls key={conv.id} conversation={conv} />
           {/* 右侧面板切换（文件树 / 产物预览，互斥）。点同一个再关掉。 */}
           <Button
             size="icon-sm"
@@ -248,6 +263,7 @@ export function ChatPanel() {
           <MessageList conversationId={conv.id} />
           <PendingBashCommandsPanel conversationId={conv.id} />
           <PendingWritesPanel conversationId={conv.id} />
+          <RuntimeNotices conversationId={conv.id} />
           <MessageInput conversationId={conv.id} />
         </>
       ) : isDiffTabId(activeTab) ? (

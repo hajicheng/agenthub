@@ -73,6 +73,15 @@ def close_db() -> None:
             _conn = None
 
 
+def stored_trace_secrets() -> tuple[str, ...]:
+    with _lock:
+        if _conn is None:
+            return ()
+        app = _conn.execute("SELECT anthropic_api_key, openai_api_key, deepseek_api_key, ark_api_key, mobile_device_token FROM app_settings").fetchall()
+        agents = _conn.execute("SELECT api_key FROM agents WHERE api_key IS NOT NULL").fetchall()
+        return tuple(value for row in (*app, *agents) for value in row if isinstance(value, str) and value)
+
+
 @contextmanager
 def db_tx() -> Iterator[sqlite3.Connection]:
     conn = get_conn()
@@ -135,6 +144,8 @@ def row_to_conversation(row: sqlite3.Row, ws_mode: str = "sandbox", ws_bound_pat
         "archived": bool(row["archived"]),
         "pinnedAt": row["pinned_at"],
         "fsWriteApprovalMode": row["fs_write_approval_mode"],
+        "approvalMode": row["approval_mode"],
+        "runTokenBudget": row["run_token_budget"],
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
         "workspaceMode": ws_mode,
@@ -197,6 +208,14 @@ def row_to_attachment(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+def execution_phase(checkpoint: dict[str, Any]) -> str | None:
+    if checkpoint.get("batch"):
+        return "tool"
+    if checkpoint.get("model") is not None:
+        return "model"
+    return None
+
+
 def row_to_run(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "id": row["id"],
@@ -209,6 +228,14 @@ def row_to_run(row: sqlite3.Row) -> dict[str, Any]:
         "usage": parse_json(row["usage"], None),
         "startedAt": row["started_at"],
         "finishedAt": row["finished_at"],
+        "state": row["state"],
+        "phase": execution_phase(parse_json(row["checkpoint_json"], {})),
+        "stopReason": row["stop_reason"],
+        "restartCount": row["restart_count"],
+        "wakeAt": row["wake_at"],
+        "resumable": row["state"] == "paused" or (row["state"] == "interrupted" and bool(row["checkpoint_json"]) and row["stop_reason"] != "restart_limit"),
+        "canRollback": bool(row["rollback_snapshot_json"]),
+        "pausedAt": row["paused_at"],
     }
 
 
@@ -225,5 +252,6 @@ def row_to_settings(row: sqlite3.Row) -> dict[str, Any]:
         "deploymentPublishEnabled": bool(row["deployment_publish_enabled"]),
         "deploymentPublishDir": row["deployment_publish_dir"],
         "deploymentPublicBaseUrl": row["deployment_public_base_url"],
+        "guardrailsConfig": parse_json(row["guardrails_config"], None),
         "updatedAt": row["updated_at"],
     }

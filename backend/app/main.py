@@ -8,8 +8,11 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.db.client import close_db, init_db
 from app.observability import flush_traces
+from app.runner.agent_runner import agent_runner
+from app.services.background_task_service import background_task_service
 from app.routers import (
     agents,
+    background_tasks,
     artifacts,
     attachments,
     conversations,
@@ -19,6 +22,7 @@ from app.routers import (
     misc,
     mobile,
     pending,
+    runtime,
     stream,
 )
 
@@ -26,9 +30,13 @@ from app.routers import (
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
+    background_task_service.recover()
+    agent_runner.recover()
     try:
         yield
     finally:
+        await background_task_service.shutdown()
+        await agent_runner.shutdown()
         close_db()
         await asyncio.to_thread(flush_traces)
 
@@ -51,6 +59,8 @@ app.include_router(artifacts.router)
 app.include_router(attachments.router)
 app.include_router(fs.router)
 app.include_router(pending.router)
+app.include_router(runtime.router)
+app.include_router(background_tasks.router)
 app.include_router(deployments.router)
 app.include_router(misc.router)
 app.include_router(mobile.router)

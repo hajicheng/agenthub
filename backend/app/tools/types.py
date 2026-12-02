@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Literal
+
+if TYPE_CHECKING:
+    from app.observability import Observation
 
 
 WORKSPACE_TOOL_NAMES = (
     "write_artifact", "read_artifact", "deploy_artifact", "deploy_workspace",
     "read_attachment", "fs_list", "fs_read", "fs_write", "bash", "ask_user",
+    "list_background_tasks", "cancel_background_task",
 )
 
 
@@ -20,6 +24,10 @@ class ToolContext:
     abort_event: asyncio.Event
     delegate_task: DelegationHandler | None = None
     message_id: str | None = None
+    approval_checked: bool = False
+    step_id: str | None = None
+    call_id: str | None = None
+    observation: Observation | None = None
 
 
 @dataclass
@@ -41,3 +49,4 @@ class ToolDefinition:
     description: str
     parameters: dict[str, Any]
     handler: ToolHandler
+    replay_policy: Literal["safe", "unsafe"] = "unsafe"

@@ -16,6 +16,8 @@ from app.services.mobile_service import (
     require_mobile_auth,
 )
 from app.services.pending_stores import pending_questions, pending_writes
+from app.runner.agent_runner import agent_runner
+from app.services.hitl_approval import DecisionRequest, answer_question, pending_signal_owner, resolve_approval
 
 router = APIRouter(prefix="/api/mobile", tags=["mobile"])
 
@@ -109,6 +111,13 @@ async def mobile_pending_write(pw_id: str, request: Request) -> JSONResponse:
     action = body.get("action") if isinstance(body, dict) else None
     if action not in ("approve", "reject"):
         return JSONResponse({"error": "Invalid action"}, status_code=400)
+    if conversation_id := pending_signal_owner(pw_id, "tool_approval", "fs_write"):
+        try:
+            run_id = resolve_approval(conversation_id, pw_id, DecisionRequest(action=action))
+        except (ValueError, OSError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=422)
+        agent_runner.resume_signal(run_id)
+        return JSONResponse({"ok": True})
     if not pending_writes.get(pw_id):
         return JSONResponse({"error": "Not found"}, status_code=404)
     pending_writes.resolve(pw_id, applied=(action == "approve"))
@@ -124,6 +133,13 @@ async def mobile_pending_question(qid: str, request: Request) -> JSONResponse:
     answers = body.get("answers") if isinstance(body, dict) else None
     if not isinstance(answers, dict):
         return JSONResponse({"error": "Invalid answers"}, status_code=400)
+    if conversation_id := pending_signal_owner(qid, "ask_user"):
+        try:
+            run_id = answer_question(conversation_id, qid, answers)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=422)
+        agent_runner.resume_signal(run_id)
+        return JSONResponse({"ok": True})
     if not pending_questions.get(qid):
         return JSONResponse({"error": "Not found"}, status_code=404)
     pending_questions.answer(qid, answers)

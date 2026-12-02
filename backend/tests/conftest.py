@@ -23,6 +23,8 @@ def exported_spans(monkeypatch):
     monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", f"test-{uuid4()}")
     monkeypatch.setenv("LANGFUSE_SECRET_KEY", "test-only")
     monkeypatch.setattr(observability, "Langfuse", lambda **kwargs: Langfuse(span_exporter=exporter, **kwargs))
+    # Keep synchronous SDK initialization outside timed async runtime assertions.
+    observability._get_tracing()
 
     def spans():
         observability.flush_traces()

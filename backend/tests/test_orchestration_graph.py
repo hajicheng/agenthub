@@ -260,34 +260,38 @@ async def test_lead_receives_each_result_before_it_can_delegate_again(group, mon
     assert "Result for Inspect" not in str(model.requests[3]["messages"])
 
     spans = exported_spans()
-    runs = {
-        span.attributes["langfuse.observation.metadata.run_id"]: span
-        for span in spans if span.name == "agenthub.run"
-    }
-    lead = runs[run_id]
-    worker = runs[first_end["childRunId"]]
-    assert lead.context.trace_id == worker.context.trace_id
-    assert lead.context.trace_id != runs[sent["runIds"][0]].context.trace_id
+    phases = [span for span in spans if span.name == "agenthub.run.phase"]
+    lead_phases = sorted(
+        [span for span in phases if span.attributes["langfuse.observation.metadata.run_id"] == run_id],
+        key=lambda span: span.attributes["langfuse.observation.metadata.phase_index"],
+    )
+    lead = lead_phases[0]
+    worker = next(span for span in phases if span.attributes["langfuse.observation.metadata.run_id"] == first_end["childRunId"])
+    next_run = next(span for span in phases if span.attributes["langfuse.observation.metadata.run_id"] == sent["runIds"][0])
+    assert {span.context.trace_id for span in lead_phases} == {worker.context.trace_id}
+    assert lead.context.trace_id != next_run.context.trace_id
+    assert all(phase.attributes["langfuse.observation.metadata.resumed"] for phase in lead_phases[1:])
+    assert lead.end_time <= lead_phases[1].start_time
     lead_flow = [span for span in spans if span.context.trace_id == lead.context.trace_id]
     assert all(span.attributes["session.id"] == url.rsplit("/", 1)[-1] for span in spans)
-    assert {span.name for span in lead_flow} == {
-        "agenthub.run", "tool.delegate_task", "delegation.review", "chat.completions",
+    assert {"agenthub.run.phase", "tool.delegate_task", "hitl.approval", "durable.suspend", "chat.completions"} <= {
+        span.name for span in lead_flow
     }
     tool = next(span for span in lead_flow if span.context.span_id == worker.parent.span_id)
-    assert tool.name == "tool.delegate_task" and tool.parent.span_id == lead.context.span_id
+    assert tool.name == "tool.delegate_task" and tool.parent.span_id == lead_phases[1].context.span_id
     generation = min((span for span in lead_flow if span.name == "chat.completions"), key=lambda span: span.start_time)
     assert generation.parent.span_id == lead.context.span_id
     assert json.loads(generation.attributes["langfuse.observation.usage_details"]) == {
         "input": 75, "output": 20, "input_cached_tokens": 25,
     }
     assert lead.attributes["langfuse.observation.input"] == "Review my project"
-    assert lead.attributes["langfuse.observation.output"] == "Final answer"
+    assert lead_phases[-1].attributes["langfuse.observation.output"] == "Final answer"
     for request in model.requests:
         assert "Current local time:" in request["messages"][0]["content"]
     assert "Review my project" in generation.attributes["langfuse.observation.input"]
     assert "delegate_task" in generation.attributes["langfuse.observation.output"]
     assert "Inspect" in tool.attributes["langfuse.observation.input"]
-    assert "Result for Inspect" in tool.attributes["langfuse.observation.output"]
+    assert any("Result for Inspect" in span.attributes.get("langfuse.observation.output", "") for span in lead_flow if span.name == "tool.delegate_task")
 
 
 @pytest.mark.asyncio
@@ -326,15 +330,19 @@ async def test_abort_cleans_up_review_or_stops_running_child(group, monkeypatch,
     if approved:
         await review(client, url, pending, "approve")
         await asyncio.wait_for(worker_started.wait(), timeout=5)
+    from app.runner.agent_runner import agent_runner
+
+    tasks = tuple(agent_runner._tasks.values())
     assert (await client.post(f"/api/runs/{run_id}/abort")).status_code == 200
     if approved:
         assert (await next_event(events, "dispatch.end", parentRunId=run_id))["status"] == "aborted"
     assert (await next_event(events, "run.end", runId=run_id))["status"] == "aborted"
     assert len(worker.inputs) == int(approved)
     assert (await client.get(f"{url}/pending-dispatch-plans")).json()["pendingDispatchPlans"] == []
-    runs = [span for span in exported_spans() if span.name == "agenthub.run"]
-    assert len(runs) == 1 + int(approved)
-    assert all(span.attributes["langfuse.observation.status_message"] == "aborted" for span in runs)
+    await asyncio.gather(*tasks, return_exceptions=True)
+    runs = [span for span in exported_spans() if span.name == "agenthub.run.phase"]
+    assert len(runs) == 1 + 2 * int(approved)
+    assert {span.attributes["langfuse.observation.status_message"] for span in runs} <= {"waiting_signal", "aborted"}
 
 
 @pytest.mark.asyncio

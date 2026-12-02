@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Protocol
+from typing import TYPE_CHECKING, Any, AsyncIterator, Protocol
 
 from app.tools.types import DelegationHandler
+
+if TYPE_CHECKING:
+    from app.runner.durable_runtime import DurableRuntime
 
 
 @dataclass
@@ -33,6 +36,7 @@ class AdapterInput:
     model_provider: str | None = None
     supports_vision: bool = False
     delegate_task: DelegationHandler | None = None
+    runtime: DurableRuntime | None = None
 
 
 class AgentPlatformAdapter(Protocol):

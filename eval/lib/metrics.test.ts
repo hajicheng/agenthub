@@ -12,6 +12,25 @@ function apply(tracker: CaseTracker, events: StreamEvent[]): void {
 }
 
 describe('CaseTracker', () => {
+  it('tracks unified Bash approval and an interrupted run that resumes', () => {
+    const tracker = new CaseTracker()
+    apply(tracker, [
+      { ...base, type: 'run.start', runId: 'root', agentId: 'ag_o', triggerMessageId: 'm1' },
+      { ...base, type: 'tool.approval.pending', approval: {
+        ...base, id: 'approval', runId: 'root', agentId: 'ag_o', messageId: 'm1',
+        toolName: 'bash', args: { command: 'pnpm install' }, label: 'pnpm install',
+        mandatory: true, risk: null, reviewDenied: false, preview: { workspaceMode: 'sandbox' }, createdAt: 0,
+      } },
+      { ...base, type: 'run.end', runId: 'root', status: 'interrupted', stopReason: 'interrupted' },
+    ])
+    expect(tracker.rootRunStatus()).toBe('interrupted')
+    expect(tracker.snapshot().bashApprovals).toBe(1)
+    tracker.apply({ ...base, type: 'run.state', runId: 'root', state: 'resuming' })
+    expect(tracker.settled()).toBe(false)
+    tracker.apply({ ...base, type: 'run.end', runId: 'root', status: 'complete', stopReason: 'budget_capped' })
+    expect(tracker.rootRunStatus()).toBe('complete')
+  })
+
   it('settles only after every started run has ended', () => {
     const tracker = new CaseTracker()
     expect(tracker.settled()).toBe(false)

@@ -93,7 +93,7 @@ async def compact_conversation(conversation_id: str) -> dict[str, Any]:
                 "conversation.compaction",
                 as_type="generation",
                 model=model_id,
-                metadata={"provider": provider},
+                metadata={"provider": provider, "budget_excluded": True},
                 input=messages,
                 secrets=(api_key,),
                 conversation_id=conversation_id,

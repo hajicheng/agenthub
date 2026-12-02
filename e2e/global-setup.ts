@@ -1,15 +1,14 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, rmSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 
-const E2E_DATA_DIR = path.resolve('.agenthub-data-e2e')
+const E2E_DATA_DIR = process.env.AGENTHUB_E2E_DATA_DIR ?? path.resolve('.agenthub-data-e2e')
 
 /**
  * E2E 全局准备：建一个隔离的测试库（不碰真实 .agenthub-data），
  * 通过 FastAPI 后端的 bootstrap 初始化表和内置 agent，并插入一个 mock adapter 测试 agent。
  */
 export default function globalSetup() {
-  rmSync(E2E_DATA_DIR, { recursive: true, force: true })
   mkdirSync(path.join(E2E_DATA_DIR, 'workspaces'), { recursive: true })
 
   const pyScript = `

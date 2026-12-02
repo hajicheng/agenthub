@@ -3,7 +3,14 @@ import path from 'node:path'
 import { defineConfig, devices } from '@playwright/test'
 
 /** E2E 专用隔离数据目录（AGENTHUB_DATA_DIR），与 global-setup 共用同一路径。 */
-export const E2E_DATA_DIR = path.resolve('.agenthub-data-e2e')
+export const E2E_DATA_DIR = process.env.AGENTHUB_E2E_DATA_DIR ?? path.resolve('.agenthub-data-e2e', String(process.pid))
+process.env.AGENTHUB_E2E_DATA_DIR = E2E_DATA_DIR
+const serverEnv = {
+  ...process.env,
+  AGENTHUB_DATA_DIR: E2E_DATA_DIR,
+  LANGFUSE_TRACING_ENABLED: 'false',
+  NO_PROXY: [process.env.NO_PROXY, 'localhost', '127.0.0.1', '::1'].filter(Boolean).join(','),
+}
 
 export default defineConfig({
   testDir: 'e2e',
@@ -20,12 +27,20 @@ export default defineConfig({
     baseURL: 'http://localhost:3000',
     trace: 'on-first-retry',
   },
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
-  webServer: {
-    command: 'pnpm dev',
+  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'],
+    launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH },
+  } }],
+  webServer: [{
+    command: 'uv --directory backend run python -m uvicorn app.main:app --host 127.0.0.1 --port 8000',
+    url: 'http://127.0.0.1:8000/health',
+    reuseExistingServer: false,
+    timeout: 120_000,
+    env: serverEnv,
+  }, {
+    command: 'pnpm frontend:dev',
     url: 'http://localhost:3000/api/platform',
     reuseExistingServer: false,
     timeout: 120_000,
-    env: { ...process.env, AGENTHUB_DATA_DIR: E2E_DATA_DIR },
-  },
+    env: serverEnv,
+  }],
 })

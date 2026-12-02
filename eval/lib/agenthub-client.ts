@@ -16,6 +16,7 @@ export interface AgentHubClient {
   sendMessage(conversationId: string, content: string, mentionedAgentIds?: string[]): Promise<string[]>
   approvePlan(conversationId: string, planId: string): Promise<void>
   approveBash(conversationId: string, commandId: string): Promise<void>
+  approveTool(conversationId: string, approvalId: string): Promise<void>
   answerQuestion(conversationId: string, questionId: string, answers: Record<string, QuestionAnswer>): Promise<void>
   abortRun(runId: string): Promise<void>
 }
@@ -62,6 +63,9 @@ export function createAgentHubClient(baseUrl: string): AgentHubClient {
       await request('POST', `/api/conversations/${conversationId}/pending-bash-commands/${commandId}`, {
         action: 'approve',
       })
+    },
+    async approveTool(conversationId, approvalId) {
+      await request('POST', `/api/conversations/${conversationId}/pending-approvals/${approvalId}`, { action: 'approve' })
     },
     async answerQuestion(conversationId, questionId, answers) {
       await request('POST', `/api/conversations/${conversationId}/pending-questions/${questionId}`, { answers })

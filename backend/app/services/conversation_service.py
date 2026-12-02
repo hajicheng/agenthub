@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import re
@@ -132,6 +131,8 @@ def create_conversation(
         "archived": False,
         "pinnedAt": None,
         "fsWriteApprovalMode": "review",
+        "approvalMode": "ask",
+        "runTokenBudget": None,
         "createdAt": now,
         "updatedAt": now,
         "workspaceMode": workspace_mode,
@@ -163,7 +164,21 @@ def get_conversation(conversation_id: str) -> dict[str, Any] | None:
         return _with_workspace_meta(conn, row) if row else None
 
 
-def delete_conversation(conversation_id: str) -> None:
+async def delete_conversation(conversation_id: str) -> None:
+    from app.runner.agent_runner import agent_runner
+
+    with db_read() as conn:
+        active_runs = conn.execute(
+            """SELECT id FROM agent_runs WHERE conversation_id = ? AND status = 'running'
+               ORDER BY parent_run_id IS NOT NULL""",
+            (conversation_id,),
+        ).fetchall()
+    for run in active_runs:
+        agent_runner.abort(run["id"])
+    await agent_runner.wait_for_prior_finalizing(conversation_id, trigger="withdraw")
+    from app.services.background_task_service import background_task_service
+    for task in background_task_service.list(conversation_id, active_only=True):
+        await background_task_service.cancel(conversation_id, task["id"])
     with db_tx() as conn:
         ws = conn.execute(
             "SELECT root_path FROM workspaces WHERE conversation_id = ?", (conversation_id,)
@@ -222,17 +237,33 @@ def add_agents_to_conversation(conversation_id: str, agent_ids: list[str]) -> di
 
 
 def set_conversation_approval_mode(conversation_id: str, mode: str) -> dict[str, Any]:
+    if mode not in ("ask", "auto", "full"):
+        raise ValueError("Invalid approval mode")
     now = int(time.time() * 1000)
     with db_tx() as conn:
         row = conn.execute("SELECT * FROM conversations WHERE id = ?", (conversation_id,)).fetchone()
         if not row:
             raise ValueError(f"Conversation not found: {conversation_id}")
         conn.execute(
-            "UPDATE conversations SET fs_write_approval_mode = ?, updated_at = ? WHERE id = ?",
-            (mode, now, conversation_id),
+            "UPDATE conversations SET approval_mode = ?, fs_write_approval_mode = ?, updated_at = ? WHERE id = ?",
+            (mode, "auto" if mode == "full" else "review", now, conversation_id),
         )
         updated = conn.execute("SELECT * FROM conversations WHERE id = ?", (conversation_id,)).fetchone()
         return _with_workspace_meta(conn, updated)
+
+
+def set_conversation_run_token_budget(conversation_id: str, budget: int | None) -> dict[str, Any]:
+    if budget is not None and (type(budget) is not int or not 1 <= budget <= 2_147_483_647):
+        raise ValueError("runTokenBudget must be a positive integer or null")
+    with db_tx() as conn:
+        changed = conn.execute(
+            "UPDATE conversations SET run_token_budget = ?, updated_at = ? WHERE id = ?",
+            (budget, int(time.time() * 1000), conversation_id),
+        ).rowcount
+        if not changed:
+            raise ValueError("Conversation not found")
+        row = conn.execute("SELECT * FROM conversations WHERE id = ?", (conversation_id,)).fetchone()
+        return _with_workspace_meta(conn, row)
 
 
 def toggle_pin_conversation(conversation_id: str) -> dict[str, Any]:
@@ -475,10 +506,7 @@ async def send_message(
     return {"messageId": message_id, "runIds": [run_id]}
 
 
-def revise_dispatch_plan(*, conversation_id: str, plan_id: str, feedback: str) -> tuple[bool, str | None]:
-    pending = pending_dispatch_plans.get(plan_id)
-    if not pending or pending["conversationId"] != conversation_id:
-        return False, "Pending dispatch plan not found"
+def persist_dispatch_feedback(conn, conversation_id: str, feedback: str) -> dict[str, Any]:
     now = int(time.time() * 1000)
     message_id = new_message_id()
     parts = [{"type": "text", "content": feedback}]
@@ -495,20 +523,26 @@ def revise_dispatch_plan(*, conversation_id: str, plan_id: str, feedback: str) -
         "usage": None,
         "createdAt": now,
     }
+    conn.execute(
+        """INSERT INTO messages (id, conversation_id, role, parts, status, created_at)
+           VALUES (?, ?, 'user', ?, 'complete', ?)""",
+        (message_id, conversation_id, json.dumps(parts, ensure_ascii=False), now),
+    )
+    conn.execute("UPDATE conversations SET updated_at = ? WHERE id = ?", (now, conversation_id))
+    return msg
+
+
+def revise_dispatch_plan(*, conversation_id: str, plan_id: str, feedback: str) -> tuple[bool, str | None]:
+    pending = pending_dispatch_plans.get(plan_id)
+    if not pending or pending["conversationId"] != conversation_id:
+        return False, "Pending dispatch plan not found"
     with db_tx() as conn:
-        conn.execute(
-            """INSERT INTO messages (
-                id, conversation_id, role, agent_id, parts, status,
-                parent_message_id, mentioned_agent_ids, run_id, usage, created_at
-            ) VALUES (?, ?, 'user', NULL, ?, 'complete', NULL, '[]', NULL, NULL, ?)""",
-            (message_id, conversation_id, json.dumps(parts, ensure_ascii=False), now),
-        )
-        conn.execute("UPDATE conversations SET updated_at = ? WHERE id = ?", (now, conversation_id))
+        msg = persist_dispatch_feedback(conn, conversation_id, feedback)
     event_bus.publish(
         {
             "type": "message.added",
             "conversationId": conversation_id,
-            "timestamp": now,
+            "timestamp": msg["createdAt"],
             "message": msg,
         }
     )
@@ -541,7 +575,8 @@ async def withdraw_latest_user_message(conversation_id: str, message_id: str) ->
         from app.runner.agent_runner import agent_runner
         for r in running:
             agent_runner.abort(r["id"])
-        await asyncio.sleep(0.3)
+    from app.runner.agent_runner import agent_runner
+    await agent_runner.wait_for_prior_finalizing(conversation_id, trigger="withdraw")
 
     with db_tx() as conn:
         msgs = conn.execute(
@@ -607,9 +642,12 @@ async def regenerate_latest_response(conversation_id: str) -> dict[str, Any]:
         from app.runner.agent_runner import agent_runner
         for r in running:
             agent_runner.abort(r["id"])
-        await asyncio.sleep(0.3)
+    from app.runner.agent_runner import agent_runner
+    await agent_runner.wait_for_prior_finalizing(conversation_id, trigger="regenerate")
 
     with db_tx() as conn:
+        from app.services.run_rollback import capture_snapshot
+        rollback_snapshot = capture_snapshot(conn, conversation_id)
         msgs = conn.execute(
             "SELECT * FROM messages WHERE conversation_id = ? AND created_at > ?",
             (conversation_id, latest_user["createdAt"]),
@@ -652,6 +690,7 @@ async def regenerate_latest_response(conversation_id: str) -> dict[str, Any]:
         agent_id=responder,
         conversation_id=conversation_id,
         trigger_message_id=latest_user["id"],
+        rollback_snapshot=rollback_snapshot,
     )
     return {
         "deletedMessageIds": msg_ids,
@@ -687,6 +726,16 @@ async def edit_and_resend_latest_user_message(
     if not conv:
         raise ValueError(f"Conversation not found: {conversation_id}")
     _resolve_responder(conv)
+    from app.runner.agent_runner import agent_runner
+    with db_read() as conn:
+        running = conn.execute("SELECT id FROM agent_runs WHERE conversation_id = ? AND state IN ('running', 'waiting_signal', 'sleeping', 'paused')",
+                               (conversation_id,)).fetchall()
+    for run in running:
+        agent_runner.abort(run["id"])
+    await agent_runner.wait_for_prior_finalizing(conversation_id, trigger="edit")
+    from app.services.run_rollback import capture_snapshot
+    with db_read() as conn:
+        rollback_snapshot = capture_snapshot(conn, conversation_id)
     withdrawn = await withdraw_latest_user_message(conversation_id, message_id)
     sent = await send_message(
         conversation_id=conversation_id,
@@ -694,7 +743,10 @@ async def edit_and_resend_latest_user_message(
         parent_message_id=orig["parentMessageId"],
         attachment_ids=att_ids or None,
     )
-    with db_read() as conn:
+    with db_tx() as conn:
+        for run_id in sent["runIds"]:
+            conn.execute("UPDATE agent_runs SET rollback_snapshot_json = ? WHERE id = ?",
+                         (json.dumps(rollback_snapshot, ensure_ascii=False), run_id))
         new_row = conn.execute("SELECT * FROM messages WHERE id = ?", (sent["messageId"],)).fetchone()
     if not new_row:
         raise ValueError("New message disappeared after insert")

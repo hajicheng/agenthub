@@ -32,7 +32,7 @@ export function PendingWritesPanel({ conversationId }: { conversationId: string 
     let cancelled = false
     fetchPendingWrites(conversationId)
       .then((list) => {
-        if (!cancelled) setPendingWritesForConversation(conversationId, list)
+        if (!cancelled) setPendingWritesForConversation(conversationId, list.filter((write) => !write.unified))
       })
       .catch((err) => {
         console.warn('[PendingWritesPanel] fetch failed', err)

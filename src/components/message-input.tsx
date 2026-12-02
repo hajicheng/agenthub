@@ -4,24 +4,26 @@ import {
   Archive,
   AlertTriangle,
   Bot,
+  ChevronDown,
   CircleHelp,
   Download,
   Paperclip,
+  Pause,
   Rocket,
   Send,
   Settings,
-  Shield,
   Sparkles,
   Square,
   Trash2,
   X,
-  Zap,
 } from 'lucide-react'
 import { nanoid } from 'nanoid'
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 
 import { AttachmentChip, PendingAttachmentChip } from '@/components/attachment-chip'
 import { QuotedMessage } from '@/components/quoted-message'
+import { RuntimeQueue } from '@/components/RuntimeControls'
 import { SlashCommandHelpDialog } from '@/components/slash-command-help-dialog'
 import { SlashCommandMenu, type SlashCommandItem } from '@/components/slash-command-menu'
 import { Button } from '@/components/ui/button'
@@ -33,26 +35,37 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { Textarea } from '@/components/ui/textarea'
 import type { AgentRow, ConversationWithMeta, MessageRow } from '@/db/schema'
 import {
   abortRun,
+  fetchRuntimeSnapshot,
   clearConversationHistory as clearConversationHistoryAPI,
   compactConversation as compactConversationAPI,
   fetchMessages,
+  fetchAttachments,
+  queueRunInput,
   reviseDispatchPlan,
   sendMessage as sendMessageAPI,
-  setFsWriteApprovalMode,
+  updateQueueItem,
   uploadAttachment as uploadAttachmentAPI,
 } from '@/lib/api'
 import { getToolDisplayName } from '@/lib/tool-display'
 import { emitUiCommand } from '@/lib/ui-command-events'
-import { cn } from '@/lib/utils'
+import type { QueuedRunInput, QueueMode, RunInputMode } from '@/shared/types'
 import { useAppStore, usePendingAttachments, usePendingPlanReviewForConversation, useTopLevelRunningRuns } from '@/stores/app-store'
 
 interface SlashTrigger {
   start: number
   query: string
+}
+
+const protectedSendModes: Record<QueueMode, { label: string; detail: string }> = {
+  follow_up: { label: '排队执行', detail: '当前任务结束后再执行' },
+  steer: { label: '调整当前任务', detail: '在当前工具批次结束后插话纠偏' },
 }
 
 const SLASH_COMMANDS: SlashCommandItem[] = [
@@ -251,18 +264,27 @@ function MessageInputImpl({ conversationId }: { conversationId: string }) {
   const removeMessages = useAppStore((s) => s.removeMessages)
   const clearConversationHistory = useAppStore((s) => s.clearConversationHistory)
   const conversation = useAppStore((s) => s.conversations[conversationId])
-  const upsertConversation = useAppStore((s) => s.upsertConversation)
   const agents = useAppStore((s) => s.agents)
   const runningRuns = useTopLevelRunningRuns(conversationId)
   // 委派待审批时，输入框接收用户的修改意见。
-  const planReview = usePendingPlanReviewForConversation(conversationId)
-  const isRunning = runningRuns.length > 0 || planReview !== null
-  const composerLocked = isRunning && !planReview
+  const pendingPlan = usePendingPlanReviewForConversation(conversationId)
+  const [revisionPlanId, setRevisionPlanId] = useState<string | null>(null)
+  const planReview = pendingPlan?.planId === revisionPlanId ? pendingPlan : null
+  const isRunning = runningRuns.length > 0 || pendingPlan !== null
+  const activeRun = runningRuns.at(-1)
+  const stopping = aborting || runningRuns.some((run) => run.state === 'stopping')
+  const protectedRun = activeRun?.phase === 'tool' || activeRun?.state === 'waiting_signal'
+    || activeRun?.state === 'sleeping' || pendingPlan !== null
   const pending = usePendingAttachments(conversationId)
   const addPendingAttachment = useAppStore((s) => s.addPendingAttachment)
   const removePendingAttachment = useAppStore((s) => s.removePendingAttachment)
   const clearPendingAttachments = useAppStore((s) => s.clearPendingAttachments)
-  const [modeBusy, setModeBusy] = useState(false)
+  const [queueMode, setQueueMode] = useState<QueueMode>('follow_up')
+  const queueRequest = useRef<{ fingerprint: string; id: string } | null>(null)
+  const returning = useRef(new Set<string>())
+  const [restored, setRestored] = useState<QueuedRunInput[]>([])
+  const restoredIds = useRef(new Set<string>())
+  const returned = useAppStore(useShallow((s) => (s.runtimeQueueByConv[conversationId] ?? []).filter((item) => item.status === 'returned')))
 
   // 引用回复目标
   const replyTargetId = useAppStore((s) => s.replyTargetByConv[conversationId])
@@ -270,6 +292,28 @@ function MessageInputImpl({ conversationId }: { conversationId: string }) {
   const setReplyTarget = useAppStore((s) => s.setReplyTarget)
   const pendingQuote = useAppStore((s) => s.pendingQuoteForInput)
   const setPendingQuote = useAppStore((s) => s.setPendingQuote)
+
+  const restore = useCallback(async (items: QueuedRunInput[]) => {
+    items = items.filter((item) => !restoredIds.current.has(item.id))
+    if (!items.length) return
+    const ids = new Set(items.flatMap((item) => item.attachmentIds))
+    const attachments = ids.size ? await fetchAttachments(conversationId) : []
+    const draft = items.map((item) => item.content).filter(Boolean).join('\n\n')
+    if (draft) setContent((current) => [current, draft].filter(Boolean).join('\n\n'))
+    for (const attachment of attachments) {
+      if (ids.has(attachment.id)) addPendingAttachment(conversationId, attachment)
+    }
+    for (const item of items) restoredIds.current.add(item.id)
+    setRestored((current) => [...current, ...items])
+    textareaRef.current?.focus()
+  }, [addPendingAttachment, conversationId])
+
+  useEffect(() => {
+    const drafts = returned.filter((item) => returning.current.has(item.runId))
+    if (!drafts.length) return
+    drafts.forEach((item) => returning.current.delete(item.runId))
+    void restore(drafts).catch((err: Error) => setSendError(err.message))
+  }, [restore, returned])
 
   // 拿到 pendingQuote 后聚焦输入框，方便用户立刻输指令
   useEffect(() => {
@@ -536,7 +580,8 @@ function MessageInputImpl({ conversationId }: { conversationId: string }) {
   }
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (slashTrigger && filteredSlashCommands.length > 0) {
+    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
+    if (!isRunning && slashTrigger && filteredSlashCommands.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault()
         setSlashHighlight((i) => (i + 1) % filteredSlashCommands.length)
@@ -569,11 +614,11 @@ function MessageInputImpl({ conversationId }: { conversationId: string }) {
   }
 
   const submit = async () => {
+    if (stopping) return
     const text = content.trim()
     const hasAttachments = pending.length > 0
 
-    // 委派审批中，输入作为修改意见交回主 Agent。
-    // 反馈会由服务端落库 + 广播成一条 user 消息回显到对话。
+    const restoreText = () => setContent((current) => [content, current].filter(Boolean).join('\n\n'))
     if (planReview) {
       if (!text || sending) return
       setSendError(null)
@@ -581,8 +626,9 @@ function MessageInputImpl({ conversationId }: { conversationId: string }) {
       setSending(true)
       try {
         await reviseDispatchPlan(conversationId, planReview.planId, text)
+        setRevisionPlanId(null)
       } catch (err) {
-        setContent((current) => current || text)
+        restoreText()
         setSendError(err instanceof Error ? err.message : String(err))
       } finally {
         setSending(false)
@@ -590,11 +636,11 @@ function MessageInputImpl({ conversationId }: { conversationId: string }) {
       return
     }
 
-    if ((!text && !hasAttachments) || sending || isRunning) return
+    if ((!text && !hasAttachments) || sending || uploading.length > 0) return
     setSendError(null)
 
     const exactSlashCommand = slashCommands.find((command) => command.command === text)
-    if (exactSlashCommand) {
+    if (exactSlashCommand && !activeRun) {
       await executeSlashCommand(exactSlashCommand)
       return
     }
@@ -603,6 +649,52 @@ function MessageInputImpl({ conversationId }: { conversationId: string }) {
     const finalContent = pendingQuote
       ? `<quoted_selection source="${pendingQuote.sourceLabel}"${pendingQuote.artifactId ? ` artifactId="${pendingQuote.artifactId}"` : ''}${pendingQuote.filePath ? ` filePath="${pendingQuote.filePath}"` : ''}>\n${pendingQuote.text}\n</quoted_selection>\n\n${text}`
       : text
+
+    const acknowledgeRestored = async () => {
+      await Promise.allSettled(restored.map((item) => updateQueueItem(item, { action: 'cancel' })))
+      for (const item of restored) restoredIds.current.delete(item.id)
+      setRestored((current) => current.filter((item) => !restored.some((sent) => sent.id === item.id)))
+    }
+    const attachmentIds = pending.map((attachment) => attachment.id)
+    const clearSubmittedDraft = () => {
+      setContent('')
+      setSlashTrigger(null)
+      clearPendingAttachments(conversationId)
+      if (pendingQuote) setPendingQuote(null)
+      if (replyTargetId) setReplyTarget(conversationId, null)
+    }
+    const restoreSubmittedDraft = () => {
+      restoreText()
+      for (const attachment of pending) addPendingAttachment(conversationId, attachment)
+      const current = useAppStore.getState()
+      if (current.activeConversationId === conversationId && pendingQuote && !current.pendingQuoteForInput) setPendingQuote(pendingQuote)
+      if (replyTargetId && !current.replyTargetByConv[conversationId]) setReplyTarget(conversationId, replyTargetId)
+    }
+
+    if (activeRun) {
+      const mode: RunInputMode = protectedRun ? queueMode : 'interrupt'
+      const fingerprint = JSON.stringify([activeRun.id, mode, finalContent, attachmentIds])
+      if (queueRequest.current?.fingerprint !== fingerprint) {
+        queueRequest.current = { fingerprint, id: nanoid() }
+      }
+      const requestId = queueRequest.current.id
+      clearSubmittedDraft()
+      setSending(true)
+      try {
+        const result = await queueRunInput(conversationId, activeRun.id, {
+          mode, content: finalContent, attachmentIds, requestId,
+        })
+        queueRequest.current = null
+        if (result.action === 'interrupted') upsertMessage(result.message)
+        await acknowledgeRestored()
+      } catch (err) {
+        restoreSubmittedDraft()
+        setSendError(err instanceof Error ? err.message : String(err))
+      } finally {
+        setSending(false)
+      }
+      return
+    }
 
     const tempId = `temp_${nanoid()}`
     const parentId = replyTargetId ?? undefined
@@ -613,12 +705,7 @@ function MessageInputImpl({ conversationId }: { conversationId: string }) {
       parentMessageId: parentId,
       attachments: pending,
     })
-    setContent('')
-    setSlashTrigger(null)
-    if (pendingQuote) setPendingQuote(null)
-    const attachmentIds = pending.map((a) => a.id)
-    clearPendingAttachments(conversationId)
-    if (replyTargetId) setReplyTarget(conversationId, null)
+    clearSubmittedDraft()
     setSending(true)
 
     try {
@@ -629,47 +716,35 @@ function MessageInputImpl({ conversationId }: { conversationId: string }) {
       })
       replaceLocalMessageId(tempId, result.messageId)
       upsertReturnedMessages(result.messages)
+      await acknowledgeRestored()
     } catch (err) {
       removeMessages(conversationId, [tempId])
-      setContent((current) => current || text)
-      for (const attachment of pending) addPendingAttachment(conversationId, attachment)
-      if (pendingQuote) setPendingQuote(pendingQuote)
-      if (replyTargetId) setReplyTarget(conversationId, replyTargetId)
+      restoreSubmittedDraft()
       setSendError(err instanceof Error ? err.message : String(err))
     } finally {
       setSending(false)
     }
   }
 
-  const abortAll = async () => {
-    if (aborting) return
+  const abortAll = async (action: 'abort' | 'pause' | 'rollback' = 'abort') => {
+    if (stopping) return
     setAborting(true)
     try {
       const runIds = new Set(runningRuns.map((run) => run.id))
-      if (planReview) runIds.add(planReview.runId)
-      await Promise.allSettled(Array.from(runIds, abortRun))
+      if (pendingPlan) runIds.add(pendingPlan.runId)
+      if (action === 'abort') for (const runId of runIds) returning.current.add(runId)
+      await Promise.all(Array.from(runIds, (runId) => abortRun(runId, action)))
+      useAppStore.getState().setRuntimeSnapshot(conversationId, await fetchRuntimeSnapshot(conversationId))
+    } catch (err) {
+      setSendError(err instanceof Error ? err.message : String(err))
     } finally {
       setAborting(false)
     }
   }
 
-  const approvalMode = conversation?.fsWriteApprovalMode ?? 'review'
-  const toggleApprovalMode = async () => {
-    if (modeBusy || !conversation) return
-    const nextMode = approvalMode === 'review' ? 'auto' : 'review'
-    setModeBusy(true)
-    try {
-      const updated = await setFsWriteApprovalMode(conversationId, nextMode)
-      upsertConversation(updated)
-    } catch (err) {
-      console.error('[MessageInput] toggle approval mode failed', err)
-    } finally {
-      setModeBusy(false)
-    }
-  }
-
   return (
     <div className="relative shrink-0 border-t bg-background p-3">
+      <RuntimeQueue conversationId={conversationId} restore={restore} restored={restored.map((item) => item.id)} />
       {/* 引用预览 */}
       {replyMessage && (
         <div className="mb-2">
@@ -801,13 +876,12 @@ function MessageInputImpl({ conversationId }: { conversationId: string }) {
             planReview
               ? '对委派任务提修改意见，或在上方批准或拒绝…'
               : isRunning
-                ? '当前有 Agent 正在响应…'
+                ? (protectedRun ? protectedSendModes[queueMode].detail : '输入可直接打断当前回复')
                 : isGroup
                   ? '向主 Agent 发送消息，Enter 发送，Shift+Enter 换行'
                   : '输入消息，Enter 发送，Shift+Enter 换行'
           }
           className="min-h-[44px] max-h-40 resize-none"
-          disabled={composerLocked}
         />
 
         {/* 文件上传 */}
@@ -821,47 +895,56 @@ function MessageInputImpl({ conversationId }: { conversationId: string }) {
             e.target.value = '' // 允许同名文件再次选择
           }}
         />
-        {/* 辅助按钮组（紧贴）—— 让 Paperclip + 审批模式视觉成一组，与右侧主操作按钮 send 区分 */}
         <div className="flex items-center">
           <Button
             type="button"
             size="icon"
             variant="ghost"
             onClick={() => fileInputRef.current?.click()}
-            disabled={isRunning}
+            disabled={sending || Boolean(planReview)}
             title="附件 / 图片"
           >
             <Paperclip className="size-4" />
           </Button>
-          {/* fs_write 审批模式开关：绿色 = Review（默认安全），红色 = Auto（直写） */}
-          <Button
-            type="button"
-            size="icon"
-            variant="ghost"
-            onClick={() => void toggleApprovalMode()}
-            disabled={modeBusy}
-            title={
-              approvalMode === 'review'
-                ? 'Review 模式 · Agent 写入需审批（点击切到 Auto，直接生效 ⚠）'
-                : '⚠ Auto 模式 · Agent 写入直接生效（点击切回 Review）'
-            }
-            className={cn(
-              approvalMode === 'review'
-                ? 'text-emerald-600 hover:text-emerald-700 dark:text-emerald-400'
-                : 'text-[#FE3B25] hover:text-[#FE3B25] dark:text-[#FE3B25]',
-            )}
-          >
-            {approvalMode === 'review' ? (
-              <Shield className="size-4" />
-            ) : (
-              <Zap className="size-4" />
-            )}
-          </Button>
+          {pendingPlan && (
+            <Button type="button" variant="ghost" size="sm" aria-pressed={Boolean(planReview)}
+              onClick={() => {
+                setRevisionPlanId(planReview ? null : pendingPlan.planId)
+                textareaRef.current?.focus()
+              }}>
+              {planReview ? '取消修改' : '修改委派计划'}
+            </Button>
+          )}
+          {activeRun && protectedRun && !planReview && (
+            <DropdownMenu modal={false}>
+              <DropdownMenuTrigger render={<Button type="button" variant="ghost" size="sm" aria-label="运行中发送方式" />}>
+                {protectedSendModes[queueMode].label}
+                <ChevronDown className="size-3 text-muted-foreground" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" side="top" className="w-64">
+                <DropdownMenuRadioGroup value={queueMode} onValueChange={(mode) => setQueueMode(mode as QueueMode)}>
+                  {(Object.keys(protectedSendModes) as QueueMode[]).map((mode) => (
+                    <DropdownMenuRadioItem key={mode} value={mode} closeOnClick className="min-h-11">
+                      <span className="grid gap-0.5">
+                        <span>{protectedSendModes[mode].label}</span>
+                        <span className="text-xs text-muted-foreground">{protectedSendModes[mode].detail}</span>
+                      </span>
+                    </DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
         </div>
-        {composerLocked ? (
+        {isRunning && <>
+          {stopping && <span role="status" className="text-xs text-muted-foreground">正在停止…</span>}
+          <Button size="icon" variant="outline" title="暂停运行" aria-label="暂停运行" disabled={stopping}
+            onClick={() => void abortAll('pause')}><Pause className="size-4" /></Button>
+          {activeRun?.canRollback && <Button size="sm" variant="outline" disabled={stopping}
+            onClick={() => void abortAll('rollback')}>取消并还原</Button>}
           <Button
             onClick={() => void abortAll()}
-            disabled={aborting}
+            disabled={stopping}
             size="icon"
             variant="destructive"
             title="中止全部"
@@ -869,21 +952,23 @@ function MessageInputImpl({ conversationId }: { conversationId: string }) {
           >
             <Square className="size-4 fill-current" />
           </Button>
-        ) : (
-          <Button
-            onClick={() => void submit()}
-            disabled={(!content.trim() && pending.length === 0) || sending}
-            size="icon"
-            title="发送 (Enter)"
-            data-testid="composer-send"
-          >
-            <Send className="size-4" />
-          </Button>
-        )}
+        </>}
+        <Button
+          onClick={() => void submit()}
+          disabled={stopping || (!content.trim() && pending.length === 0) || sending || uploading.length > 0}
+          size="icon"
+          title="发送 (Enter)"
+          data-testid="composer-send"
+        >
+          <Send className="size-4" />
+        </Button>
       </div>
     </div>
   )
 }
 
-export const MessageInput = memo(MessageInputImpl)
-MessageInput.displayName = 'MessageInput'
+const ConversationComposer = memo(MessageInputImpl)
+
+export function MessageInput({ conversationId }: { conversationId: string }) {
+  return <ConversationComposer key={conversationId} conversationId={conversationId} />
+}

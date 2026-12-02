@@ -1,5 +1,6 @@
 import type {
   AgentRow,
+  AgentRunRow,
   AppSettingsRow,
   ArtifactRow,
   AttachmentRow,
@@ -9,12 +10,20 @@ import type {
 } from '@/db/schema'
 import type {
   AskUserAnswer,
+  ApprovalMode,
+  BackgroundTaskRecord,
+  LiveToolOutput,
   DeployCandidateRecord,
   DeployStatusRecord,
+  GuardrailsConfig,
   PendingBashCommand,
   PendingDispatchPlan,
   PendingQuestion,
   PendingWrite,
+  PendingToolApproval,
+  RunInputMode,
+  QueuedRunInput,
+  ToolApprovalGrant,
 } from '@/shared/types'
 import type { AgentConfigDraft, AgentDraftRequest } from '@/shared/agent-builder-config'
 
@@ -196,18 +205,74 @@ export async function toggleArchiveConversation(
   return conversation
 }
 
-export async function setFsWriteApprovalMode(
+export async function updateRunPolicy(
   conversationId: string,
-  mode: 'auto' | 'review',
+  patch: { approvalMode?: ApprovalMode; runTokenBudget?: number | null },
 ): Promise<ConversationWithMeta> {
   const { conversation } = await json<{ conversation: ConversationWithMeta }>(
     fetch(`/api/conversations/${conversationId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fsWriteApprovalMode: mode }),
+      body: JSON.stringify(patch),
     }),
   )
   return conversation
+}
+
+export interface RuntimeSnapshot {
+  runs: AgentRunRow[]
+  items: QueuedRunInput[]
+  approvals: PendingToolApproval[]
+  backgroundTasks?: BackgroundTaskRecord[]
+  toolOutputs?: Record<string, LiveToolOutput>
+}
+
+function runtimeRequest<T>(path: string, method = 'GET', data?: object): Promise<T> {
+  return json<T>(fetch(path, {
+    method,
+    headers: data ? { 'Content-Type': 'application/json' } : undefined,
+    body: data ? JSON.stringify(data) : undefined,
+    cache: 'no-store',
+  }))
+}
+
+export function fetchRuntimeSnapshot(conversationId: string): Promise<RuntimeSnapshot> {
+  return runtimeRequest(`/api/conversations/${conversationId}/runs`)
+}
+
+type RunInputResult =
+  | { action: 'queued'; item: QueuedRunInput }
+  | { action: 'interrupted'; message: MessageRow; runId: string }
+
+export function queueRunInput(conversationId: string, runId: string, body: {
+  mode: RunInputMode; content: string; attachmentIds: string[]; requestId: string
+}): Promise<RunInputResult> {
+  return runtimeRequest(`/api/conversations/${conversationId}/runs/${runId}/queue`, 'POST', body)
+}
+
+export function updateQueueItem(item: QueuedRunInput, body: {
+  action?: 'cancel' | 'return' | 'up' | 'down'; content?: string; beforeId?: string
+}): Promise<{ items: QueuedRunInput[] }> {
+  return runtimeRequest(`/api/conversations/${item.conversationId}/runs/${item.runId}/queue/${item.id}`, 'PATCH', body)
+}
+
+export function resumeRun(conversationId: string, runId: string): Promise<{ ok: true }> {
+  return runtimeRequest(`/api/conversations/${conversationId}/runs/${runId}/resume`, 'POST')
+}
+
+export function resolveToolApproval(approval: PendingToolApproval, body: {
+  action: 'approve' | 'reject'; editedArgs?: Record<string, unknown>; rememberScope?: 'exact'; reason?: string
+}): Promise<{ ok: true }> {
+  return runtimeRequest(`/api/conversations/${approval.conversationId}/pending-approvals/${approval.id}`, 'POST', body)
+}
+
+export async function fetchToolGrants(conversationId: string): Promise<ToolApprovalGrant[]> {
+  const { grants } = await runtimeRequest<{ grants: ToolApprovalGrant[] }>(`/api/conversations/${conversationId}/approval-grants`)
+  return grants
+}
+
+export function revokeToolGrant(conversationId: string, grantId: string): Promise<{ ok: true }> {
+  return runtimeRequest(`/api/conversations/${conversationId}/approval-grants/${grantId}`, 'DELETE')
 }
 
 // ─── Pending writes (fs_write review mode) ─────
@@ -361,8 +426,8 @@ export async function fetchMessages(conversationId: string): Promise<MessageRow[
 /** eventId 是快照对应的 SSE 事件游标，断线 resync 时用来丢弃快照已包含的事件。 */
 export async function fetchMessagesSnapshot(
   conversationId: string,
-): Promise<{ messages: MessageRow[]; eventId: string }> {
-  return json<{ messages: MessageRow[]; eventId: string }>(
+): Promise<{ messages: MessageRow[]; eventId: string; runtime?: RuntimeSnapshot }> {
+  return json<{ messages: MessageRow[]; eventId: string; runtime?: RuntimeSnapshot }>(
     fetch(`/api/conversations/${conversationId}/messages`),
   )
 }
@@ -492,8 +557,34 @@ export async function compactConversation(
   )
 }
 
-export async function abortRun(runId: string): Promise<void> {
-  await json<{ ok: true }>(fetch(`/api/runs/${runId}/abort`, { method: 'POST' }))
+export async function abortRun(runId: string, action: 'abort' | 'pause' | 'rollback' = 'abort'): Promise<void> {
+  const response = await fetch(`/api/runs/${runId}/abort`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action }),
+  })
+  if (response.status === 404 || response.status === 409) return
+  await json(Promise.resolve(response))
+}
+
+export interface ToolLog { callId: string; content: string; truncated: boolean; size: number }
+
+export function fetchToolLog(conversationId: string, callId: string): Promise<ToolLog> {
+  return runtimeRequest(`/api/conversations/${conversationId}/tool-logs/${encodeURIComponent(callId)}`)
+}
+
+export function backgroundTool(conversationId: string, runId: string, callId: string): Promise<{ task: BackgroundTaskRecord }> {
+  return runtimeRequest(`/api/conversations/${conversationId}/runs/${runId}/tools/${encodeURIComponent(callId)}/background`, 'POST')
+}
+
+export function fetchBackgroundTasks(conversationId: string): Promise<{ tasks: BackgroundTaskRecord[] }> {
+  return runtimeRequest(`/api/conversations/${conversationId}/background-tasks`)
+}
+
+export function fetchBackgroundTaskLog(conversationId: string, taskId: string): Promise<ToolLog> {
+  return runtimeRequest(`/api/conversations/${conversationId}/background-tasks/${taskId}/log`)
+}
+
+export function cancelBackgroundTask(conversationId: string, taskId: string): Promise<{ task: BackgroundTaskRecord }> {
+  return runtimeRequest(`/api/conversations/${conversationId}/background-tasks/${taskId}/cancel`, 'POST')
 }
 
 // ─── Messages: withdraw / edit ──────────────────
@@ -784,6 +875,7 @@ export async function fetchAppSettings(): Promise<AppSettingsRow> {
 }
 
 export interface AppSettingsPatchBody {
+  guardrailsConfig?: GuardrailsConfig | null
   anthropicApiKey?: string | null
   anthropicBaseUrl?: string | null
   openaiApiKey?: string | null

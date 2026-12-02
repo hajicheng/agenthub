@@ -5,14 +5,20 @@ import { create } from 'zustand'
 import { immer } from 'zustand/middleware/immer'
 
 import type { AgentRunRow, AgentRow, ArtifactRow, AttachmentRow, ConversationWithMeta, MessageRow } from '@/db/schema'
+import type { RuntimeSnapshot } from '@/lib/api'
 import type {
   DispatchPlanItem,
+  BackgroundTaskRecord,
+  LiveToolOutput,
   DispatchTaskStatus,
+  GuardrailKind,
   MessagePart,
   PendingBashCommand,
   PendingDispatchPlan,
   PendingQuestion,
+  PendingToolApproval,
   PendingWrite,
+  QueuedRunInput,
   StreamEvent,
 } from '@/shared/types'
 
@@ -40,6 +46,11 @@ interface AppState {
   // ─── 关系（按 conversationId 分桶）───────────────
   messageIdsByConv: Record<string, string[]>
   runsByConv: Record<string, Record<string, AgentRunRow>>
+  liveToolOutputByCallId: Record<string, LiveToolOutput>
+  backgroundTasksByConv: Record<string, BackgroundTaskRecord[]>
+  runtimeQueueByConv: Record<string, QueuedRunInput[]>
+  runtimeApprovalsByConv: Record<string, PendingToolApproval[]>
+  guardrailsByConv: Record<string, Array<{ runId: string; kind: GuardrailKind }>>
 
   // Orchestrator 的调度状态，按 Orchestrator runId 索引
   dispatches: Record<string, DispatchState>
@@ -103,6 +114,7 @@ interface AppState {
   resetForStreamResync(): void
 
   setConversations(list: ConversationWithMeta[]): void
+  setRuntimeSnapshot(conversationId: string, snapshot: RuntimeSnapshot): void
   upsertConversation(conv: ConversationWithMeta): void
   removeConversation(id: string): void
 
@@ -183,6 +195,8 @@ export const useAppStore = create<AppState>()(
     artifacts: {},
     messageIdsByConv: {},
     runsByConv: {},
+    liveToolOutputByCallId: {},
+    backgroundTasksByConv: {},
     dispatches: {},
     activeConversationId: null,
     previewArtifactId: null,
@@ -194,6 +208,9 @@ export const useAppStore = create<AppState>()(
     pendingWritesByConv: {},
     pendingBashCommandsByConv: {},
     pendingQuestionsByConv: {},
+    runtimeQueueByConv: {},
+    runtimeApprovalsByConv: {},
+    guardrailsByConv: {},
     unreadByConv: {},
     usageVersionByConv: {},
     mobileSidebarOpen: false,
@@ -218,12 +235,28 @@ export const useAppStore = create<AppState>()(
           delete s.pendingQuestionsByConv[convId]
           bumpUsageVersion(s, convId)
         }
-        // run.end 可能丢在缺口里；快照不含 run 状态，宁可去掉「运行中」也不让它永远转圈
+        s.runtimeQueueByConv = {}
+        s.runtimeApprovalsByConv = {}
+        s.guardrailsByConv = {}
+        s.liveToolOutputByCallId = {}
+        s.backgroundTasksByConv = {}
         for (const runs of Object.values(s.runsByConv)) {
           for (const runId of Object.keys(runs)) {
             if (runs[runId].status === 'running') delete runs[runId]
           }
         }
+      }),
+
+    setRuntimeSnapshot: (conversationId, snapshot) =>
+      set((s) => {
+        s.runsByConv[conversationId] = Object.fromEntries(snapshot.runs.map((run) => [run.id, run]))
+        s.runtimeQueueByConv[conversationId] = snapshot.items
+        s.runtimeApprovalsByConv[conversationId] = snapshot.approvals
+        s.backgroundTasksByConv[conversationId] = snapshot.backgroundTasks ?? []
+        for (const [callId, output] of Object.entries(s.liveToolOutputByCallId)) {
+          if (output.conversationId === conversationId) delete s.liveToolOutputByCallId[callId]
+        }
+        Object.assign(s.liveToolOutputByCallId, snapshot.toolOutputs ?? {})
       }),
 
     setConversations: (list) =>
@@ -244,9 +277,19 @@ export const useAppStore = create<AppState>()(
         for (const mid of msgIds) delete s.messages[mid]
         delete s.messageIdsByConv[id]
         delete s.runsByConv[id]
+        delete s.backgroundTasksByConv[id]
+        for (const [callId, output] of Object.entries(s.liveToolOutputByCallId)) {
+          if (output.conversationId === id) delete s.liveToolOutputByCallId[callId]
+        }
         delete s.pendingWritesByConv[id]
         delete s.pendingBashCommandsByConv[id]
         delete s.pendingQuestionsByConv[id]
+        delete s.runtimeQueueByConv[id]
+        delete s.runtimeApprovalsByConv[id]
+        delete s.guardrailsByConv[id]
+        for (const [key, dispatch] of Object.entries(s.dispatches)) {
+          if (dispatch.conversationId === id) delete s.dispatches[key]
+        }
         if (s.activeConversationId === id) s.activeConversationId = null
       }),
 
@@ -414,6 +457,9 @@ export const useAppStore = create<AppState>()(
         delete s.pendingWritesByConv[conversationId]
         delete s.pendingBashCommandsByConv[conversationId]
         delete s.pendingQuestionsByConv[conversationId]
+        delete s.runtimeQueueByConv[conversationId]
+        delete s.runtimeApprovalsByConv[conversationId]
+        delete s.guardrailsByConv[conversationId]
         delete s.unreadByConv[conversationId]
         bumpUsageVersion(s, conversationId)
         if (s.highlightedMessageId && messageIds.has(s.highlightedMessageId)) {
@@ -598,6 +644,12 @@ export const useAppStore = create<AppState>()(
   })),
 )
 
+function boundedToolTail(text: string): string {
+  const bytes = new TextEncoder().encode(text)
+  const tail = bytes.length > 32768 ? new TextDecoder().decode(bytes.slice(-32768)) : text
+  return tail.split('\n').slice(-256).join('\n')
+}
+
 function bumpUsageVersion(s: AppState, conversationId: string): void {
   s.usageVersionByConv ??= {}
   s.usageVersionByConv[conversationId] = (s.usageVersionByConv[conversationId] ?? 0) + 1
@@ -608,29 +660,73 @@ function applyEventDraft(s: AppState, event: StreamEvent): void {
           case 'heartbeat':
             return
 
+          case 'conversation.updated': {
+            const conversation = s.conversations[event.conversationId]
+            if (conversation && event.title !== undefined) conversation.title = event.title
+            return
+          }
+
+          case 'background_task.updated': {
+            const tasks = s.backgroundTasksByConv[event.conversationId] ?? []
+            const previous = tasks.find((task) => task.id === event.task.id)
+            if (previous && previous.updatedAt > event.task.updatedAt) return
+            s.backgroundTasksByConv[event.conversationId] = [event.task, ...tasks.filter((task) => task.id !== event.task.id)]
+              .sort((a, b) => b.createdAt - a.createdAt).slice(0, 100)
+            return
+          }
+
+          case 'tool.output.delta': {
+            const output = s.liveToolOutputByCallId[event.callId] ?? {
+              conversationId: event.conversationId, runId: event.runId, messageId: event.messageId,
+              stdout: '', stderr: '', elapsedMs: 0,
+            }
+            output[event.stream] = boundedToolTail(output[event.stream] + event.chunk)
+            output.elapsedMs = event.elapsedMs
+            output.truncated = output.truncated || event.truncated
+            s.liveToolOutputByCallId[event.callId] = output
+            return
+          }
+
           case 'run.start': {
             s.runsByConv[event.conversationId] ??= {}
+            const previous = s.runsByConv[event.conversationId][event.runId]
             s.runsByConv[event.conversationId][event.runId] = {
               id: event.runId,
               conversationId: event.conversationId,
               agentId: event.agentId,
               triggerMessageId: event.triggerMessageId,
               status: 'running',
+              state: 'running',
               error: null,
               parentRunId: event.parentRunId ?? null,
-              usage: null,
-              startedAt: event.timestamp,
+              usage: previous?.usage ?? null,
+              startedAt: previous?.startedAt ?? event.timestamp,
               finishedAt: null,
             }
             return
           }
 
           case 'run.end': {
+            for (const [callId, output] of Object.entries(s.liveToolOutputByCallId)) {
+              if (output.runId !== event.runId) continue
+              const message = s.messages[output.messageId]
+              if (message && !message.parts.some((part) => part.type === 'tool_result' && part.callId === callId)) {
+                message.parts.push({ type: 'tool_result', callId, isError: true,
+                  result: { stdout: output.stdout, stderr: output.stderr, elapsedMs: output.elapsedMs,
+                    logId: callId, aborted: true, action: event.stopReason === 'paused' ? 'pause' : 'abort' } })
+              }
+              delete s.liveToolOutputByCallId[callId]
+            }
             const run = s.runsByConv[event.conversationId]?.[event.runId]
             if (run) {
               run.status = event.status
               run.finishedAt = event.timestamp
               run.error = event.error ?? null
+              run.state = event.stopReason === 'paused' ? 'paused' : event.status
+              run.phase = null
+              run.stopReason = event.stopReason
+              run.resumable = event.stopReason === 'paused' || (event.status === 'interrupted' && event.stopReason !== 'restart_limit')
+              if (event.stopReason === 'paused') run.pausedAt = event.timestamp
             }
             if (event.status === 'failed' || event.status === 'aborted') {
               closeUnresolvedToolCallsForRun(
@@ -643,6 +739,48 @@ function applyEventDraft(s: AppState, event: StreamEvent): void {
             }
             return
           }
+
+          case 'run.state': {
+            const run = s.runsByConv[event.conversationId]?.[event.runId]
+            if (run) {
+              run.state = event.state
+              if (event.canRollback !== undefined) run.canRollback = event.canRollback
+              if (event.state === 'paused') { run.resumable = true; run.status = 'aborted' }
+              if (event.phase !== undefined) run.phase = event.phase
+              if (event.wakeAt !== undefined || event.state === 'running') run.wakeAt = event.wakeAt
+              if (event.restartCount !== undefined) run.restartCount = event.restartCount
+              if (event.state === 'sleeping' || event.state === 'resuming' || event.state === 'running') {
+                run.status = 'running'
+                run.resumable = false
+              }
+            }
+            return
+          }
+
+          case 'run.queue.updated':
+            s.runtimeQueueByConv[event.conversationId] = event.items
+            return
+
+          case 'run.guardrail': {
+            const notices = s.guardrailsByConv[event.conversationId] ?? []
+            if (!notices.some((notice) => notice.runId === event.runId && notice.kind === event.kind)) {
+              s.guardrailsByConv[event.conversationId] = [...notices.slice(-4), { runId: event.runId, kind: event.kind }]
+            }
+            return
+          }
+
+          case 'tool.approval.pending': {
+            const pending = s.runtimeApprovalsByConv[event.conversationId] ?? []
+            if (!pending.some((approval) => approval.id === event.approval.id)) {
+              s.runtimeApprovalsByConv[event.conversationId] = [...pending, event.approval]
+            }
+            return
+          }
+
+          case 'tool.approval.resolved':
+            s.runtimeApprovalsByConv[event.conversationId] = (s.runtimeApprovalsByConv[event.conversationId] ?? [])
+              .filter((approval) => approval.id !== event.approvalId)
+            return
 
           case 'run.usage': {
             const run = s.runsByConv[event.conversationId]?.[event.runId]
@@ -755,6 +893,11 @@ function applyEventDraft(s: AppState, event: StreamEvent): void {
           case 'tool.call': {
             const msg = s.messages[event.messageId]
             if (!msg) return
+            const existing = msg.parts.find((part) => part.type === 'tool_use' && part.callId === event.callId)
+            if (existing?.type === 'tool_use') {
+              existing.args = event.args
+              return
+            }
             msg.parts.push({
               type: 'tool_use',
               callId: event.callId,
@@ -765,6 +908,7 @@ function applyEventDraft(s: AppState, event: StreamEvent): void {
           }
 
           case 'tool.result': {
+            delete s.liveToolOutputByCallId[event.callId]
             const msg = s.messages[event.messageId]
             if (!msg) return
             const existing = msg.parts.find(
@@ -802,6 +946,7 @@ function applyEventDraft(s: AppState, event: StreamEvent): void {
 
           case 'dispatch.plan.pending': {
             const pending = event.pendingPlan
+            if (pending.unified) return
             const taskStatus: DispatchState['taskStatus'] = {}
             for (const task of pending.plan) taskStatus[task.id] = 'pending'
             const key = pending.messageId ?? pending.runId
@@ -860,6 +1005,7 @@ function applyEventDraft(s: AppState, event: StreamEvent): void {
           }
 
           case 'fs_write.pending': {
+            if (event.pendingWrite.unified) return
             const list = s.pendingWritesByConv[event.conversationId] ?? []
             if (list.some((p) => p.id === event.pendingWrite.id)) return
             s.pendingWritesByConv[event.conversationId] = [...list, event.pendingWrite]
@@ -876,6 +1022,7 @@ function applyEventDraft(s: AppState, event: StreamEvent): void {
           }
 
           case 'bash_command.pending': {
+            if (event.pendingCommand.unified) return
             const list = s.pendingBashCommandsByConv[event.conversationId] ?? []
             if (list.some((p) => p.id === event.pendingCommand.id)) return
             s.pendingBashCommandsByConv[event.conversationId] = [...list, event.pendingCommand]
@@ -1154,22 +1301,29 @@ export const useTopLevelRunningRuns = (conversationId: string) =>
     useShallow((s) => {
       const runs = s.runsByConv[conversationId]
       if (!runs) return []
-      return Object.values(runs).filter((r) => r.status === 'running' && !r.parentRunId)
+      return Object.values(runs)
+        .filter((r) => r.status === 'running' && !r.parentRunId)
+        .sort((a, b) => a.startedAt - b.startedAt)
     }),
   )
 
 /** 该会话是否有待审批的 Orchestrator 计划。返回 { planId, runId } 供对话式修改路由。 */
 export const usePendingPlanReviewForConversation = (conversationId: string) =>
-  useAppStore(
-    useShallow((s): { planId: string; runId: string } | null => {
-      for (const dispatch of Object.values(s.dispatches)) {
-        if (dispatch.conversationId === conversationId && dispatch.reviewStatus === 'pending' && dispatch.pendingPlanId) {
-          return { planId: dispatch.pendingPlanId, runId: dispatch.runId }
-        }
-      }
-      return null
-    }),
-  )
+  useAppStore(useShallow((s) => selectPendingPlanReview(s, conversationId)))
+
+export function selectPendingPlanReview(
+  state: Pick<AppState, 'runtimeApprovalsByConv' | 'dispatches'>,
+  conversationId: string,
+): { planId: string; runId: string } | null {
+  const pending = state.runtimeApprovalsByConv[conversationId]?.find((approval) => approval.toolName === 'delegate_task')
+  if (pending) return { planId: pending.id, runId: pending.runId }
+  for (const dispatch of Object.values(state.dispatches)) {
+    if (dispatch.conversationId === conversationId && dispatch.reviewStatus === 'pending' && dispatch.pendingPlanId) {
+      return { planId: dispatch.pendingPlanId, runId: dispatch.runId }
+    }
+  }
+  return null
+}
 
 export function selectDispatchForMessage(
   state: Pick<AppState, 'dispatches'>,

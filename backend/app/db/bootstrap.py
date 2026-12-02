@@ -124,7 +124,73 @@ DDL: list[str] = [
         deployment_public_base_url TEXT,
         updated_at INTEGER NOT NULL
     )""",
+    """CREATE TABLE IF NOT EXISTS run_steps (
+        run_id TEXT NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
+        step_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        status TEXT NOT NULL,
+        replay_policy TEXT NOT NULL,
+        tool_call_id TEXT,
+        result_json TEXT,
+        restart_count INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (run_id, step_id)
+    )""",
+    """CREATE TABLE IF NOT EXISTS run_signals (
+        id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
+        step_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        signal_key TEXT NOT NULL,
+        status TEXT NOT NULL,
+        payload_json TEXT,
+        expires_at INTEGER,
+        created_at INTEGER NOT NULL,
+        delivered_at INTEGER,
+        UNIQUE (run_id, signal_key)
+    )""",
+    """CREATE TABLE IF NOT EXISTS run_message_queue (
+        id TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        run_id TEXT NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
+        mode TEXT NOT NULL,
+        content TEXT NOT NULL,
+        attachments_json TEXT NOT NULL,
+        request_id TEXT,
+        status TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        position INTEGER NOT NULL DEFAULT 0,
+        UNIQUE (conversation_id, request_id)
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_run_queue_run ON run_message_queue(run_id, status, position)",
+    """CREATE TABLE IF NOT EXISTS tool_approvals (
+        id TEXT PRIMARY KEY REFERENCES run_signals(id) ON DELETE CASCADE,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        tool_name TEXT NOT NULL,
+        request_json TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS tool_approval_grants (
+        id TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        tool_name TEXT NOT NULL,
+        scope_key TEXT NOT NULL,
+        label TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        UNIQUE (conversation_id, tool_name, scope_key)
+    )""",
 ]
+
+DDL.extend([
+    """CREATE TABLE IF NOT EXISTS background_tasks (
+        id TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        source_run_id TEXT, source_call_id TEXT, kind TEXT NOT NULL,
+        title TEXT NOT NULL, command_or_tool TEXT NOT NULL, status TEXT NOT NULL,
+        log_path TEXT, result_json TEXT, error TEXT, trace_context_json TEXT,
+        cancel_requested_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+        finished_at INTEGER
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_bg_tasks_conv_status ON background_tasks(conversation_id, status, created_at DESC)",
+])
 
 FTS_STATEMENTS: list[str] = [
     "CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(content, tokenize='trigram')",
@@ -185,6 +251,21 @@ def bootstrap_database(conn: sqlite3.Connection) -> None:
     _safe_alter(conn, "ALTER TABLE app_settings ADD COLUMN deployment_publish_enabled INTEGER NOT NULL DEFAULT 0")
     _safe_alter(conn, "ALTER TABLE app_settings ADD COLUMN deployment_publish_dir TEXT")
     _safe_alter(conn, "ALTER TABLE app_settings ADD COLUMN deployment_public_base_url TEXT")
+    _safe_alter(conn, "ALTER TABLE app_settings ADD COLUMN guardrails_config TEXT")
+    if "approval_mode" not in {row[1] for row in conn.execute("PRAGMA table_info(conversations)")}:
+        conn.execute("ALTER TABLE conversations ADD COLUMN approval_mode TEXT NOT NULL DEFAULT 'ask'")
+        conn.execute("UPDATE conversations SET approval_mode = 'full' WHERE fs_write_approval_mode = 'auto'")
+    _safe_alter(conn, "ALTER TABLE conversations ADD COLUMN run_token_budget INTEGER")
+    if "state" not in {row[1] for row in conn.execute("PRAGMA table_info(agent_runs)")}:
+        conn.execute("ALTER TABLE agent_runs ADD COLUMN state TEXT NOT NULL DEFAULT 'running'")
+        conn.execute("UPDATE agent_runs SET state = status WHERE status != 'running'")
+    for column in (
+        "stop_reason TEXT", "request_id TEXT", "checkpoint_json TEXT", "trace_context_json TEXT",
+        "restart_count INTEGER NOT NULL DEFAULT 0", "wake_at INTEGER", "override_prompt TEXT",
+        "parent_queue_run_id TEXT", "waiting_signal_key TEXT", "rollback_snapshot_json TEXT", "paused_at INTEGER",
+    ):
+        _safe_alter(conn, f"ALTER TABLE agent_runs ADD COLUMN {column}")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_runs_request ON agent_runs(conversation_id, request_id)")
 
     for stmt in FTS_STATEMENTS:
         try:
@@ -242,4 +323,10 @@ def bootstrap_database(conn: sqlite3.Connection) -> None:
                 "UPDATE agents SET tool_names = ? WHERE id = 'ag_orchestrator'",
                 (json.dumps(WORKSPACE_TOOL_NAMES),),
             )
+    for row in conn.execute("SELECT id, tool_names FROM agents WHERE is_builtin = 1").fetchall():
+        tools = json.loads(row["tool_names"] if isinstance(row, sqlite3.Row) else row[1])
+        if "bash" in tools:
+            updated = list(dict.fromkeys([*tools, "list_background_tasks", "cancel_background_task"]))
+            if updated != tools:
+                conn.execute("UPDATE agents SET tool_names = ? WHERE id = ?", (json.dumps(updated), row[0]))
     conn.commit()
