@@ -1,0 +1,52 @@
+.workflow-canvas-root .react-flow {
+  background: transparent;
+}
+
+.workflow-canvas-root .react-flow__pane {
+  cursor: default;
+}
+
+.workflow-canvas-root.workflow-canvas-hand .react-flow__pane {
+  cursor: grab;
+}
+
+.workflow-canvas-root.workflow-canvas-hand .react-flow__pane:active {
+  cursor: grabbing;
+}
+
+.workflow-canvas-root .react-flow__selection {
+  background: rgba(192, 132, 252, 0.12);
+  border: 1px solid rgba(216, 180, 254, 0.65);
+  border-radius: 8px;
+}
+
+.workflow-canvas-root .react-flow__nodesselection-rect {
+  background: rgba(192, 132, 252, 0.08);
+  border: 1px dashed rgba(216, 180, 254, 0.7);
+  border-radius: 12px;
+}
+
+.workflow-canvas-root .react-flow__minimap {
+  background: rgba(16, 16, 20, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.55);
+}
+
+.workflow-handle {
+  transition: transform 140ms ease, background-color 140ms ease;
+}
+
+@keyframes workflow-edge-flow {
+  from {
+    stroke-dashoffset: 48;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.workflow-edge-pulse {
+  animation: workflow-edge-flow 2.4s linear infinite;
+}

@@ -1,6 +1,6 @@
 'use client'
 
-import { Archive, ArchiveRestore, BarChart3, Bot, ChevronDown, ChevronRight, Layers, MessageSquare, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plus, Search, Settings as SettingsIcon, Trash2, X } from 'lucide-react'
+import { Archive, ArchiveRestore, BarChart3, Bot, ChevronDown, ChevronRight, Layers, MessageSquare, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plus, Search, Settings as SettingsIcon, Trash2, Workflow, X } from 'lucide-react'
 import dynamic from 'next/dynamic'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
@@ -29,7 +29,7 @@ import {
 import { subscribeUiCommand } from '@/lib/ui-command-events'
 import { cn } from '@/lib/utils'
 import type { AgentRow, ConversationRow } from '@/db/schema'
-import { useAppStore, useConversationList, useUnreadCount } from '@/stores/app-store'
+import { useAppStore, useConversationList, useUnreadCount, type SidebarMode } from '@/stores/app-store'
 
 const AgentLibrary = dynamic(
   () => import('@/components/agent-library').then((m) => m.AgentLibrary),
@@ -47,12 +47,8 @@ const SettingsDialog = dynamic(
   () => import('@/components/settings-dialog').then((m) => m.SettingsDialog),
   { ssr: false },
 )
-const UsageDashboard = dynamic(
-  () => import('@/components/usage-dashboard').then((m) => m.UsageDashboard),
-  { ssr: false },
-)
 
-type Mode = 'conversations' | 'artifacts' | 'agents' | 'analytics'
+type Mode = SidebarMode
 
 export function Sidebar() {
   const mobileOpen = useAppStore((s) => s.mobileSidebarOpen)
@@ -66,7 +62,8 @@ export function Sidebar() {
   const removeConversation = useAppStore((s) => s.removeConversation)
   const upsertConversation = useAppStore((s) => s.upsertConversation)
 
-  const [mode, setMode] = useState<Mode>('conversations')
+  const mode = useAppStore((s) => s.sidebarMode)
+  const setMode = useAppStore((s) => s.setSidebarMode)
   const [dialogOpen, setDialogOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
@@ -139,7 +136,7 @@ export function Sidebar() {
         setMobileSidebarOpen(true)
       }
     })
-  }, [setMobileSidebarOpen])
+  }, [setMobileSidebarOpen, setMode])
 
   const deleteTarget = deleteTargetId ? conversations.find((c) => c.id === deleteTargetId) : null
 
@@ -168,68 +165,62 @@ export function Sidebar() {
       )}
       <aside
         className={cn(
-          'flex shrink-0 flex-col overflow-hidden border-r bg-card transition-[width,transform] duration-200',
-          collapsed ? 'w-14' : 'w-72',
+          'flex shrink-0 flex-col overflow-hidden border-r border-sidebar-border bg-sidebar text-sidebar-foreground transition-[width,transform] duration-200',
+          collapsed ? 'w-12' : 'w-64',
           // 移动端：固定定位抽屉，默认 -translate-x-full 隐藏；打开时滑入
-          'max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-40 max-md:w-72',
+          'max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-40 max-md:w-64',
           mobileOpen ? 'max-md:translate-x-0' : 'max-md:-translate-x-full',
         )}
       >
-      {/* Header */}
+      {/* Header — 对齐 t3code 单行 46px 顶栏（支持 Electron 拖拽） */}
       <div
         className={cn(
-          'flex shrink-0 items-center border-b',
-          collapsed ? 'flex-col gap-1 px-1 py-2' : 'justify-between px-4 py-3',
+          'drag-region flex h-[var(--workspace-topbar-height)] shrink-0 items-center border-b border-sidebar-border/80',
+          collapsed ? 'justify-center px-1' : 'justify-between px-3',
         )}
       >
         {!collapsed && (
-          <div className="min-w-0">
-            <h1 className="truncate text-base font-semibold">AgentHub</h1>
-            <p className="truncate text-xs text-muted-foreground">多 Agent 协作平台</p>
+          <div className="no-drag flex min-w-0 items-baseline gap-1 text-sm tracking-tight select-none">
+            <span className="font-semibold text-sidebar-foreground">Agent</span>
+            <span className="font-medium text-muted-foreground">Hub</span>
           </div>
         )}
-        <div className={cn('flex items-center', collapsed ? 'flex-col gap-1' : 'gap-0.5')}>
-          <Button
-            size="icon"
-            variant="ghost"
-            className="group"
-            onClick={() => setSettingsOpen(true)}
-            title="API 设置"
-            aria-label="API 设置"
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          className="no-drag group text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground"
+          onClick={() => setCollapsed((v) => !v)}
+          aria-label={collapsed ? '展开侧边栏' : '收起侧边栏'}
+          title={collapsed ? '展开' : '收起'}
+        >
+          <span
+            className={cn(
+              'inline-flex motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-out motion-safe:group-active:scale-90',
+              collapsed
+                ? 'motion-safe:group-hover:translate-x-0.5'
+                : 'motion-safe:group-hover:-translate-x-0.5',
+            )}
           >
-            <SettingsIcon className="size-4 motion-safe:transition-transform motion-safe:duration-300 motion-safe:ease-out motion-safe:group-hover:rotate-45 motion-safe:group-active:scale-90" />
-          </Button>
-          <ThemeToggle />
-          <Button
-            size="icon"
-            variant="ghost"
-            className="group"
-            onClick={() => setCollapsed((v) => !v)}
-            aria-label={collapsed ? '展开侧边栏' : '收起侧边栏'}
-            title={collapsed ? '展开' : '收起'}
-          >
-            {/* hover 时向「即将移动的方向」轻推：收起态推右（要展开），展开态推左（要收起）*/}
-            <span
-              className={cn(
-                'inline-flex motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-out motion-safe:group-active:scale-90',
-                collapsed
-                  ? 'motion-safe:group-hover:translate-x-0.5'
-                  : 'motion-safe:group-hover:-translate-x-0.5',
-              )}
-            >
-              {collapsed ? <PanelLeftOpen className="size-4" /> : <PanelLeftClose className="size-4" />}
-            </span>
-          </Button>
-        </div>
+            {collapsed ? <PanelLeftOpen className="size-4" /> : <PanelLeftClose className="size-4" />}
+          </span>
+        </Button>
       </div>
 
-      {/* Tab 切换（两排垂直排列）*/}
+      {/* 导航区（t3code 紧凑列表行风格）*/}
       <div
         className={cn(
-          'shrink-0 border-b',
-          collapsed ? 'flex flex-col items-center gap-1 px-1 py-2' : 'flex flex-col gap-1 px-3 py-2',
+          'shrink-0 border-b border-sidebar-border/80',
+          collapsed ? 'flex flex-col items-center gap-0.5 px-1 py-2' : 'flex flex-col gap-0.5 px-2 py-2',
         )}
       >
+        <TabButton
+          mode={mode}
+          self="orchestration"
+          collapsed={collapsed}
+          onClick={() => setMode('orchestration')}
+          icon={<Workflow className="size-4" />}
+          label="编排"
+        />
         <TabButton
           mode={mode}
           self="conversations"
@@ -254,17 +245,10 @@ export function Sidebar() {
           icon={<Bot className="size-4" />}
           label="Agents"
         />
-        <TabButton
-          mode={mode}
-          self="analytics"
-          collapsed={collapsed}
-          onClick={() => setMode('analytics')}
-          icon={<BarChart3 className="size-4" />}
-          label="分析"
-        />
       </div>
 
       {/* 内容区按 mode 分发 */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {mode === 'conversations' ? (
         <>
           {/* New conversation button */}
@@ -408,9 +392,41 @@ export function Sidebar() {
         !collapsed && <ArtifactLibrary />
       ) : mode === 'agents' ? (
         !collapsed && <AgentLibrary />
-      ) : (
-        !collapsed && <UsageDashboard />
-      )}
+      ) : null}
+      </div>
+
+      {/* 底部工具栏（对齐 t3code SidebarChromeFooter：设置 / 分析 / 主题） */}
+      <div
+        className={cn(
+          'flex shrink-0 items-center border-t border-sidebar-border/80',
+          collapsed ? 'flex-col gap-1 px-1 py-2' : 'gap-1 px-2 py-2',
+        )}
+      >
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          className="group text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground"
+          onClick={() => setSettingsOpen(true)}
+          title="API 设置"
+          aria-label="API 设置"
+        >
+          <SettingsIcon className="size-4 motion-safe:transition-transform motion-safe:duration-300 motion-safe:ease-out motion-safe:group-hover:rotate-45 motion-safe:group-active:scale-90" />
+        </Button>
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          className={cn(
+            'text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground',
+            mode === 'analytics' && 'bg-sidebar-accent text-sidebar-accent-foreground',
+          )}
+          onClick={() => setMode(mode === 'analytics' ? 'conversations' : 'analytics')}
+          title="用量分析"
+          aria-label="用量分析"
+        >
+          <BarChart3 className="size-4" />
+        </Button>
+        <ThemeToggle />
+      </div>
 
       {dialogOpen && <NewConversationDialog open={dialogOpen} onOpenChange={setDialogOpen} />}
       {settingsOpen && <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />}
@@ -677,8 +693,10 @@ function TabButton({
         onClick={onClick}
         title={label}
         className={cn(
-          'flex size-9 items-center justify-center rounded-md transition',
-          active ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-accent',
+          'flex size-8 items-center justify-center rounded-lg transition',
+          active
+            ? 'bg-sidebar-accent text-sidebar-accent-foreground'
+            : 'text-muted-foreground hover:bg-sidebar-accent/70 hover:text-sidebar-foreground',
         )}
       >
         {icon}
@@ -690,10 +708,10 @@ function TabButton({
       type="button"
       onClick={onClick}
       className={cn(
-        'flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium transition',
+        'flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-[13px] font-medium transition',
         active
-          ? 'bg-primary text-primary-foreground'
-          : 'text-muted-foreground hover:bg-accent hover:text-foreground',
+          ? 'bg-sidebar-accent text-sidebar-accent-foreground'
+          : 'text-muted-foreground hover:bg-sidebar-accent/70 hover:text-sidebar-foreground',
       )}
     >
       {icon}

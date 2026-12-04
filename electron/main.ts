@@ -1,4 +1,4 @@
-import { app, BrowserWindow, session, shell } from 'electron'
+import { app, BrowserWindow, Menu, nativeTheme, session, shell } from 'electron'
 
 import { setupDataDir } from './paths'
 import { startEmbeddedServer } from './server-bootstrap'
@@ -29,6 +29,7 @@ if (!gotLock) {
   setupDataDir()
 
   app.whenReady().then(async () => {
+    Menu.setApplicationMenu(null)
     // 用户 shell 里若设了 http_proxy / HTTPS_PROXY，Chromium 会继承它去代理 localhost 请求，
     // 导致 BrowserWindow 加载 dev URL 时被代理拦截。强制 direct（proxyRules 空）并显式 bypass 本地。
     await session.defaultSession
@@ -44,13 +45,31 @@ if (!gotLock) {
       return
     }
 
+    const isDark = nativeTheme.shouldUseDarkColors
+    const titleBarOptions =
+      process.platform === 'darwin'
+        ? {
+            titleBarStyle: 'hiddenInset' as const,
+            trafficLightPosition: { x: 14, y: 16 },
+          }
+        : {
+            titleBarStyle: 'hidden' as const,
+            titleBarOverlay: {
+              color: '#01000000',
+              height: 46,
+              symbolColor: isDark ? '#f8fafc' : '#27272a',
+            },
+          }
+
     const win = new BrowserWindow({
       width: 1280,
       height: 800,
       minWidth: 980,
       minHeight: 600,
       title: 'AgentHub',
-      backgroundColor: '#0a0a0a',
+      backgroundColor: isDark ? '#0a0a0a' : '#fcfcfc',
+      autoHideMenuBar: true,
+      ...titleBarOptions,
       webPreferences: {
         nodeIntegration: false,
         contextIsolation: true,
@@ -58,6 +77,20 @@ if (!gotLock) {
         devTools: !app.isPackaged,
       },
     })
+    win.removeMenu()
+
+    if (process.platform !== 'darwin') {
+      nativeTheme.on('updated', () => {
+        if (win.isDestroyed()) return
+        const dark = nativeTheme.shouldUseDarkColors
+        win.setBackgroundColor(dark ? '#0a0a0a' : '#fcfcfc')
+        win.setTitleBarOverlay({
+          color: '#01000000',
+          height: 46,
+          symbolColor: dark ? '#f8fafc' : '#27272a',
+        })
+      })
+    }
 
     // a) 外链交给 OS 默认浏览器，不在窗口里新开
     win.webContents.setWindowOpenHandler(({ url: target }) => {

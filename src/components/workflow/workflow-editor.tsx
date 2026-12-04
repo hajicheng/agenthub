@@ -1,0 +1,290 @@
+'use client'
+
+import {
+  ReactFlow,
+  ReactFlowProvider,
+  SelectionMode,
+  useReactFlow,
+  type EdgeTypes,
+  type NodeTypes,
+} from '@xyflow/react'
+import { Download, RotateCcw, Workflow } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+
+import { cn } from '@/lib/utils'
+import { useWorkflowStore } from '@/stores/workflow-store'
+
+import { DotMatrixCanvas } from './dot-matrix-canvas'
+import { WorkflowConnectionLine } from './workflow-connection-line'
+import { WorkflowContextMenu, type CanvasContextMenuState } from './workflow-context-menu'
+import { WorkflowControls } from './workflow-controls'
+import { WorkflowEdgeComponent } from './workflow-edge'
+import { WorkflowNodeComponent } from './workflow-node'
+import { WorkflowNodeInspector } from './workflow-node-inspector'
+import { WorkflowToolbelt } from './workflow-toolbelt'
+import './workflow-canvas.css'
+
+const SNAP_GRID: [number, number] = [26, 26]
+const PRO_OPTIONS = { hideAttribution: true }
+
+const NODE_TYPES: NodeTypes = {
+  workflowNode: WorkflowNodeComponent,
+}
+
+const EDGE_TYPES: EdgeTypes = {
+  workflowEdge: WorkflowEdgeComponent,
+}
+
+function WorkflowEditorInner() {
+  const { fitView } = useReactFlow()
+  const containerRef = useRef<HTMLDivElement>(null)
+
+  const workflows = useWorkflowStore((s) => s.workflows)
+  const activeWorkflowId = useWorkflowStore((s) => s.activeWorkflowId)
+  const hydrate = useWorkflowStore((s) => s.hydrate)
+  const onNodesChange = useWorkflowStore((s) => s.onNodesChange)
+  const onEdgesChange = useWorkflowStore((s) => s.onEdgesChange)
+  const onConnect = useWorkflowStore((s) => s.onConnect)
+  const pushHistory = useWorkflowStore((s) => s.pushHistory)
+  const undo = useWorkflowStore((s) => s.undo)
+  const redo = useWorkflowStore((s) => s.redo)
+  const tool = useWorkflowStore((s) => s.tool)
+  const setTool = useWorkflowStore((s) => s.setTool)
+  const snapEnabled = useWorkflowStore((s) => s.snapEnabled)
+  const setSelectedNodeId = useWorkflowStore((s) => s.setSelectedNodeId)
+  const renameWorkflow = useWorkflowStore((s) => s.renameWorkflow)
+  const resetActiveWorkflowToTemplate = useWorkflowStore((s) => s.resetActiveWorkflowToTemplate)
+  const exportActiveWorkflowJson = useWorkflowStore((s) => s.exportActiveWorkflowJson)
+
+  const [spacePressed, setSpacePressed] = useState(false)
+  const [contextMenu, setContextMenu] = useState<CanvasContextMenuState | null>(null)
+  const [editingName, setEditingName] = useState(false)
+  const [draftName, setDraftName] = useState('')
+
+  useEffect(() => {
+    hydrate()
+  }, [hydrate])
+
+  const activeWorkflow = workflows[activeWorkflowId]
+  const nodes = useMemo(() => activeWorkflow?.nodes ?? [], [activeWorkflow])
+  const edges = useMemo(() => activeWorkflow?.edges ?? [], [activeWorkflow])
+
+  const isHandMode = tool === 'hand' || spacePressed
+
+  const prevWorkflowIdRef = useRef(activeWorkflowId)
+
+  // 仅在切换工作流时自适应视图，避免首次挂载与 ReactFlow fitView 抢时序
+  useEffect(() => {
+    if (prevWorkflowIdRef.current === activeWorkflowId) return
+    prevWorkflowIdRef.current = activeWorkflowId
+    const id = window.requestAnimationFrame(() => {
+      void fitView({ padding: 0.22, duration: 220 })
+    })
+    return () => window.cancelAnimationFrame(id)
+  }, [activeWorkflowId, fitView])
+
+  // 全局画布快捷键（输入框聚焦时跳过）
+  useEffect(() => {
+    const isEditable = (target: EventTarget | null) => {
+      if (!(target instanceof HTMLElement)) return false
+      const tag = target.tagName
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable
+    }
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (isEditable(e.target)) return
+
+      if (e.code === 'Space' && !e.repeat) {
+        e.preventDefault()
+        setSpacePressed(true)
+        return
+      }
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault()
+        if (e.shiftKey) {
+          redo()
+        } else {
+          undo()
+        }
+        return
+      }
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault()
+        redo()
+        return
+      }
+
+      if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+        const key = e.key.toLowerCase()
+        if (key === 'v') setTool('move')
+        if (key === 'h') setTool('hand')
+      }
+    }
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        setSpacePressed(false)
+      }
+    }
+
+    const handleBlur = () => setSpacePressed(false)
+
+    window.addEventListener('keydown', handleKeyDown)
+    window.addEventListener('keyup', handleKeyUp)
+    window.addEventListener('blur', handleBlur)
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown)
+      window.removeEventListener('keyup', handleKeyUp)
+      window.removeEventListener('blur', handleBlur)
+    }
+  }, [redo, setTool, undo])
+
+  const handlePaneContextMenu = useCallback((event: MouseEvent | React.MouseEvent) => {
+    event.preventDefault()
+    const rect = containerRef.current?.getBoundingClientRect()
+    if (!rect) return
+    setContextMenu({
+      clientX: event.clientX,
+      clientY: event.clientY,
+      localX: Math.min(event.clientX - rect.left, rect.width - 208),
+      localY: Math.min(event.clientY - rect.top, rect.height - 260),
+    })
+  }, [])
+
+  const handleExport = () => {
+    const json = exportActiveWorkflowJson()
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `${(activeWorkflow?.name || 'workflow').replace(/[\\/:*?"<>|]/g, '_')}.json`
+    link.click()
+    URL.revokeObjectURL(url)
+  }
+
+  const commitName = () => {
+    setEditingName(false)
+    if (activeWorkflow && draftName.trim()) {
+      renameWorkflow(activeWorkflow.id, draftName)
+    }
+  }
+
+  return (
+    <div
+      ref={containerRef}
+      className={cn(
+        'workflow-canvas-root isolate relative h-full w-full overflow-hidden bg-black select-none',
+        isHandMode && 'workflow-canvas-hand',
+      )}
+    >
+      {/* 顶部浮层 Header（对齐 t3code 46px 顶栏拖拽区，右侧留出 Electron 窗口控制按钮间距） */}
+      <div className="drag-region absolute top-0 right-0 left-0 z-30 flex h-[var(--workspace-topbar-height)] items-center justify-between gap-3 px-4 pr-36">
+        <div className="no-drag flex items-center gap-2.5 rounded-xl border border-white/[0.08] bg-[#111111]/88 px-3 py-1.5 text-white shadow-[0_8px_28px_rgba(0,0,0,0.45)] backdrop-blur-2xl">
+          <div className="flex size-6 items-center justify-center rounded-lg bg-fuchsia-500/20 text-fuchsia-300">
+            <Workflow className="size-3.5" />
+          </div>
+          {editingName ? (
+            <input
+              type="text"
+              autoFocus
+              value={draftName}
+              onChange={(e) => setDraftName(e.target.value)}
+              onBlur={commitName}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') commitName()
+                if (e.key === 'Escape') setEditingName(false)
+              }}
+              className="w-48 rounded-md bg-white/10 px-2 py-0.5 text-sm font-medium text-white outline-none ring-1 ring-white/30"
+            />
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setDraftName(activeWorkflow?.name ?? '')
+                setEditingName(true)
+              }}
+              title="点击重命名工作流"
+              className="max-w-[260px] truncate text-sm font-medium text-white/95 transition hover:text-white"
+            >
+              {activeWorkflow?.name ?? '工作流编排'}
+            </button>
+          )}
+          <span className="rounded-full border border-white/10 bg-white/[0.06] px-2 py-0.5 text-[11px] tabular-nums text-white/60">
+            {nodes.length} 节点 · {edges.length} 连线
+          </span>
+        </div>
+
+        <div className="no-drag flex items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#111111]/88 p-1 shadow-[0_8px_28px_rgba(0,0,0,0.45)] backdrop-blur-2xl">
+          <button
+            type="button"
+            onClick={resetActiveWorkflowToTemplate}
+            title="恢复默认示例工作流"
+            className="inline-flex h-7 items-center gap-1.5 rounded-xl px-2.5 text-xs text-white/75 transition hover:bg-white/10 hover:text-white"
+          >
+            <RotateCcw className="size-3.5" />
+            <span>重置示例</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExport}
+            title="导出当前工作流 JSON"
+            className="inline-flex h-7 items-center gap-1.5 rounded-xl bg-white/12 px-2.5 text-xs font-medium text-white transition hover:bg-white/20"
+          >
+            <Download className="size-3.5" />
+            <span>导出 JSON</span>
+          </button>
+        </div>
+      </div>
+
+      <ReactFlow
+        nodes={nodes}
+        edges={edges}
+        nodeTypes={NODE_TYPES}
+        edgeTypes={EDGE_TYPES}
+        onNodesChange={onNodesChange}
+        onEdgesChange={onEdgesChange}
+        onConnect={onConnect}
+        onNodeDragStart={pushHistory}
+        onNodeClick={(_, node) => {
+          setContextMenu(null)
+          setSelectedNodeId(node.id)
+        }}
+        onPaneClick={() => {
+          setContextMenu(null)
+          setSelectedNodeId(null)
+        }}
+        onPaneContextMenu={handlePaneContextMenu}
+        connectionLineComponent={WorkflowConnectionLine}
+        snapToGrid={snapEnabled}
+        snapGrid={SNAP_GRID}
+        minZoom={0.2}
+        maxZoom={2.5}
+        fitView
+        fitViewOptions={{ padding: 0.22 }}
+        proOptions={PRO_OPTIONS}
+        panOnDrag={isHandMode ? [0, 1] : [1]}
+        selectionOnDrag={!isHandMode}
+        selectionMode={SelectionMode.Partial}
+        panOnScroll
+        zoomOnDoubleClick={false}
+        deleteKeyCode={['Delete', 'Backspace']}
+      >
+        <DotMatrixCanvas gridStep={SNAP_GRID[0]} />
+        <WorkflowToolbelt />
+        <WorkflowControls />
+        <WorkflowContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />
+        <WorkflowNodeInspector />
+      </ReactFlow>
+    </div>
+  )
+}
+
+export function WorkflowEditor() {
+  return (
+    <ReactFlowProvider>
+      <WorkflowEditorInner />
+    </ReactFlowProvider>
+  )
+}

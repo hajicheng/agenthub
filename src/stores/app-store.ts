@@ -24,6 +24,8 @@ import type {
 
 enableMapSet()
 
+export type SidebarMode = 'conversations' | 'artifacts' | 'agents' | 'orchestration' | 'analytics'
+
 export interface DispatchState {
   conversationId: string
   childRunId?: string
@@ -102,6 +104,9 @@ interface AppState {
   // ─── 每会话消息 usage 变更版本（避免 UsageBadge 订阅整张 messages 表而在每个 delta 重算）
   usageVersionByConv: Record<string, number>
 
+  // ─── 侧边栏导航模式 ──
+  sidebarMode: SidebarMode
+
   // ─── 移动端 sidebar 抽屉开关 ──
   mobileSidebarOpen: boolean
 
@@ -110,6 +115,7 @@ interface AppState {
 
   // ─── actions ───────────────────────────────────────
   setStreamConnected(connected: boolean): void
+  setSidebarMode(mode: SidebarMode): void
   /** SSE 补发失败（服务端重启 / 缺口超出缓冲）后丢弃可能过期的派生状态，由 StreamProvider 重拉快照 */
   resetForStreamResync(): void
 
@@ -213,6 +219,7 @@ export const useAppStore = create<AppState>()(
     guardrailsByConv: {},
     unreadByConv: {},
     usageVersionByConv: {},
+    sidebarMode: 'conversations',
     mobileSidebarOpen: false,
     pendingQuoteForInput: null,
     highlightedMessageId: null,
@@ -221,6 +228,11 @@ export const useAppStore = create<AppState>()(
     setStreamConnected: (connected) =>
       set((s) => {
         s.streamConnected = connected
+      }),
+
+    setSidebarMode: (mode) =>
+      set((s) => {
+        s.sidebarMode = mode
       }),
 
     resetForStreamResync: () =>

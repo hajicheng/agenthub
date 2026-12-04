@@ -119,16 +119,19 @@ export function ChatPanel() {
 
   if (!conv) {
     return (
-      <main className="flex min-w-0 flex-1 items-center justify-center bg-background">
-        <div className="flex max-w-sm flex-col items-center gap-4 px-6 text-center">
-          <div className="flex size-16 items-center justify-center rounded-2xl bg-muted">
-            <MessagesSquare className="size-7 text-muted-foreground" />
-          </div>
-          <div className="space-y-1.5">
-            <h2 className="text-lg font-semibold">开始你的多 Agent 协作</h2>
-            <p className="text-sm leading-6 text-muted-foreground">
-              从左侧选择一个会话继续聊天，或点击「+ 新建对话」选择一个或多个 Agent 开始
-            </p>
+      <main className="flex min-w-0 flex-1 flex-col bg-background">
+        <div className="drag-region h-[var(--workspace-topbar-height)] shrink-0 border-b border-border/60" />
+        <div className="flex flex-1 items-center justify-center">
+          <div className="flex max-w-sm flex-col items-center gap-4 px-6 text-center">
+            <div className="flex size-12 items-center justify-center rounded-xl border border-border bg-card">
+              <MessagesSquare className="size-5 text-muted-foreground" />
+            </div>
+            <div className="space-y-1.5">
+              <h2 className="text-base font-semibold tracking-tight">开始你的多 Agent 协作</h2>
+              <p className="text-xs leading-5 text-muted-foreground">
+                从左侧选择一个会话继续聊天，或点击「+ 新建对话」选择一个或多个 Agent 开始
+              </p>
+            </div>
           </div>
         </div>
       </main>
@@ -139,8 +142,8 @@ export function ChatPanel() {
 
   return (
     <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
-      <header className="flex shrink-0 items-center gap-3 overflow-hidden border-b px-3 py-2">
-        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+      <header className="drag-region flex h-[var(--workspace-topbar-height)] shrink-0 items-center gap-3 overflow-hidden border-b border-border/80 bg-background px-4 pr-36">
+        <div className="no-drag flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
           {/* 移动端汉堡按钮：打开 sidebar 抽屉 */}
           <Button
             size="icon-sm"
@@ -170,7 +173,7 @@ export function ChatPanel() {
             </div>
           </div>
         </div>
-        <div className="flex min-w-0 max-w-[65%] shrink-0 items-center gap-1 overflow-x-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <div className="no-drag flex min-w-0 max-w-[65%] shrink-0 items-center gap-1 overflow-x-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <BackgroundTasksDrawer key={`background-${conv.id}`} conversationId={conv.id} />
           <RuntimePolicyControls key={conv.id} conversation={conv} />
           {/* 右侧面板切换（文件树 / 产物预览，互斥）。点同一个再关掉。 */}
