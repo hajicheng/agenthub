@@ -325,8 +325,12 @@ def bootstrap_database(conn: sqlite3.Connection) -> None:
             )
     for row in conn.execute("SELECT id, tool_names FROM agents WHERE is_builtin = 1").fetchall():
         tools = json.loads(row["tool_names"] if isinstance(row, sqlite3.Row) else row[1])
+        additions = []
         if "bash" in tools:
-            updated = list(dict.fromkeys([*tools, "list_background_tasks", "cancel_background_task"]))
-            if updated != tools:
-                conn.execute("UPDATE agents SET tool_names = ? WHERE id = ?", (json.dumps(updated), row[0]))
+            additions.extend(("list_background_tasks", "cancel_background_task"))
+        if "fs_read" in tools or "fs_list" in tools:
+            additions.extend(("fs_glob", "fs_grep"))
+        updated = list(dict.fromkeys([*tools, *additions]))
+        if updated != tools:
+            conn.execute("UPDATE agents SET tool_names = ? WHERE id = ?", (json.dumps(updated), row[0]))
     conn.commit()

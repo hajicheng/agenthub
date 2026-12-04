@@ -17,7 +17,7 @@ from app.runner.durable_runtime import DurableRuntime
 from app.runner.guardrails import fingerprint
 from app.runner.run_queue import now_ms, publish
 from app.services.fs_service import get_workspace_for_conversation, read_if_exists
-from app.services.security import find_banned_pattern
+from app.services.security import find_banned_pattern, sandbox_command_error
 from app.services.settings_service import get_effective_anthropic_base_url, get_effective_api_key
 from app.services.workspace_utils import assert_path_within_workspace, get_effective_cwd, is_path_within
 from app.tools.types import ToolContext, ToolResult
@@ -125,6 +125,8 @@ def baseline(conversation_id: str, name: str, args: dict) -> tuple[str, str, boo
         command = command.strip()
         if find_banned_pattern(command):
             raise ValueError("Command blocked by security policy")
+        if error := sandbox_command_error(command, workspace.get("mode")):
+            raise ValueError(error)
         label = command
         scope_args = {"command": command}
         mandatory = requires_bash_approval(command)

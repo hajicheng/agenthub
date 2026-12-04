@@ -26,6 +26,8 @@ export const AVAILABLE_AGENT_TOOLS = [
   'ask_user',
   'fs_list',
   'fs_read',
+  'fs_glob',
+  'fs_grep',
   'fs_write',
   'bash',
   'list_background_tasks',
@@ -53,7 +55,7 @@ export const AGENT_TOOL_PRESETS: readonly AgentToolPreset[] = [
     id: 'local-code',
     label: '本地代码',
     desc: '读写 workspace 并运行命令',
-    tools: ['deploy_workspace', 'read_artifact', 'read_attachment', 'ask_user', 'fs_list', 'fs_read', 'fs_write', 'bash', 'list_background_tasks', 'cancel_background_task'],
+    tools: ['deploy_workspace', 'read_artifact', 'read_attachment', 'ask_user', 'fs_list', 'fs_read', 'fs_glob', 'fs_grep', 'fs_write', 'bash', 'list_background_tasks', 'cancel_background_task'],
   },
   {
     id: 'artifact',
@@ -65,7 +67,7 @@ export const AGENT_TOOL_PRESETS: readonly AgentToolPreset[] = [
     id: 'review',
     label: '审查验证',
     desc: '读取产物/文件并跑检查',
-    tools: ['read_artifact', 'read_attachment', 'ask_user', 'fs_list', 'fs_read', 'bash', 'list_background_tasks', 'cancel_background_task'],
+    tools: ['read_artifact', 'read_attachment', 'ask_user', 'fs_list', 'fs_read', 'fs_glob', 'fs_grep', 'bash', 'list_background_tasks', 'cancel_background_task'],
   },
 ]
 
@@ -80,6 +82,8 @@ export const AGENT_TOOL_META: Record<AgentToolName, { label: string; desc: strin
   ask_user: { label: '结构化提问', desc: '让用户在明确选项中选择，用于范围、风格、平台等关键澄清' },
   fs_list: { label: '列出文件', desc: '列出工作区内的目录和文件，用于安全探索项目结构' },
   fs_read: { label: '读取文件', desc: '读取工作区内的文件（源码 / 配置等），仅限沙箱目录' },
+  fs_glob: { label: '按模式找文件', desc: '在工作区中按相对路径模式查找文件' },
+  fs_grep: { label: '搜索文件内容', desc: '按文字或正则表达式搜索并返回匹配行' },
   fs_write: { label: '写入文件', desc: '在工作区内新建 / 修改文件；review 模式下需用户批准' },
   bash: { label: '执行命令', desc: '在工作区内运行命令行；受命令黑名单与沙箱目录约束' },
   list_background_tasks: { label: '查看后台任务', desc: '查看本会话后台命令与任务状态' },

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -15,16 +16,14 @@ from app.services.deployment_service import (
     create_local_static_deployment,
     create_workspace_static_deployment,
 )
+from app.sandbox import get_sandbox_for_workspace
 from app.services.fs_service import (
     get_workspace_for_conversation,
-    list_dir_in_workspace,
-    read_file_in_workspace,
     read_if_exists,
-    write_file_in_workspace,
 )
 from app.services.pending_stores import pending_questions, pending_writes
 from app.services.platform import IS_WINDOWS
-from app.services.security import find_banned_pattern
+from app.services.security import find_banned_pattern, sandbox_command_error
 from app.services.workspace_utils import assert_path_within_workspace, get_effective_cwd
 from app.tools.types import ToolContext, ToolDefinition, ToolResult
 
@@ -114,6 +113,7 @@ async def _deploy_workspace_handler(args: dict[str, Any], ctx: ToolContext) -> T
             dep_id=new_deployment_id(),
             title=title,
             source_dir=abs_dir,
+            workspace_root=get_effective_cwd(ws),
             workspace_path=rel_dir,
             entry=str(entry) if entry else None,
         )
@@ -151,13 +151,47 @@ async def _read_attachment_handler(args: dict[str, Any], ctx: ToolContext) -> To
         return ToolResult(ok=False, error=str(exc))
 
 
+def _optional_arg(args: dict[str, Any], name: str, default: Any) -> Any:
+    value = args.get(name)
+    return default if value is None else value
+
+
+async def _fs_glob_handler(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    ws = get_workspace_for_conversation(ctx.conversation_id)
+    if not ws:
+        return ToolResult(False, error="Workspace not found")
+    try:
+        result = await asyncio.to_thread(
+            get_sandbox_for_workspace(ws).glob, args.get("pattern"), _optional_arg(args, "path", ""),
+            max_results=_optional_arg(args, "maxResults", 200),
+        )
+        return ToolResult(True, value=result)
+    except (OSError, ValueError, TypeError) as exc:
+        return ToolResult(False, error=str(exc))
+
+
+async def _fs_grep_handler(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    ws = get_workspace_for_conversation(ctx.conversation_id)
+    if not ws:
+        return ToolResult(False, error="Workspace not found")
+    try:
+        result = await asyncio.to_thread(
+            get_sandbox_for_workspace(ws).grep, args.get("pattern"), _optional_arg(args, "path", ""),
+            max_results=_optional_arg(args, "maxResults", 100), include=args.get("include"),
+            literal=_optional_arg(args, "literal", False), case_sensitive=_optional_arg(args, "caseSensitive", True),
+        )
+        return ToolResult(True, value=result)
+    except (OSError, ValueError, TypeError) as exc:
+        return ToolResult(False, error=str(exc))
+
+
 async def _fs_list_handler(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     ws = get_workspace_for_conversation(ctx.conversation_id)
     if not ws:
         return ToolResult(ok=False, error="Workspace not found")
     target = str(args.get("path") or "")
     try:
-        return ToolResult(ok=True, value=list_dir_in_workspace(ws, target))
+        return ToolResult(ok=True, value=get_sandbox_for_workspace(ws).list_dir(target, max_depth=_optional_arg(args, "maxDepth", 1)))
     except Exception as exc:
         return ToolResult(ok=False, error=str(exc))
 
@@ -170,7 +204,8 @@ async def _fs_read_handler(args: dict[str, Any], ctx: ToolContext) -> ToolResult
     if not target:
         return ToolResult(ok=False, error="path is required")
     try:
-        return ToolResult(ok=True, value=read_file_in_workspace(ws, target))
+        return ToolResult(ok=True, value=get_sandbox_for_workspace(ws).read_file(
+            target, start_line=args.get("startLine"), end_line=args.get("endLine")))
     except Exception as exc:
         return ToolResult(ok=False, error=str(exc))
 
@@ -206,15 +241,13 @@ async def _fs_write_handler(args: dict[str, Any], ctx: ToolContext) -> ToolResul
             return ToolResult(ok=False, error="User rejected the file write")
 
     try:
-        res = write_file_in_workspace(ws, target, content)
+        res = get_sandbox_for_workspace(ws).write_file(target, content)
         return ToolResult(ok=True, value=res)
     except Exception as exc:
         return ToolResult(ok=False, error=str(exc))
 
 
 async def _bash_handler(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-    from app.tools.command_scope import CommandProcess
-
     command = str(args.get("command") or "").strip()
     if not command:
         return ToolResult(False, error="command is required")
@@ -224,6 +257,8 @@ async def _bash_handler(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     ws = get_workspace_for_conversation(ctx.conversation_id)
     if not ws:
         return ToolResult(False, error="Workspace not found")
+    if error := sandbox_command_error(command, ws.get("mode")):
+        return ToolResult(False, error=error)
     if not ctx.approval_checked:
         from app.services.hitl_approval import requires_bash_approval
         from app.services.pending_stores import pending_bash_commands
@@ -236,19 +271,7 @@ async def _bash_handler(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
             if not await approval:
                 return ToolResult(False, error="User rejected the command")
     timeout = min(max(int(args.get("timeoutMs") or 30_000) / 1000, 1), 86400)
-    process = CommandProcess(command, get_effective_cwd(ws), timeout, ctx)
-    try:
-        await process.start()
-        result = await process.foreground()
-        if ctx.observation:
-            ctx.observation.extra_metadata.update(process.metadata())
-            value = result.value or {}
-            ctx.observation.status = "backgrounded" if value.get("backgrounded") else value.get("status", "complete")
-            if ctx.observation.status in ("aborted", "timed_out") or (value.get("aborted") and not process.killed):
-                ctx.observation.level = "WARNING"
-        return result
-    except Exception as exc:
-        return ToolResult(False, error=f"Workspace shell execution failed: {exc}")
+    return await get_sandbox_for_workspace(ws).execute_command(command, timeout=timeout, ctx=ctx)
 
 
 async def _list_background_tasks(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
@@ -388,11 +411,36 @@ class ToolRegistry:
                 replay_policy="safe",
             ),
             ToolDefinition(
+                name="fs_glob",
+                description="Find workspace files matching a relative glob, e.g. **/*.py.",
+                parameters={"type": "object", "required": ["pattern"], "properties": {
+                    "pattern": {"type": "string"},
+                    "path": {"type": "string"},
+                    "maxResults": {"type": "integer"},
+                }},
+                handler=_fs_glob_handler,
+                replay_policy="safe",
+            ),
+            ToolDefinition(
+                name="fs_grep",
+                description="Find matching lines in workspace text files.",
+                parameters={"type": "object", "required": ["pattern"], "properties": {
+                    "pattern": {"type": "string"},
+                    "path": {"type": "string"},
+                    "include": {"type": "string"},
+                    "literal": {"type": "boolean"},
+                    "caseSensitive": {"type": "boolean"},
+                    "maxResults": {"type": "integer"},
+                }},
+                handler=_fs_grep_handler,
+                replay_policy="safe",
+            ),
+            ToolDefinition(
                 name="fs_list",
                 description="List files and directories in the workspace.",
                 parameters={
                     "type": "object",
-                    "properties": {"path": {"type": "string"}},
+                    "properties": {"path": {"type": "string"}, "maxDepth": {"type": "integer", "minimum": 1, "maximum": 3}},
                 },
                 handler=_fs_list_handler,
                 replay_policy="safe",
@@ -402,7 +450,8 @@ class ToolRegistry:
                 description="Read a file inside the workspace.",
                 parameters={
                     "type": "object",
-                    "properties": {"path": {"type": "string"}},
+                    "properties": {"path": {"type": "string"}, "startLine": {"type": "integer", "minimum": 1},
+                                   "endLine": {"type": "integer", "minimum": 1}},
                     "required": ["path"],
                 },
                 handler=_fs_read_handler,

@@ -123,6 +123,7 @@ def create_workspace_static_deployment(
     source_dir: str,
     workspace_path: str,
     entry: str | None = None,
+    workspace_root: str | None = None,
 ) -> dict[str, Any]:
     if not os.path.isdir(source_dir):
         raise ValueError(f"Workspace deployment source is not a directory: {workspace_path}")
@@ -132,10 +133,18 @@ def create_workspace_static_deployment(
 
     now = int(time.time() * 1000)
     source_files: list[str] = []
-    for root, _, filenames in os.walk(source_dir):
+    real_source = os.path.realpath(source_dir)
+    allowed_root = os.path.realpath(workspace_root) if workspace_root else real_source
+    for root, dirs, filenames in os.walk(real_source):
+        # Skip all directory links, including internal ones, to avoid recursive cycles
+        # and duplicate trees. Windows junctions can be traversed with followlinks=False.
+        for name in dirs.copy():
+            child = os.path.join(root, name)
+            if os.path.normcase(os.path.realpath(child)) != os.path.normcase(child):
+                dirs.remove(name)
         for fn in filenames:
             full = os.path.join(root, fn)
-            rel = os.path.relpath(full, source_dir).replace("\\", "/")
+            rel = os.path.relpath(full, real_source).replace("\\", "/")
             source_files.append(rel)
     source_files.sort()
     source_entry = entry if entry and entry in source_files else ("index.html" if "index.html" in source_files else (source_files[0] if source_files else "index.html"))
@@ -158,7 +167,12 @@ def create_workspace_static_deployment(
         dep_dir.mkdir(parents=True, exist_ok=True)
         for rel in source_files:
             src = os.path.join(source_dir, *rel.split("/"))
-            data = Path(src).read_bytes()
+            resolved = Path(src).resolve()
+            if not is_path_within(str(resolved), allowed_root):
+                raise PermissionError(f"Deployment file is outside workspace: {rel}")
+            if not resolved.is_file():
+                raise ValueError(f"Not a regular deployment file: {rel}")
+            data = resolved.read_bytes()
             for base in (dep_dir / SOURCE_ROOT_REL, dep_dir):
                 target = (base / rel).resolve()
                 if not is_path_within(str(target), str(dep_dir)):
@@ -166,7 +180,7 @@ def create_workspace_static_deployment(
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(data)
         if source_entry != RUNTIME_ENTRY and source_entry in source_files:
-            (dep_dir / RUNTIME_ENTRY).write_bytes(Path(os.path.join(source_dir, *source_entry.split("/"))).read_bytes())
+            (dep_dir / RUNTIME_ENTRY).write_bytes((dep_dir / SOURCE_ROOT_REL / source_entry).read_bytes())
         manifest_path = dep_dir / MANIFEST_REL
         manifest_path.parent.mkdir(parents=True, exist_ok=True)
         manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")

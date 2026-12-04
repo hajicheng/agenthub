@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from app.config import get_tool_logs_root
 from app.runner.run_queue import publish
+from app.services.env_policy import build_sandbox_env
 from app.services.platform import IS_WINDOWS
 from app.tools.types import ToolContext, ToolResult
 
@@ -125,8 +126,7 @@ class CommandProcess:
         self.scope.check()
         self.path.write_bytes(b"")
         self.decoders = {stream: codecs.getincrementaldecoder("utf-8")("replace") for stream in self.tails}
-        env = {key: value for key, value in os.environ.items()
-               if key.upper() not in {"LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"}}
+        env = build_sandbox_env()
         if IS_WINDOWS:
             self.process = subprocess.Popen(
                 ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",

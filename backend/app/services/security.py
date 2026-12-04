@@ -51,3 +51,39 @@ def find_banned_pattern(command: str, platform: Platform | None = None) -> re.Pa
         if pat.search(command):
             return pat
     return None
+
+
+_SHARED_ESCAPE = (
+    ("parent directory", re.compile(r"""(?:^|[\s"'=;/\\|&<>])\.\.(?=[/\\\s"'|;&<>]|$)""")),
+    ("file URI", re.compile(r"\bfile://", re.I)),
+    ("credential directory", re.compile(r"\.(?:ssh|aws|kube|gnupg)\b", re.I)),
+)
+_TILDE_START = r"""(?:^|[\s=:;&|<>()"'\x60])~"""
+_WORD_END = r"""(?=$|[\s;&|<>()"'\x60])"""
+_WINDOWS_ENV = r"(?:USERPROFILE|HOME|APPDATA|LOCALAPPDATA|SYSTEMROOT)"
+_POSIX_ESCAPE = (
+    ("home directory", re.compile(_TILDE_START + r"[\w.-]*(?:/|" + _WORD_END + r")|\$HOME\b|\$\{HOME\}")),
+    ("environment rebinding", re.compile(r"(?<!\$)\b(?:PWD|CDPATH)\s*=")),
+    ("system directory", re.compile(r"""(?:^|[\s"'=;<>|&(])/(?:etc|private|proc|sys|root|var/run|Users|home)(?=/|[\s"';|&)]|$)""")),
+)
+_WINDOWS_ESCAPE = (
+    ("home directory", re.compile(_TILDE_START + r"(?:[/\\]|" + _WORD_END + r")|\$HOME\b", re.I)),
+    ("host directory variable", re.compile(
+        rf"\$env:{_WINDOWS_ENV}\b|\$\{{env:{_WINDOWS_ENV}\}}|%{_WINDOWS_ENV}%", re.I)),
+    ("absolute drive path", re.compile(r"(?<![a-z0-9_])[a-z]:[/\\]", re.I)),
+    ("network or device path", re.compile(r"\\\\[^\\\s]+\\")),
+)
+
+
+def find_sandbox_escape_pattern(command: str, platform: Platform | None = None) -> tuple[str, str] | None:
+    specific = _WINDOWS_ESCAPE if (platform or current_platform()) == "windows" else _POSIX_ESCAPE
+    for reason, pattern in (*_SHARED_ESCAPE, *specific):
+        if match := pattern.search(command):
+            return reason, match.group()
+    return None
+
+
+def sandbox_command_error(command: str, mode: str | None) -> str | None:
+    if mode == "sandbox" and (escape := find_sandbox_escape_pattern(command)):
+        return f"Command blocked in sandbox mode ({escape[0]}): only relative paths inside the workspace are allowed."
+    return None

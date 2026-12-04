@@ -37,7 +37,8 @@ def resolve_safe_path(workspace: dict[str, Any], target: str) -> str | None:
         abs_path = os.path.abspath(os.path.join(cwd, target))
     if not is_path_within(abs_path, cwd):
         return None
-    return abs_path
+    real_path = os.path.realpath(abs_path)
+    return real_path if is_path_within(real_path, os.path.realpath(cwd)) else None
 
 
 def assert_path_within_workspace(workspace: dict[str, Any], target: str) -> str:
@@ -100,8 +101,10 @@ def _get_sensitive_segments() -> list[str]:
 
 
 def is_path_safe(abs_path: str) -> bool:
-    home = os.path.abspath(str(Path.home()))
-    normalized = os.path.abspath(abs_path)
+    if IS_WINDOWS and os.path.abspath(abs_path).startswith("\\\\"):
+        return False
+    home = os.path.realpath(Path.home())
+    normalized = os.path.realpath(abs_path)
 
     if IS_WINDOWS and re.match(r"^\\\\[?.]\\", normalized):
         return False
@@ -115,11 +118,11 @@ def is_path_safe(abs_path: str) -> bool:
 
     for seg in _get_sensitive_segments():
         sensitive = os.path.abspath(os.path.join(home, seg))
-        if is_path_within(normalized, sensitive):
+        if is_path_within(normalized, os.path.realpath(sensitive)):
             return False
 
     for root in _get_system_roots():
-        if is_path_within(normalized, root):
+        if is_path_within(normalized, os.path.realpath(root)):
             return False
 
     return True

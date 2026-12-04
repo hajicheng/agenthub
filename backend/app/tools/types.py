@@ -10,7 +10,7 @@ if TYPE_CHECKING:
 
 WORKSPACE_TOOL_NAMES = (
     "write_artifact", "read_artifact", "deploy_artifact", "deploy_workspace",
-    "read_attachment", "fs_list", "fs_read", "fs_write", "bash", "ask_user",
+    "read_attachment", "fs_list", "fs_read", "fs_glob", "fs_grep", "fs_write", "bash", "ask_user",
     "list_background_tasks", "cancel_background_task",
 )
 
