@@ -2,7 +2,7 @@
 
 > AgentHub 在本地运行，宿主可能是 macOS / Linux / Windows。本 spec 定义跨平台差异的处理契约：shell 选择、命令黑名单、路径校验、子进程清理。
 
-源文件：`src/server/platform.ts`（platform 检测与常量），`src/server/security.ts`（双平台黑名单），`src/server/tools/bash.ts`（shell 执行）。
+源文件：`backend/app/services/platform.py`（平台检测与常量），`backend/app/services/security.py`（双平台命令策略），`backend/app/tools/command_scope.py`（shell 执行）。
 
 ---
 
@@ -49,7 +49,19 @@ export function currentPlatform(): Platform {
 
 ## 命令黑名单（双平台）
 
-`src/server/security.ts` 导出 `getBannedPatterns(platform): RegExp[]`：
+AgentHub 的 Python Bash 工具在审批和执行前共用 `backend/app/services/security.py`。在 sandbox 模式下额外匹配以下路径特征，local 模式保留原有命令策略。
+
+| 适用平台 | sandbox 路径拒绝规则 |
+| --- | --- |
+| 共有 | 独立的父目录段 `..`、`file://`、凭据目录 .ssh / .aws / .kube / .gnupg |
+| POSIX | 词首的裸波浪线或波浪线用户路径、HOME 展开、PWD / CDPATH 赋值、系统路径 /private、/etc、/proc、/sys、/root、/var/run、/Users、/home |
+| Windows | HOME、USERPROFILE、APPDATA、LOCALAPPDATA、SystemRoot 的 PowerShell 展开（含花括号）和百分号展开、词首的裸波浪线或波浪线路径、任意盘符绝对路径、UNC 和设备路径 |
+
+两种模式下，Bash 子进程均从宿主环境移除名称含 KEY、SECRET、TOKEN、PASS、CREDENTIAL 或 DSN 的变量，匹配忽略大小写。另按完整名称移除 DATABASE_URL、DATABASE_URI、REDIS_URL、MONGODB_URI、MONGO_URL、AMQP_URL、RABBITMQ_URL、POSTGRES_URL、POSTGRESQL_URL、MYSQL_URL、CLICKHOUSE_URL、CONNECTION_STRING、CONN_STR、GH_PAT、GITHUB_PAT、MYSQL_PWD、REDISCLI_AUTH、REDIS_AUTH、PGSERVICEFILE 和 SSH_AUTH_SOCK。保留 PATH、HOME、USERPROFILE 等运行环境。显式注入只接受合法标识符。
+
+工作区文件工具检查解析链接后的真实路径，有界读取常规文件，并在同目录原子替换写入。sandbox 配额按覆盖后的净用量计算，配额扫描与写入共用工作区锁。详细设计见 [Spec 20](./20-local-sandbox-hardening.md)。
+
+`backend/app/services/security.py` 导出 `get_banned_patterns(platform)`，按宿主平台返回已编译的正则表达式。
 
 ### POSIX 黑名单
 
@@ -105,17 +117,7 @@ const WINDOWS_BANNED: RegExp[] = [
 ]
 ```
 
-### 公共黑名单
-
-`POSIX_BANNED` 与 `WINDOWS_BANNED` 之外，所有平台共享：
-
-```typescript
-const SHARED_BANNED: RegExp[] = [
-  // 暂无；保留扩展点（未来可能加 SSRF 命令、加密货币挖矿特征等）
-]
-```
-
-`getBannedPatterns(platform)` 返回 `[...SHARED_BANNED, ...(platform === 'windows' ? WINDOWS_BANNED : POSIX_BANNED)]`。
+两种平台各自使用对应的破坏性命令黑名单。sandbox 模式另行调用 `find_sandbox_escape_pattern` 检查路径。
 
 **为什么不做语义判断**：黑名单只拦最显著的破坏命令，LLM 真要绕过总能绕（如 base64 编码）；真正的兜底是沙箱（workspace.rootPath / boundPath）与人工审批（fsWriteApprovalMode）。
 
@@ -128,7 +130,7 @@ const SHARED_BANNED: RegExp[] = [
 - **POSIX**：`"Run a shell command inside workspace. POSIX uses the user login shell for zsh/bash ($SHELL -l -i -c) when available, otherwise sh -c. Use POSIX syntax: ls, grep, cat, git, npm. Output: stdout+stderr merged, 10000 char limit, 30s timeout. Blocked: rm -rf /, sudo, fork bombs, curl | sh."`
 - **Windows**：`"Run a PowerShell 5.1 command inside workspace. Use PowerShell syntax: Get-ChildItem, Select-String, Get-Content, git, npm. Output is UTF-8 (chcp 65001), stdout+stderr merged, 10000 char limit, 30s timeout. Blocked: Remove-Item -Recurse -Force, format, shutdown, iex(iwr ...), reg delete."`
 
-**注**：CustomAgentAdapter 与 ClaudeCodeAdapter 不共用同一工具实例；ClaudeCodeAdapter 走 SDK 原生 Bash 工具，描述由 SDK 控制，但 `canUseTool` 钩子里的黑名单走同一份 `getBannedPatterns`。
+**注**：CustomAgentAdapter 与 ClaudeCodeAdapter 不共用同一工具实例；ClaudeCodeAdapter 走 SDK 原生 Bash 工具，描述由 SDK 控制，但 `canUseTool` 钩子里的黑名单走同一份 `get_banned_patterns`。
 
 ---
 
@@ -337,4 +339,4 @@ async function rmDirWithRetry(target: string): Promise<void> {
 
 - Spec 07（工具系统）：bash 工具的 `description` 与黑名单引用本 spec
 - CLAUDE.md §5.2：黑名单原文从单平台改为双平台，详见本 spec 「命令黑名单」节
-- Spec 05（adapter）：Claude Code adapter 的 `canUseTool` 黑名单走 `getBannedPatterns(currentPlatform())`
+- Spec 05（adapter）：Claude Code adapter 的 `canUseTool` 黑名单走 `get_banned_patterns()`

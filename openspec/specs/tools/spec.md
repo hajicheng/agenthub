@@ -169,3 +169,18 @@ Bash SHALL stream stdout/stderr at 100ms intervals, retain bounded tails and 5MB
 #### Scenario: The user transfers a running command
 - **WHEN** the user transfers a running command
 - **THEN** the same process continues in the background and the main run releases the composer.
+
+### Requirement: Workspace tools SHALL use the Sandbox provider
+
+The registry SHALL route filesystem and command execution through the workspace sandbox after applicable policy and approval checks.
+
+#### Scenario: An agent inspects a project
+- **WHEN** it requests inclusive line ranges or a directory depth from 1 to 3
+- **THEN** the local provider returns normalized line coordinates or relative entries while preserving default single-level listing behavior.
+
+#### Scenario: An agent searches for source files or matching lines
+- **WHEN** it uses fs_glob or fs_grep
+- **THEN** matches are ordered by workspace-relative path, limited in number and confined to the resolved workspace
+- **AND** directory traversal skips links and ignored repository noise by default
+- **AND** grep skips binary and oversized files and reports one-based line numbers
+- **AND** both tools support safe replay.

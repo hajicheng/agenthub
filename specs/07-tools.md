@@ -77,6 +77,9 @@ export const toolRegistry = buildRegistry()
 | `delegate_task` | 申请并执行单项委派 | 经审批启动子 Run | **仅主 Agent** |
 | `report_task_result` | 子任务上报最终语义结果 | 无（输出端工具） | Orchestrator 派发的子 agent（AgentRunner 自动注入） |
 | `fs_read` | 读 workspace 内文本文件 | 读文件系统 | 需要看用户项目代码的 agent |
+| `fs_list` | 列出工作区目录，可指定深度 | 读文件系统 | 探索项目结构的 agent |
+| `fs_glob` | 按路径模式查找文件 | 读文件系统 | 需要定位源码或配置的 agent |
+| `fs_grep` | 按正则或字面文本查找匹配行 | 读文件系统 | 需要检索或审查代码的 agent |
 | `fs_write` | 写 workspace 内文本文件 | 写文件系统 | 需要生成 / 修改文件的 agent |
 | `bash` | 在 workspace 内跑 shell 命令 | 进程 / 文件系统 | 需要 git / 编译 / 测试的 agent |
 
@@ -256,20 +259,18 @@ write_artifact({
 - 当 plan 含 `acceptanceCriteria` 时，child agent 必须在 `acceptanceResults` 中复制每条 criterion 原文，并给出 `passed/evidence`。AgentRunner 缺项或发现 `passed=false` 时，把该任务判为 `failed`。
 - 由于 `DispatchTaskStatus` 当前没有 `blocked`，`blocked` report 在 dispatch 层映射为 `failed`，错误原因保留 blocked summary / blockers；下游任务照常 skipped。
 
-### fs_read
+### 工作区浏览与搜索
 
-源文件：`src/server/tools/fs-read.ts`
+L3 通过 `get_sandbox_for_workspace(workspace)` 取得 `Sandbox`。默认的 `LocalSandbox` 提供读、写、列举、glob、grep 和命令执行。审批与命令策略在工具层执行。
 
-读 workspace 内文本文件。
+| 工具 | 参数 | 结果与限制 |
+| --- | --- | --- |
+| `fs_read` | `path`、可选 `startLine` / `endLine` | 读取工作区内 1 MB 以内的 UTF-8 常规文件。行号从 1 开始，两端包含；统一换行后截取区间，再应用 50,000 字符限制。原有结果字段外附 `totalLines`、`startLine`、`endLine`。 |
+| `fs_list` | 可选 `path`、`maxDepth`（1–3） | 默认返回一层目录；多层列举返回相对起点的路径，跳过噪声目录，超出 500 项标记 `truncated`。 |
+| `fs_glob` | 相对 `pattern`、可选 `path`、`maxResults` | 例如 `**/*.py` 同时查找根目录与子目录。默认 200 项，最多 1000 项。 |
+| `fs_grep` | `pattern`、可选 `path`、`include`、`literal`、`caseSensitive`、`maxResults` | 默认区分大小写，使用正则。返回工作区相对路径、行号与最多 200 字符的摘录。默认 100 项，最多 500 项。 |
 
-**参数**：`{ path: string }`，相对（基于 effective cwd）或绝对路径，resolve 后必须落在 effective cwd 子树内（`assertPathWithinWorkspace`，详见 `src/server/workspace-utils.ts`）。
-
-**限制**：
-- 文件大小上限 **1 MB**（`statSync.size > 1_048_576` 拒）
-- 文本截断到 **50,000 字符**（同 `read_attachment` 风格）
-- 仅 utf-8
-
-**返回**：`{ path, absolutePath, cwd, size, content, truncated }`
+两种搜索工具均为只读，可安全重放。返回 `matches`、`count`、`truncated` 以及输入的路径与模式。搜索默认过滤版本库元数据、依赖、构建产物与临时文件，显式指定的构建目录可以搜索。目录遍历跳过链接与 junction；grep 跳过二进制文件和超过 1 MB 的文件。完整边界见 [Spec 21](./21-sandbox-abstraction-and-search-tools.md)。
 
 ### fs_write
 

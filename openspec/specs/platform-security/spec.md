@@ -50,3 +50,30 @@ SDK child process environments MUST preserve required values such as PATH and HO
 #### Scenario: Codex runs on Windows
 - **WHEN** HOME is missing and USERPROFILE exists
 - **THEN** the child env receives a HOME fallback.
+
+### Requirement: AgentHub shell processes SHALL scrub inherited credentials
+
+#### Scenario: A command starts in either workspace mode
+- **WHEN** AgentHub builds the child environment
+- **THEN** it removes credential names case-insensitively according to Spec 11 and preserves ordinary shell settings.
+
+### Requirement: Workspace file operations SHALL enforce resolved boundaries and atomic replacement
+
+#### Scenario: A path traverses a link
+- **WHEN** a file tool, approval preview, API or workspace deployment resolves a path
+- **THEN** it checks the resolved destination before accessing it, including existing parents of new files.
+
+#### Scenario: Concurrent writes or interrupted replacement
+- **WHEN** AgentHub writes a file
+- **THEN** it serializes writes to the resolved path and atomically replaces the complete regular file
+- **AND** sandbox quota checks and replacements are serialized per workspace and account for the previous file size.
+
+#### Scenario: A read targets a pipe or oversized file
+- **WHEN** AgentHub reads workspace text
+- **THEN** it accepts only regular files and bounds the read to the configured limit plus one byte.
+
+### Requirement: Sandbox shell commands SHALL reject recognized path escape patterns
+
+#### Scenario: A sandbox command matches a Spec 11 escape pattern
+- **WHEN** approval is evaluated or the command reaches the execution handler
+- **THEN** the command is rejected before prompting or starting a process.

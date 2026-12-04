@@ -151,7 +151,7 @@ FastAPI 后端由 `backend/app/runner/orchestration_graph.py` 定义委派工作
 
 ### 5.2 Bash 工具黑名单（双平台）
 
-黑名单按宿主平台分支。POSIX（macOS / Linux）与 Windows 各一套，由 `getBannedPatterns(platform)` 暴露。**新增 / 调整规则必须同步 `specs/11-platform.md`「命令黑名单」节并改 `src/server/security.ts`** —— 黑名单本身是契约，单文档单数据源。
+黑名单按宿主平台分支。POSIX（macOS / Linux）与 Windows 各一套，由 `get_banned_patterns(platform)` 暴露。新增或调整规则必须同步 `specs/11-platform.md`「命令黑名单」节和 `backend/app/services/security.py`。
 
 **POSIX 黑名单**（节选，完整列表见 spec 11）：
 - `rm -rf /` / `sudo` / `chmod 777 /` / fork bomb / `curl|bash` / `wget|sh` / `eval` / `exec ...`
@@ -161,13 +161,18 @@ FastAPI 后端由 `backend/app/runner/orchestration_graph.py` 定义委派工作
 
 命令在执行前需要匹配对应平台的黑名单。任何「快速放过」必须在 PR 中说明理由。
 
+AgentHub 管理的 Bash 在 sandbox 模式下还会在审批和执行前检查 Spec 20 定义的路径逃逸特征。两种模式的 Bash 子进程均通过 `backend/app/services/env_policy.py` 移除宿主凭据环境变量。
+
 ### 5.3 Workspace 沙箱
 
 所有 `fs_read` / `fs_write` / `bash` 工具调用：
 - 路径必须解析后落在 **effective cwd** 子树内：`workspace.mode === 'local'` 时是 `workspace.boundPath`，否则是 `workspace.rootPath`
 - bash 的 cwd 强制为 effective cwd
+- 文件操作校验符号链接解析后的真实路径。读取限于常规文件，写入按路径串行并在同目录原子替换；sandbox 配额按覆盖后的净用量检查。
 - **sandbox 模式**：workspace 单目录上限 100MB / 1000 文件（超过拒绝写入）
 - **local 模式**：不强制配额（用户用 git 等管理自己的真实项目）；创建会话时 `isPathSafe` 已拒过明显敏感目录（`~/.ssh`、`/etc` 等）
+
+文件与命令工具通过 L3 的 `SandboxProvider` 获取 `LocalSandbox`。只读工具 `fs_read` 支持按行读取，`fs_list` 支持最多三层目录，`fs_glob` 和 `fs_grep` 用于工作区内的文件名与内容搜索。契约见 `specs/21-sandbox-abstraction-and-search-tools.md`。
 
 ### 5.4 API Key 管理
 
@@ -304,6 +309,7 @@ Codex adapter 额外约束：运行时 `CODEX_HOME` / `CODEX_SQLITE_HOME` 指向
 - `15-external-mcp.md` — 外部 MCP 工具接入（设计提案,未实现;统一三 adapter 接入用户配置的 MCP server）
 - `18-runtime-guardrails-and-hitl.md` — Custom 与 ClaudeCode 的共享运行时，涵盖循环检测、悬空 tool_call 修复、Token 预算、Steering / Follow-up、三档审批和 SQLite 续跑。关键 Bash 命令始终要求人工批准。
 - `19-pause-stop-and-long-tools.md` — 暂停/稳健中止、收尾屏障、编辑回滚、续接工具上下文、Bash 流式日志与后台任务抽屉。L3 `CommandScope` / `BackgroundTaskService` 管理进程生命周期；工具 `list_background_tasks` / `cancel_background_task` 管理本会话后台任务；Langfuse 记录控制与后台生命周期，内容仍须显式开启并脱敏。
+- `20-local-sandbox-hardening.md` — 本地沙箱 P0 加固，包括 Bash 环境脱敏、路径逃逸匹配、文件真实路径校验、原子替换与并发配额。
 
 ### `skills/`（可复用开发任务模板）
 
