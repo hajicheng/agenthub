@@ -314,6 +314,7 @@ Codex adapter 额外约束：运行时 `CODEX_HOME` / `CODEX_SQLITE_HOME` 指向
   阶段 2 通过共享 ACP v1 stdio 客户端接入 Antigravity、Fx、Kiro 和 ACP Registry。ACP 客户端文件与终端回调复用工作区沙箱和命令作用域。
   阶段 3 通过原生 Python 客户端接入 OpenCode（HTTP REST + SSE v2/v1 与进程账本）和 Pi（严格 LF-JSONL RPC 与临时 MCP 扩展注入），并通过 `scripts/provider-bridge/` 的 Node Bridge 接入 Cursor（`@cursor/sdk`）与 Muse（`@muse-code/sdk`）。
   阶段 4 补齐 `src/shared/types.ts` 的外部 Provider 实体与增量 `StreamEvent` 类型，并在 `provider.probe`、`provider.turn`、`provider.mcp.call` 接入带凭据脱敏的 Langfuse 观测。
+- `23-skills-management.md` — Skills 统一管理与多目标分发（SSOT 中心仓 `<dataDir>/skills/`、`Skill × Target` 跨平台 Junction/Symlink/Copy 勾选矩阵、未纳管扫描导入/忽略、远程仓库发现与检查更新，以及 `agenthub-builtin` 运行时 `<available_skills>` 注入与 `read_skill` 只读工具）。
 
 ### `skills/`（可复用开发任务模板）
 
