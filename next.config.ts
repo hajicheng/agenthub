@@ -1,6 +1,7 @@
 import type { NextConfig } from 'next'
 
-const BACKEND_ORIGIN = process.env.AGENTHUB_BACKEND_URL ?? 'http://127.0.0.1:8000'
+const BACKEND_ORIGIN =
+  process.env.AGENTHUB_BACKEND_URL ?? `http://127.0.0.1:${process.env.UVICORN_PORT ?? '8000'}`
 
 const nextConfig: NextConfig = {
   output: 'standalone',

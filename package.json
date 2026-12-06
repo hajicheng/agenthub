@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "pnpm dev:fastapi",
     "frontend:dev": "node node_modules/next/dist/bin/next dev --webpack",
-    "backend:dev": "uv --directory backend run python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000",
+    "backend:dev": "uv --directory backend run python -m uvicorn app.main:app --reload --host 127.0.0.1",
     "backend:test": "uv --directory backend run python -m pytest",
     "dev:fastapi": "concurrently -k -n FASTAPI,NEXT -c cyan,green \"pnpm backend:dev\" \"pnpm frontend:dev\"",
     "build": "node node_modules/next/dist/bin/next build",
