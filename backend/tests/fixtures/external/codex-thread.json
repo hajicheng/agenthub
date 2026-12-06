@@ -1,0 +1,8 @@
+{
+  "method": "thread/start",
+  "result": {
+    "thread": {
+      "id": "thread-fixture"
+    }
+  }
+}

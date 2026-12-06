@@ -1,0 +1,6 @@
+{
+  "method": "thread.ensure",
+  "result": {
+    "id": "thread-fixture"
+  }
+}

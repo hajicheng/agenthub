@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import asyncio
+import json
 import os
 import tempfile
 import time
@@ -172,29 +172,115 @@ def test_conversation_fs_messages_search_and_artifacts(client: TestClient):
     assert client.delete(f"/api/conversations/{conv_id}").status_code == 200
 
 
-def test_codex_adapter_stub():
-    from app.adapters.codex_adapter import CodexAdapter
-    from app.adapters.types import AdapterInput
+def test_external_instance_binding_and_missing_cli(client):
+    endpoint = "/api/providers/instances"
+    result = client.post(endpoint, json={"driverKind": "codex", "displayName": "Test Codex",
+        "apiKey": "private-test-value", "env": {"PROFILE_TOKEN": "private-test-value"},
+        "config": {"binaryPath": "agenthub-missing-cli"}})
+    assert result.status_code == 201 and "private-test-value" not in result.text
+    instance_id = result.json()["instance"]["id"]
+    renamed = client.patch(f"{endpoint}/{instance_id}", json={"displayName": "Renamed Codex"})
+    assert renamed.json()["instance"]["displayName"] == "Renamed Codex"
+    assert renamed.json()["instance"]["hasApiKey"] is True
+    assert client.post(f"{endpoint}/{instance_id}/probe").json()["snapshot"]["status"] == "not_installed"
+    assert client.get(endpoint).json()["instances"][0]["lastSnapshot"]["status"] == "not_installed"
+    agent = client.post("/api/agents", json={"name": "External", "description": "Test", "systemPrompt": "Hi",
+        "adapterName": "external", "providerInstanceId": instance_id, "providerOptions": {"reasoningEffort": "low"}})
+    assert agent.status_code == 201
+    assert client.delete(f"{endpoint}/{instance_id}").status_code == 200
+    saved = next(a for a in client.get("/api/agents").json()["agents"] if a["id"] == agent.json()["agent"]["id"])
+    assert saved["providerInstanceId"] is None and saved["providerOptions"] == {"reasoningEffort": "low"}
 
-    async def _run():
-        adapter = CodexAdapter()
-        inp = AdapterInput(
-            agent_id="ag_1",
-            conversation_id="conv_1",
-            run_id="run_1",
-            prompt="hi",
-            workspace_path=".",
-            system_prompt="",
-            api_key=None,
-            api_base_url=None,
-            model_id=None,
-            tool_names=[],
-        )
-        async for _ in adapter.stream(inp, asyncio.Event()):
+
+def test_codex_probe_reports_unauthenticated(client, monkeypatch):
+    import sys
+
+    from app.adapters.external.drivers import DRIVERS
+
+    class Unauthenticated:
+        user_agent = "codex/fixture"
+
+        async def call(self, method, params=None):
+            assert method == "account/read"
+            return {"account": None, "requiresOpenaiAuth": True}
+
+        async def close(self):
             pass
 
-    with pytest.raises(NotImplementedError, match="CodexAdapter"):
-        asyncio.run(_run())
+    async def open_client(instance, cwd, env):
+        return Unauthenticated()
+
+    monkeypatch.setattr(DRIVERS["codex"], "open", open_client)
+    url = "/api/providers/instances"
+    created = client.post(url, json={"driverKind": "codex", "displayName": "Fixture",
+                                    "config": {"binaryPath": sys.executable}})
+    instance_id = created.json()["instance"]["id"]
+    snapshot = client.post(f"{url}/{instance_id}/probe").json()["snapshot"]
+    assert snapshot["status"] == "unauthenticated" and snapshot["auth"]["authMethods"]
+
+
+def test_acp_agent_streams_writes_and_resumes(client):
+    import sys
+    from app.db.client import db_tx
+
+    fixture = Path(__file__).parent / "fixtures/external/acp_replay.py"
+    config = {"acpCommand": sys.executable, "launchArgs": [str(fixture)]}
+    provider = client.post("/api/providers/instances", json={"driverKind": "acp-registry",
+                           "displayName": "Fixture ACP", "config": config}).json()["instance"]
+    snapshot = client.post(f"/api/providers/instances/{provider['id']}/probe").json()["snapshot"]
+    assert snapshot["status"] == "ready" and snapshot["models"] == [{"id": "fixture", "name": "Fixture"}]
+    endpoint = f"/api/providers/instances/{provider['id']}/auth"
+    start = client.post(endpoint + "/start", json={"method": "fixture-auth"})
+    assert start.status_code == 200 and start.json()["status"] == "pending"
+    for _ in range(40):
+        completed = client.post(endpoint + "/complete")
+        if completed.json().get("status") != "pending":
+            break
+        time.sleep(0.05)
+    assert completed.json()["snapshot"]["status"] == "ready"
+    agent = client.post("/api/agents", json={"name": "Fixture ACP", "description": "Fixture", "systemPrompt": "Hi",
+        "adapterName": "external", "providerInstanceId": provider["id"]}).json()["agent"]
+    conv = client.post("/api/conversations", json={"mode": "single", "agentIds": [agent["id"]]}).json()["conversation"]
+    with db_tx() as db:
+        db.execute("UPDATE conversations SET approval_mode='full' WHERE id=?", (conv["id"],))
+    url = f"/api/conversations/{conv['id']}"
+    for expected in ("started", "resumed"):
+        sent = client.post(url + "/messages", json={"content": "hi"})
+        assert sent.status_code == 202
+        for _ in range(140):
+            message = client.get(url + "/messages").json()["messages"][-1]
+            if message["role"] == "agent" and message["status"] != "streaming":
+                break
+            time.sleep(0.05)
+        assert [p for p in message["parts"] if p["type"] == "text"] == [{"type": "text", "content": expected}]
+        with db_tx() as db:
+            usage = db.execute("SELECT usage FROM agent_runs WHERE id=?", (sent.json()["runIds"][0],)).fetchone()[0]
+            assert json.loads(usage) == {"inputTokens": 12, "outputTokens": 4, "cacheReadTokens": 0, "cacheCreationTokens": 0}
+    assert "written through sandbox" in client.get(url + "/fs/read", params={"path": "acp-replay.txt"}).text
+
+
+def test_acp_instance_rejects_invalid_registry_segments(client):
+    endpoint = "/api/providers/instances"
+    body = {"driverKind": "acp-registry", "displayName": "Test", "config": {"acpAgentId": "../escape"}}
+    assert client.post(endpoint, json=body).status_code == 422
+    body["config"] = {"acpAgentId": "custom-agent", "acpVersion": "1.0.0"}
+    created = client.post(endpoint, json=body)
+    assert created.status_code == 201
+    identifier = created.json()["instance"]["id"]
+    assert client.patch(f"{endpoint}/{identifier}", json={"config": {"acpVersion": "../escape"}}).status_code == 422
+
+
+def test_antigravity_cli_login_targets_the_runtime_profile(client):
+    endpoint = "/api/providers/instances"
+    created = client.post(endpoint, json={"driverKind": "antigravity", "displayName": "Test"})
+    instance_id = created.json()["instance"]["id"]
+    login = client.post(f"{endpoint}/{instance_id}/auth/start", json={"method": "cli_login"})
+    assert login.status_code == 200
+    result = login.json()
+    profile = result["environment"]["GEMINI_HOME"]
+    assert result["argv"] == ["agy", "acp", "--gemini-dir", profile, "--app-data-dir", "antigravity-acp", "--login"]
+    assert Path(profile).parent == Path(result["environment"]["HOME"])
+    assert result["environment"]["AGY_ACP_FORCE_FILE_STORAGE"] == "1"
 
 
 def test_sandbox_workspace_with_stale_root_is_recovered_on_startup(client):
@@ -218,3 +304,44 @@ def test_sandbox_workspace_with_stale_root_is_recovered_on_startup(client):
     result = client.get(f"/api/conversations/{conversation_id}/fs/listdir", params={"path": "."})
     assert result.status_code == 200
     assert [entry["name"] for entry in result.json()["entries"]] == ["kept.txt"]
+
+def test_external_codex_conversation_resumes_after_process_restart(client, monkeypatch):
+    import sys
+    from app.adapters.external.drivers import CodexAppServerClient
+    from app.db.client import db_read
+    from app.services.external_sessions import external_sessions
+
+    spawn = CodexAppServerClient.start
+    fixture = Path(__file__).parent / "fixtures/external/replay_server.py"
+
+    async def replay(command, cwd, env):
+        return await spawn([sys.executable, str(fixture)], cwd, env)
+
+    monkeypatch.setattr(CodexAppServerClient, "start", replay)
+    instance = client.post("/api/providers/instances", json={"driverKind": "codex", "displayName": "Replay",
+                           "config": {"binaryPath": sys.executable}})
+    agent = client.post("/api/agents", json={"name": "Replay", "description": "Replay", "systemPrompt": "Hi",
+        "adapterName": "external", "providerInstanceId": instance.json()["instance"]["id"]}).json()["agent"]
+    conv = client.post("/api/conversations", json={"mode": "single", "agentIds": [agent["id"]]}).json()["conversation"]
+    url = f"/api/conversations/{conv['id']}"
+    for expected in ("started", "resumed"):
+        assert client.post(url + "/messages", json={"content": "hello"}).status_code == 202
+        for _ in range(150):
+            messages = client.get(url + "/messages").json()["messages"]
+            if messages[-1]["role"] == "agent" and messages[-1]["status"] == "complete":
+                break
+            time.sleep(0.05)
+        parts = messages[-1]["parts"]
+        assert [part["type"] for part in parts] == ["text", "tool_use", "tool_result", "text"]
+        assert [part["content"] for part in parts if part["type"] == "text"] == [expected, "done"]
+        for _ in range(100):
+            if not external_sessions.active:
+                break
+            time.sleep(0.05)
+        assert not external_sessions.active
+        client.portal.call(external_sessions.close, conv["id"])
+    with db_read() as db:
+        assert db.execute("SELECT native_thread_id FROM provider_sessions").fetchone()[0] == "thread-fixture"
+    assert client.delete(url).status_code == 200
+    with db_read() as db:
+        assert not db.execute("SELECT 1 FROM provider_sessions").fetchone()

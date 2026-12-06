@@ -24,6 +24,8 @@ export interface AgentRow {
   capabilities: string[]
   systemPrompt: string
   adapterName: AdapterName
+  providerInstanceId?: string | null
+  providerOptions?: Record<string, unknown>
   modelProvider: ModelProvider | null
   modelId: string | null
   apiKey: string | null

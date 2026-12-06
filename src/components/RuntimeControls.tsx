@@ -186,7 +186,7 @@ function ToolApprovalCard({ approval }: { approval: PendingToolApproval }) {
         return
       }
       let editedArgs: Record<string, unknown> | undefined
-      if (action === 'approve' && useEdits && args !== initialArgs) {
+      if (action === 'approve' && useEdits && approval.allowEdits !== false && args !== initialArgs) {
         const parsed = toolArgsSchema.safeParse(JSON.parse(args))
         if (!parsed.success) throw new Error('参数必须是 JSON 对象。')
         editedArgs = parsed.data
@@ -211,7 +211,7 @@ function ToolApprovalCard({ approval }: { approval: PendingToolApproval }) {
             {approval.mandatory ? '要求人工批准的命令' : approval.reviewDenied ? '评审建议拒绝' : `风险 ${approval.risk}`}
           </span>
         )}
-        <Button size="sm" variant="outline" onClick={() => setOpen(true)}>详情与编辑</Button>
+        <Button size="sm" variant="outline" onClick={() => setOpen(true)}>{approval.allowEdits === false ? '详情' : '详情与编辑'}</Button>
         <Button size="sm" variant="ghost" disabled={busy} onClick={() => void resolve('reject', false)}>拒绝</Button>
         <Button size="sm" disabled={busy} onClick={() => void resolve('approve', false)}>批准</Button>
       </div>
@@ -230,7 +230,8 @@ function ToolApprovalCard({ approval }: { approval: PendingToolApproval }) {
           )}
           <label className="grid gap-1 text-sm">
             工具参数（JSON）
-            <Textarea className="max-h-64 min-h-28 font-mono text-xs" value={args} onChange={(event) => setArgs(event.target.value)} />
+            <Textarea className="max-h-64 min-h-28 font-mono text-xs" value={args} readOnly={approval.allowEdits === false}
+              onChange={(event) => setArgs(event.target.value)} />
           </label>
           {!approval.mandatory && (
             <label className="flex items-center gap-2 text-sm">

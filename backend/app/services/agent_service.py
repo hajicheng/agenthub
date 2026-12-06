@@ -37,6 +37,9 @@ def get_agent(agent_id: str) -> dict[str, Any] | None:
 
 def create_custom_agent(args: dict[str, Any]) -> dict[str, Any]:
     adapter_name = args.get("adapterName") or "custom"
+    options = args.get("providerOptions", {})
+    if not isinstance(options, dict):
+        raise ValueError("providerOptions must be an object")
     model_provider = args.get("modelProvider")
     model_id = args.get("modelId")
     api_key = (args.get("apiKey") or "").strip() or None
@@ -55,6 +58,8 @@ def create_custom_agent(args: dict[str, Any]) -> dict[str, Any]:
         "capabilities": list(args.get("capabilities") or []),
         "systemPrompt": str(args["systemPrompt"]),
         "adapterName": adapter_name,
+        "providerInstanceId": args.get("providerInstanceId"),
+        "providerOptions": options,
         "modelProvider": model_provider if adapter_name == "custom" else None,
         "modelId": model_id,
         "apiKey": api_key,
@@ -71,8 +76,9 @@ def create_custom_agent(args: dict[str, Any]) -> dict[str, Any]:
             """INSERT INTO agents (
                 id, name, avatar, description, capabilities, system_prompt,
                 adapter_name, model_provider, model_id, api_key, api_base_url,
-                tool_names, is_builtin, is_orchestrator, supports_vision, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                tool_names, is_builtin, is_orchestrator, supports_vision, created_at,
+                provider_instance_id, provider_options_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 agent["id"],
                 agent["name"],
@@ -90,6 +96,8 @@ def create_custom_agent(args: dict[str, Any]) -> dict[str, Any]:
                 0,
                 1 if agent["supportsVision"] else 0,
                 agent["createdAt"],
+                agent["providerInstanceId"],
+                json.dumps(options),
             ),
         )
     return agent
@@ -120,6 +128,12 @@ def update_custom_agent(agent_id: str, patch: dict[str, Any]) -> dict[str, Any]:
         _validate_openai_compatible(next_provider, next_base_url, next_api_key)
 
     updates: dict[str, Any] = {}
+    if "providerInstanceId" in patch:
+        updates["provider_instance_id"] = patch["providerInstanceId"]
+    if "providerOptions" in patch:
+        if not isinstance(patch["providerOptions"], dict):
+            raise ValueError("providerOptions must be an object")
+        updates["provider_options_json"] = json.dumps(patch["providerOptions"])
     if "name" in patch and patch["name"] is not None:
         updates["name"] = str(patch["name"]).strip()
     if "description" in patch and patch["description"] is not None:
@@ -158,6 +172,13 @@ def update_custom_agent(agent_id: str, patch: dict[str, Any]) -> dict[str, Any]:
     vals = list(updates.values()) + [agent_id]
     with db_tx() as conn:
         conn.execute(f"UPDATE agents SET {cols} WHERE id = ?", vals)
+        if any((
+            next_adapter != agent["adapterName"], next_base_url != agent["apiBaseUrl"], next_api_key != agent["apiKey"],
+            updates.get("model_id", agent["modelId"]) != agent["modelId"],
+            patch.get("providerInstanceId", agent["providerInstanceId"]) != agent["providerInstanceId"],
+            patch.get("providerOptions", agent["providerOptions"]) != agent["providerOptions"],
+        )):
+            conn.execute("UPDATE provider_sessions SET status='invalidated' WHERE agent_id=?", (agent_id,))
 
     updated = get_agent(agent_id)
     if not updated:

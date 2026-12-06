@@ -50,6 +50,7 @@ class CommandScope:
     processes: dict[str, CommandProcess] = field(default_factory=dict)
     backgrounded_calls: dict[str, asyncio.Event] = field(default_factory=dict)
     stop_action: str | None = None
+    external_processes: set = field(default_factory=set)
 
     def check(self) -> None:
         if self.cancelled.is_set():

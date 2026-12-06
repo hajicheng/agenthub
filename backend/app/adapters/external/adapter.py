@@ -1,0 +1,341 @@
+import asyncio
+import json
+import time
+from collections.abc import AsyncIterator
+from contextlib import suppress
+from contextlib import aclosing
+
+from app.adapters.external.rpc import RpcError
+from app.adapters.external.acp import ACP_KINDS
+from app.adapters.external.acp_stream import stream_acp
+from app.adapters.external.opencode import stream_opencode
+from app.adapters.external.pi import stream_pi
+from app.adapters.external.drivers import claude_binary, codex_policy
+from app.adapters.runtime_context import with_current_time
+from app.adapters.types import AdapterInput
+from app.observability import trace_step
+
+
+def codex_config(inp: AdapterInput) -> dict:
+    instance = inp.external_session.instance
+    config = {"mcp_servers": {"agenthub": {"url": inp.mcp_url, "http_headers": {
+        "Authorization": "Bearer " + inp.mcp_server.token}}}}
+    if instance.config.apiBaseUrl or instance.apiKey:
+        url = instance.config.apiBaseUrl or "https://api.openai.com/v1"
+        config.update(model_provider="agenthub", model_providers={"agenthub": {
+            "name": "AgentHub", "base_url": url, "wire_api": "responses", "env_key": "OPENAI_API_KEY"}})
+    return config
+
+
+class ExternalProviderAdapter:
+    name = "external"
+
+    async def stream(self, inp: AdapterInput, abort_event: asyncio.Event) -> AsyncIterator[dict]:
+        session = inp.external_session
+        turn_secrets = tuple(v for v in (
+            session.instance.apiKey,
+            *session.instance.env.values(),
+            inp.mcp_server.token if getattr(inp, "mcp_server", None) else None,
+        ) if v)
+        captured_text: list[str] = []
+        with trace_step(
+            "provider.turn",
+            as_type="generation",
+            conversation_id=inp.conversation_id,
+            model=inp.model_id,
+            metadata={
+                "instance_id": session.instance_id,
+                "driver_kind": session.instance.driverKind,
+                "agent_id": inp.agent_id,
+                "run_id": inp.run_id,
+                "workspace_mode": inp.workspace_mode,
+                "approval_mode": inp.approval_mode,
+            },
+            input={"prompt": inp.prompt},
+            secrets=turn_secrets,
+            abort_event=abort_event,
+        ) as obs:
+            async with aclosing(self._stream_turn(inp, abort_event)) as events:
+                async for entry in events:
+                    etype = entry.get("type")
+                    if etype == "provider.session.bound":
+                        obs.extra_metadata["native_thread_id"] = entry.get("nativeThreadId")
+                    elif etype == "run.usage" and isinstance(entry.get("usage"), dict):
+                        u = entry["usage"]
+                        obs.usage = {
+                            k: v for k, v in (
+                                ("input", u.get("inputTokens")),
+                                ("output", u.get("outputTokens")),
+                                ("cache_read_input_tokens", u.get("cacheReadTokens")),
+                                ("cache_creation_input_tokens", u.get("cacheCreationTokens")),
+                            ) if isinstance(v, int) and v >= 0
+                        }
+                    elif obs.capture_content and etype == "part.delta":
+                        delta = entry.get("delta")
+                        if isinstance(delta, dict) and delta.get("type") == "text.append" and isinstance(delta.get("text"), str):
+                            captured_text.append(delta["text"])
+                    yield entry
+            if obs.capture_content:
+                obs.output = {"text": "".join(captured_text)}
+
+    async def _stream_turn(self, inp: AdapterInput, abort_event: asyncio.Event) -> AsyncIterator[dict]:
+        session = inp.external_session
+        client = session.client
+        codex = session.instance.driverKind == "codex"
+        thread = session.native_thread
+        resume = bool(thread)
+        common = {"messageId": inp.external_message_id, "conversationId": inp.conversation_id, "runId": inp.run_id}
+
+        def event(kind: str, **data: object) -> dict:
+            return {**common, "type": kind, "timestamp": int(time.time() * 1000), **data}
+
+        if session.instance.driverKind in ACP_KINDS:
+            async with aclosing(stream_acp(inp, abort_event, event)) as events:
+                async for entry in events:
+                    yield entry
+            return
+        if session.instance.driverKind == "opencode":
+            async with aclosing(stream_opencode(inp, abort_event, event)) as events:
+                async for entry in events:
+                    yield entry
+            return
+        if session.instance.driverKind == "pi":
+            async with aclosing(stream_pi(inp, abort_event, event)) as events:
+                async for entry in events:
+                    yield entry
+            return
+
+        kind_name = session.instance.driverKind
+        mcp_servers = {"agenthub": {"type": "http", "url": inp.mcp_url,
+                                    "headers": {"Authorization": "Bearer " + inp.mcp_server.token}}}
+        options = {"cwd": inp.workspace_path}
+        if codex:
+            options.update(**codex_policy(inp.approval_mode, inp.workspace_mode, codex_config(inp)),
+                           baseInstructions=with_current_time(inp.system_prompt))
+            if inp.model_id:
+                options["model"] = inp.model_id
+        elif kind_name in ("cursor", "muse"):
+            options.update(
+                model=inp.model_id,
+                sandbox=inp.workspace_mode == "sandbox",
+                approvalMode=inp.approval_mode,
+                launchArgs=session.instance.config.launchArgs,
+                binaryPath=session.instance.config.binaryPath,
+                mcpServers=mcp_servers,
+            )
+        if thread:
+            try:
+                await client.call("thread/resume" if codex else "thread.resume", {**options, "threadId": thread})
+            except RpcError:
+                resume = False
+        if not resume:
+            result = await client.call("thread/start" if codex else "thread.ensure", options)
+            thread = result["thread"]["id"] if codex else result["id"]
+
+        yield event("message.start", agentId=inp.agent_id)
+        yield event("provider.session.bound", providerInstanceId=session.instance_id,
+                    driverKind=session.instance.driverKind, nativeThreadId=thread, agentId=inp.agent_id)
+        prompt = inp.prompt if resume or not inp.history else (
+            "<conversation_history>\n" + json.dumps(inp.history, ensure_ascii=False)[-64000:]
+            + "\n</conversation_history>\n" + inp.prompt)
+        images = []
+        for attachment in inp.attachments:
+            if attachment.kind == "image" and inp.supports_vision:
+                images.append({"type": "localImage", "path": attachment.abs_path})
+            else:
+                prompt += "\nAttachment: " + attachment.abs_path
+        if codex:
+            sandbox_policy = {"type": "readOnly"}
+            if options["sandbox"] == "workspace-write":
+                sandbox_policy = {"type": "workspaceWrite", "networkAccess": False,
+                    "excludeTmpdirEnvVar": inp.workspace_mode == "sandbox",
+                    "excludeSlashTmp": inp.workspace_mode == "sandbox"}
+            params = {"threadId": thread, "input": [{"type": "text", "text": prompt}, *images],
+                      "approvalPolicy": options["approvalPolicy"], "sandboxPolicy": sandbox_policy}
+            if effort := inp.provider_options.get("reasoningEffort"):
+                params["effort"] = effort
+            result = await client.call("turn/start", params)
+            turn = result["turn"]["id"]
+            if inp.record_turn:
+                inp.record_turn(turn)
+        else:
+            binary = claude_binary(session.instance.config.binaryPath) if kind_name == "claude-code-cli" else session.instance.config.binaryPath
+            res = await client.call("turn.start", {"cwd": inp.workspace_path, "threadId": thread, "resume": resume,
+                "prompt": prompt, "instructions": with_current_time(inp.system_prompt), "model": inp.model_id,
+                "images": [{"path": a.abs_path, "mimeType": a.mime_type} for a in inp.attachments
+                           if a.kind == "image" and inp.supports_vision],
+                "sandbox": inp.workspace_mode == "sandbox",
+                "approvalMode": inp.approval_mode, "launchArgs": session.instance.config.launchArgs,
+                "effort": inp.provider_options.get("reasoningEffort"),
+                "binaryPath": binary,
+                "mcpServers": mcp_servers})
+            turn = res.get("turnId") if isinstance(res, dict) else None
+            if turn and inp.record_turn:
+                inp.record_turn(turn)
+
+        parts = {}
+        message_ids = {}
+        incoming = asyncio.create_task(client.notifications.get())
+        local = asyncio.create_task(inp.provider_events.get())
+        stopped = asyncio.create_task(abort_event.wait())
+        async def steer() -> None:
+            while True:
+                await asyncio.sleep(0.25)
+                if not inp.next_steer or not (item := inp.next_steer()):
+                    continue
+                item_id, text = item
+                delivered = False
+                try:
+                    if codex:
+                        await client.call("turn/steer", {"threadId": thread, "expectedTurnId": turn,
+                                                        "input": [{"type": "text", "text": text}]})
+                    else:
+                        await client.call("turn.steer", {"text": text})
+                    delivered = True
+                finally:
+                    inp.finish_steer(item_id, delivered)
+        steering = asyncio.create_task(steer())
+        finished = False
+        try:
+            while not finished:
+                done, _ = await asyncio.wait([incoming, local, stopped], return_when=asyncio.FIRST_COMPLETED)
+                if stopped in done:
+                    break
+                if local in done:
+                    kind, data = local.result()
+                    yield event(kind, **data)
+                    local = asyncio.create_task(inp.provider_events.get())
+                if incoming not in done:
+                    continue
+                frame = incoming.result()
+                incoming = asyncio.create_task(client.notifications.get())
+                if frame is None:
+                    raise RpcError(client.diagnostic("Provider exited before completing the turn", include_stderr=True))
+                method, p = frame["method"], frame.get("params", {})
+                if p.get("threadId", thread) != thread:
+                    continue
+                if codex and turn and p.get("turnId", turn) != turn:
+                    continue
+                delta = None
+                if method in ("item/agentMessage/delta", "item/reasoning/summaryTextDelta", "item/reasoning/textDelta"):
+                    delta = (p["itemId"], "text" if "agentMessage" in method else "thinking", p["delta"])
+                elif method == "turn/plan/updated":
+                    yield event("provider.plan.updated", steps=[{"id": str(i), "title": s["step"],
+                        "status": {"inProgress": "in_progress"}.get(s["status"], s["status"])}
+                        for i, s in enumerate(p["plan"])])
+                elif method in ("item/started", "item/completed"):
+                    item = p["item"]
+                    typ = item["type"]
+                    if typ == "collabAgentToolCall":
+                        yield event("provider.subagent.updated", subagentId=item["id"], title=item.get("tool", typ),
+                                    status="running" if method == "item/started" else "completed")
+                    elif typ in ("commandExecution", "fileChange", "mcpToolCall"):
+                        if method == "item/started":
+                            yield event("tool.call", callId=item["id"], toolName=item.get("tool", typ),
+                                        args=item.get("arguments") or {"command": item.get("command"), "changes": item.get("changes")})
+                        else:
+                            yield event("tool.result", callId=item["id"], result=item.get("result", item.get("aggregatedOutput")),
+                                        isError=item.get("status") in ("failed", "declined"))
+                elif method in ("item/commandExecution/outputDelta", "item/fileChange/outputDelta"):
+                    yield event("tool.output.delta", callId=p["itemId"], stream="stdout", chunk=p["delta"],
+                                elapsedMs=0, truncated=False)
+                elif method == "thread/tokenUsage/updated":
+                    totals = p["tokenUsage"]["last"]
+                    yield event("run.usage", usage={"inputTokens": totals.get("inputTokens", 0),
+                        "outputTokens": totals.get("outputTokens", 0), "cacheReadTokens": totals.get("cachedInputTokens", 0),
+                        "cacheCreationTokens": 0})
+                elif method == "turn/completed" and p["turn"]["id"] == turn:
+                    if p["turn"]["status"] != "completed":
+                        raise RpcError("Codex turn " + p["turn"]["status"])
+                    finished = True
+                elif method == "runtime.error":
+                    raise RpcError(client.diagnostic(p["message"], include_stderr=True))
+                elif method == "runtime.event":
+                    typ = p["type"]
+                    if typ == "stream_event":
+                        raw = p["event"]
+                        if raw["type"] == "message_start":
+                            message_ids[p.get("parent_tool_use_id")] = raw["message"]["id"]
+                        if raw["type"] == "content_block_delta":
+                            block = raw["delta"]
+                            for kind in ("thinking", "text"):
+                                if kind in block:
+                                    delta = ((message_ids.get(p.get("parent_tool_use_id")), raw["index"], kind), kind, block[kind])
+                    elif typ == "assistant":
+                        for b in p["message"]["content"]:
+                            if b["type"] == "tool_use":
+                                yield event("tool.call", callId=b["id"], toolName=b["name"], args=b["input"])
+                    elif typ == "user" and isinstance(p["message"]["content"], list):
+                        for b in p["message"]["content"]:
+                            if b["type"] == "tool_result":
+                                yield event("tool.result", callId=b["tool_use_id"], result=b.get("content"), isError=b.get("is_error", False))
+                    elif typ == "system" and p.get("subtype") in ("task_started", "task_notification"):
+                        yield event("provider.subagent.updated", subagentId=p["task_id"], title=p.get("description", "Task"),
+                                    status=p.get("status", "running"), summary=p.get("summary"))
+                    elif typ == "text_delta" and p.get("text"):
+                        delta = ((p.get("itemId") or "text", "text"), "text", str(p["text"]))
+                    elif typ == "thinking_delta" and p.get("text"):
+                        delta = ((p.get("itemId") or "thinking", "thinking"), "thinking", str(p["text"]))
+                    elif typ == "tool_call":
+                        yield event("tool.call", callId=str(p.get("callId") or ""),
+                                    toolName=str(p.get("toolName") or "tool"),
+                                    args=p.get("args") if isinstance(p.get("args"), dict) else {})
+                    elif typ == "tool_output":
+                        yield event("tool.output.delta", callId=str(p.get("callId") or ""), stream="stdout",
+                                    chunk=str(p.get("chunk") or ""), elapsedMs=0, truncated=False)
+                    elif typ == "tool_result":
+                        yield event("tool.result", callId=str(p.get("callId") or ""),
+                                    result=p.get("result"), isError=bool(p.get("isError")))
+                    elif typ == "subagent":
+                        yield event("provider.subagent.updated", subagentId=str(p.get("subagentId") or ""),
+                                    title=str(p.get("title") or "Subagent"),
+                                    status=str(p.get("status") or "running"), summary=p.get("summary"))
+                    elif typ == "plan":
+                        yield event("provider.plan.updated", steps=p.get("steps") or [])
+                    elif typ == "usage":
+                        u = p.get("usage") or {}
+                        yield event("run.usage", usage={
+                            "inputTokens": int(u.get("inputTokens", u.get("input_tokens", 0))),
+                            "outputTokens": int(u.get("outputTokens", u.get("output_tokens", 0))),
+                            "cacheReadTokens": int(u.get("cacheReadTokens", u.get("cachedTokens", u.get("cache_read_input_tokens", 0)))),
+                            "cacheCreationTokens": int(u.get("cacheCreationTokens", u.get("cacheWriteTokens", u.get("cache_creation_input_tokens", 0)))),
+                        })
+                    elif typ == "rate_limit":
+                        if inp.record_usage:
+                            inp.record_usage(p.get("rateLimit"))
+                    elif typ == "result":
+                        if p.get("is_error") or (p.get("subtype") and p["subtype"] != "success"):
+                            raise RpcError(client.diagnostic("Provider turn failed: " + "; ".join(p.get("errors") or []),
+                                                             include_stderr=True))
+                        usage = p.get("usage") or {}
+                        turn_id = p.get("uuid") or p.get("turnId")
+                        if inp.record_turn and turn_id:
+                            inp.record_turn(turn_id)
+                        yield event("run.usage", usage={
+                            "inputTokens": int(usage.get("input_tokens", usage.get("inputTokens", 0))),
+                            "outputTokens": int(usage.get("output_tokens", usage.get("outputTokens", 0))),
+                            "cacheReadTokens": int(usage.get("cache_read_input_tokens", usage.get("cacheReadTokens", usage.get("cachedTokens", 0)))),
+                            "cacheCreationTokens": int(usage.get("cache_creation_input_tokens", usage.get("cacheCreationTokens", usage.get("cacheWriteTokens", 0)))),
+                        })
+                        finished = True
+                    elif typ == "rate_limit_event":
+                        if inp.record_usage:
+                            inp.record_usage(p.get("rate_limit_info"))
+                if delta:
+                    key, kind, value = delta
+                    if key not in parts:
+                        parts[key] = len(parts)
+                        yield event("part.start", partIndex=parts[key], part={"type": kind, "content": ""})
+                    yield event("part.delta", partIndex=parts[key], delta={"type": kind + ".append", "text": value})
+            if finished:
+                for index in parts.values():
+                    yield event("part.end", partIndex=index)
+                yield event("message.end")
+        finally:
+            for task in (incoming, local, stopped, steering):
+                task.cancel()
+            await asyncio.gather(incoming, local, stopped, steering, return_exceptions=True)
+            if not finished:
+                with suppress(RpcError, OSError, TimeoutError):
+                    await client.call("turn/interrupt" if codex else "turn.interrupt",
+                                      {"threadId": thread, "turnId": turn}, timeout=1)

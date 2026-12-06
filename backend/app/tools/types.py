@@ -25,6 +25,7 @@ class ToolContext:
     delegate_task: DelegationHandler | None = None
     message_id: str | None = None
     approval_checked: bool = False
+    allow_approval_edits: bool = True
     step_id: str | None = None
     call_id: str | None = None
     observation: Observation | None = None

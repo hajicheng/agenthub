@@ -37,6 +37,19 @@ class AdapterInput:
     supports_vision: bool = False
     delegate_task: DelegationHandler | None = None
     runtime: DurableRuntime | None = None
+    provider_options: dict = field(default_factory=dict)
+    external_session: Any = None
+    mcp_server: Any = None
+    provider_events: asyncio.Queue | None = None
+    external_message_id: str | None = None
+    workspace_mode: str = "sandbox"
+    approval_mode: str = "ask"
+    mcp_url: str | None = None
+    record_usage: Any = None
+    record_turn: Any = None
+    next_steer: Any = None
+    finish_steer: Any = None
+    on_provider_thread: Any = None
 
 
 class AgentPlatformAdapter(Protocol):

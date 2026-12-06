@@ -22,6 +22,8 @@ from app.routers import (
     misc,
     mobile,
     pending,
+    providers,
+    provider_threads,
     runtime,
     stream,
 )
@@ -37,6 +39,10 @@ async def lifespan(_app: FastAPI):
     finally:
         await background_task_service.shutdown()
         await agent_runner.shutdown()
+        from app.services.external_sessions import external_sessions
+        await external_sessions.close()
+        for instance_id in providers.auth_flows.keys() | providers.acp_auth_flows.keys():
+            await providers.auth_cleanup(instance_id)
         close_db()
         await asyncio.to_thread(flush_traces)
 
@@ -59,6 +65,8 @@ app.include_router(artifacts.router)
 app.include_router(attachments.router)
 app.include_router(fs.router)
 app.include_router(pending.router)
+app.include_router(providers.router)
+app.include_router(provider_threads.router)
 app.include_router(runtime.router)
 app.include_router(background_tasks.router)
 app.include_router(deployments.router)

@@ -184,8 +184,159 @@ export interface DiffHunk {
   lines: string[]
 }
 
-// ─── Adapter 名称 ──────────────────────────────────────────
-export type AdapterName = 'claude-code' | 'codex' | 'custom' | 'mock'
+// ─── Adapter 与外部 Provider 类型（Spec 22）─────────────────
+export type ProviderDriverKind =
+  | 'codex'
+  | 'claude-code-cli'
+  | 'cursor'
+  | 'opencode'
+  | 'pi'
+  | 'muse'
+  | 'antigravity'
+  | 'fx'
+  | 'kiro'
+  | 'deepseek-harness'
+  | 'acp-registry'
+
+export type AdapterName = 'claude-code' | 'codex' | 'custom' | 'mock' | 'external' | ProviderDriverKind
+
+export interface ProviderConfig {
+  binaryPath?: string | null
+  launchArgs?: string[]
+  homeMode?: 'isolated' | 'inherit_user'
+  homePath?: string | null
+  apiBaseUrl?: string | null
+  acpAgentId?: string | null
+  acpVersion?: string | null
+  acpCommand?: string | null
+}
+
+export interface ProviderCapabilities {
+  sessions: {
+    supportsModelSwitchInSession: boolean
+    supportsRuntimeModeSwitchInSession: boolean
+    supportsProviderHandoff: boolean
+    canResumeAfterRestart: boolean
+  }
+  threads: {
+    canResumeThread: boolean
+    canForkThread: boolean
+    canRollbackThread: boolean
+    canCompactThread: boolean
+  }
+  turns: {
+    supportsActiveSteering: boolean
+    activeSteeringAcceptsAttachments: boolean
+    supportsInterrupt: boolean
+  }
+  tools: {
+    supportsMcpInjection: boolean
+    supportsApprovalBridge: boolean
+    supportsUserQuestions: boolean
+  }
+  subagents: {
+    supportsSubagents: boolean
+    emitsSubagentLifecycle: boolean
+  }
+}
+
+export type ProviderStatus =
+  | 'ready'
+  | 'unauthenticated'
+  | 'not_installed'
+  | 'incompatible'
+  | 'error'
+  | 'probing'
+
+export interface ProviderAuthMethod {
+  id: string
+  label: string
+  kind: 'oauth' | 'api_key' | 'cli_login' | 'device_code'
+}
+
+export interface ProviderModelDescriptor {
+  id: string
+  name: string
+  contextWindow?: number | null
+  supportsVision?: boolean
+  supportsReasoning?: boolean
+  effortLevels?: string[]
+  isDefault?: boolean
+}
+
+export interface ProviderSkillDescriptor {
+  name: string
+  description?: string | null
+  source: 'user' | 'workspace' | 'builtin'
+}
+
+export interface ProviderSlashCommandDescriptor {
+  name: string
+  description?: string | null
+}
+
+export interface ProviderSnapshot {
+  instanceId: string
+  driverKind: ProviderDriverKind
+  displayName: string
+  enabled: boolean
+  status: ProviderStatus
+  statusMessage?: string | null
+  binaryPath?: string | null
+  installedVersion?: string | null
+  latestVersion?: string | null
+  auth?: {
+    authenticated: boolean
+    accountLabel?: string | null
+    authMethods: ProviderAuthMethod[]
+  }
+  models: ProviderModelDescriptor[]
+  skills?: ProviderSkillDescriptor[]
+  slashCommands?: ProviderSlashCommandDescriptor[]
+  configOptions?: Array<Record<string, unknown>>
+  capabilities: ProviderCapabilities
+  checkedAt: number
+}
+
+export interface ProviderInstance {
+  id: string
+  driverKind: ProviderDriverKind
+  displayName: string
+  accentColor: string | null
+  enabled: boolean
+  config: ProviderConfig
+  hasApiKey: boolean
+  envNames: string[]
+  lastSnapshot: ProviderSnapshot | null
+  lastProbedAt: number | null
+  createdAt: number
+  updatedAt: number
+}
+
+export interface ProviderSession {
+  id: string
+  conversationId: string
+  agentId: string
+  providerInstanceId: string
+  driverKind: ProviderDriverKind
+  continuationKey: string
+  nativeThreadId: string
+  lastNativeTurnId: string | null
+  modelId: string | null
+  runtimeOptions: Record<string, unknown>
+  workspaceCwd: string
+  status: 'active' | 'archived' | 'invalidated'
+  createdAt: number
+  updatedAt: number
+}
+
+export type ProviderSubagentStatus = 'running' | 'completed' | 'failed' | 'cancelled'
+
+export interface ProviderPlanStep {
+  id: string
+  title: string
+  status: 'pending' | 'in_progress' | 'completed' | 'failed'
+}
 
 export type ModelProvider =
   | 'anthropic'
@@ -400,6 +551,7 @@ export interface PendingToolApproval {
   mandatory: boolean
   risk: 'low' | 'medium' | 'high' | null
   reviewDenied: boolean
+  allowEdits?: boolean
   preview: { path?: string; oldContent?: string; workspaceMode: string }
   createdAt: number
 }
@@ -477,8 +629,15 @@ interface BaseEvent {
   timestamp: number
 }
 
-export type StreamEvent = BaseEvent &
-  (
+interface GlobalBaseEvent {
+  conversationId?: string
+  timestamp: number
+}
+
+export type StreamEvent =
+  | (GlobalBaseEvent & { type: 'provider.status.updated'; instanceId: string; snapshot: ProviderSnapshot })
+  | (BaseEvent &
+      (
     | { type: 'run.start'; runId: string; agentId: string; triggerMessageId: string; parentRunId?: string }
     | { type: 'run.end'; runId: string; status: 'complete' | 'failed' | 'aborted' | 'interrupted'; error?: string; stopReason?: RunStopReason }
     | { type: 'run.guardrail'; runId: string; kind: GuardrailKind; detail: string }
@@ -522,8 +681,25 @@ export type StreamEvent = BaseEvent &
     | { type: 'bash_command.resolved'; pendingId: string; approved: boolean }
     | { type: 'ask_user.pending'; pendingQuestion: PendingQuestion }
     | { type: 'ask_user.resolved'; pendingId: string; answered: boolean }
+    | {
+        type: 'provider.session.bound'
+        agentId: string
+        runId: string
+        providerInstanceId: string
+        driverKind: ProviderDriverKind
+        nativeThreadId: string
+      }
+    | {
+        type: 'provider.subagent.updated'
+        runId: string
+        subagentId: string
+        title: string
+        status: ProviderSubagentStatus
+        summary?: string | null
+      }
+    | { type: 'provider.plan.updated'; runId: string; steps: ProviderPlanStep[] }
     | { type: 'heartbeat' }
-  )
+      ))
 
 /** RunUsage 事件 payload。与 db/schema.ts 的 RunUsage 同形，重复定义避开 client/server 边界 import。 */
 export interface RunUsageEvent {

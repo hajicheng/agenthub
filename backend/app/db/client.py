@@ -79,7 +79,11 @@ def stored_trace_secrets() -> tuple[str, ...]:
             return ()
         app = _conn.execute("SELECT anthropic_api_key, openai_api_key, deepseek_api_key, ark_api_key, mobile_device_token FROM app_settings").fetchall()
         agents = _conn.execute("SELECT api_key FROM agents WHERE api_key IS NOT NULL").fetchall()
-        return tuple(value for row in (*app, *agents) for value in row if isinstance(value, str) and value)
+        providers = _conn.execute("SELECT api_key,env_json FROM provider_instances").fetchall()
+        values = [value for row in (*app, *agents) for value in row]
+        for key, env_json in providers:
+            values.extend([key, *parse_json(env_json, {}).values()])
+        return tuple(value for value in values if isinstance(value, str) and value)
 
 
 @contextmanager
@@ -121,6 +125,8 @@ def row_to_agent(row: sqlite3.Row) -> dict[str, Any]:
         "capabilities": parse_json(row["capabilities"], []),
         "systemPrompt": row["system_prompt"],
         "adapterName": row["adapter_name"],
+        "providerInstanceId": row["provider_instance_id"],
+        "providerOptions": parse_json(row["provider_options_json"], {}),
         "modelProvider": row["model_provider"],
         "modelId": row["model_id"],
         "apiKey": row["api_key"],

@@ -176,6 +176,8 @@ async def delete_conversation(conversation_id: str) -> None:
     for run in active_runs:
         agent_runner.abort(run["id"])
     await agent_runner.wait_for_prior_finalizing(conversation_id, trigger="withdraw")
+    from app.services.external_sessions import external_sessions
+    await external_sessions.close(conversation_id)
     from app.services.background_task_service import background_task_service
     for task in background_task_service.list(conversation_id, active_only=True):
         await background_task_service.cancel(conversation_id, task["id"])
@@ -333,6 +335,7 @@ def clear_conversation_history(conversation_id: str) -> dict[str, Any]:
 
         now = int(time.time() * 1000)
         conn.execute("DELETE FROM conversation_context_summaries WHERE conversation_id = ?", (conversation_id,))
+        conn.execute("DELETE FROM provider_sessions WHERE conversation_id = ?", (conversation_id,))
         conn.execute("DELETE FROM messages WHERE conversation_id = ?", (conversation_id,))
         conn.execute("DELETE FROM agent_runs WHERE conversation_id = ?", (conversation_id,))
         conn.execute(
@@ -598,6 +601,7 @@ async def withdraw_latest_user_message(conversation_id: str, message_id: str) ->
         if msg_ids:
             ph = ",".join("?" for _ in msg_ids)
             conn.execute(f"DELETE FROM messages WHERE id IN ({ph})", msg_ids)
+            conn.execute("DELETE FROM provider_sessions WHERE conversation_id = ?", (conversation_id,))
         if art_ids:
             ph = ",".join("?" for _ in art_ids)
             conn.execute(f"DELETE FROM artifacts WHERE id IN ({ph})", list(art_ids))
@@ -667,6 +671,7 @@ async def regenerate_latest_response(conversation_id: str) -> dict[str, Any]:
         if msg_ids:
             ph = ",".join("?" for _ in msg_ids)
             conn.execute(f"DELETE FROM messages WHERE id IN ({ph})", msg_ids)
+            conn.execute("DELETE FROM provider_sessions WHERE conversation_id = ?", (conversation_id,))
         if art_ids:
             ph = ",".join("?" for _ in art_ids)
             conn.execute(f"DELETE FROM artifacts WHERE id IN ({ph})", list(art_ids))

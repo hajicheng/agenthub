@@ -4,12 +4,15 @@ import asyncio
 import contextvars
 import json
 import time
-from contextlib import aclosing
+from contextlib import AsyncExitStack, aclosing
 from typing import Any
 
 from pydantic import ValidationError
 
 from app.adapters.registry import adapter_registry
+from app.adapters.external.adapter import ExternalProviderAdapter
+from app.adapters.external.acp import ACP_KINDS, AcpClient
+from app.services.acp_callbacks import AcpCallbacks
 from app.adapters.types import AdapterAttachment, AdapterInput
 from app.db.client import db_read, db_tx, execution_phase, parse_json, row_to_agent, row_to_message, row_to_run, row_to_workspace
 from app.ids import new_message_id, new_run_id
@@ -21,6 +24,10 @@ from app.runner.run_queue import (
     publish_queue, queue_item, resolve_input_attachments, settle_queue,
 )
 from app.services.artifact_service import get_artifact
+from app.services.agent_service import get_agent
+from app.services.external_sessions import external_sessions
+from app.services.provider_mcp import AgentHubLocalMcpServer
+from app.services.provider_requests import RuntimeRequests
 from app.services.attachment_service import get_attachment_absolute_path
 from app.services.context_compaction_service import (
     get_latest_context_summary,
@@ -35,7 +42,7 @@ from app.services.conversation_context import (
 from app.services.event_bus import event_bus
 from app.services.workspace_utils import get_effective_cwd
 from app.tools.command_scope import command_scopes
-from app.tools.types import DelegationHandler, ToolResult
+from app.tools.types import DelegationHandler, ToolContext, ToolResult
 
 
 class AgentRunner:
@@ -348,6 +355,8 @@ class AgentRunner:
                 await asyncio.sleep(3)
                 scope = command_scopes.scopes.get(run_id)
                 if scope:
+                    await asyncio.gather(*(client.close() for client in list(scope.external_processes)),
+                                         return_exceptions=True)
                     await asyncio.gather(*(command.kill() for command in list(scope.processes.values())
                                            if not command.background_task_id), return_exceptions=True)
                 self._finalize_run(run_id, row["conversation_id"], "aborted", None)
@@ -534,6 +543,8 @@ class AgentRunner:
         from app.services.hitl_approval import notify_child_settled
 
         self._closing = False
+        with db_tx() as conn:
+            conn.execute("UPDATE run_message_queue SET status='paused' WHERE status='sending'")
         with db_read() as conn:
             rows = conn.execute(
                 "SELECT * FROM agent_runs WHERE state IN ('running', 'stopping', 'sleeping', 'waiting_signal') ORDER BY started_at",
@@ -546,6 +557,10 @@ class AgentRunner:
             if row["state"] == "stopping":
                 self._finalize_run(row["id"], row["conversation_id"], "aborted", None)
             elif row["state"] == "waiting_signal":
+                agent = get_agent(row["agent_id"])
+                if agent and isinstance(adapter_registry.get_adapter(agent), ExternalProviderAdapter):
+                    self._finalize_run(row["id"], row["conversation_id"], "failed", "External process disconnected during approval")
+                    continue
                 if not self.resume_signal(row["id"]):
                     self._arm_signal_expiry(row["id"])
             elif row["state"] == "sleeping":
@@ -811,7 +826,44 @@ class AgentRunner:
             isolated=parent_run_id is not None,
             delegate_task=delegate_task,
         )
-        async with aclosing(adapter.stream(inp, abort_event)) as stream:
+        async with AsyncExitStack() as stack:
+            if isinstance(adapter, ExternalProviderAdapter):
+                inp.external_message_id = new_message_id()
+                inp.workspace_mode = workspace["mode"]
+                with db_read() as db:
+                    inp.approval_mode = db.execute("SELECT approval_mode FROM conversations WHERE id=?",
+                                                   (conversation_id,)).fetchone()[0]
+                inp.provider_options = agent.get("providerOptions", {})
+                inp.provider_events = asyncio.Queue()
+                ctx = ToolContext(conversation_id, inp.workspace_path, inp.agent_id, run_id, abort_event,
+                                  delegate_task, inp.external_message_id)
+                inp.mcp_server = AgentHubLocalMcpServer(ctx, inp.runtime,
+                    lambda kind, **fields: inp.provider_events.put_nowait((kind, fields)), workspace["mode"])
+                inp.mcp_url = await stack.enter_async_context(inp.mcp_server.listen())
+                inp.external_session = await stack.enter_async_context(external_sessions.lease(agent, inp, abort_event))
+                inp.record_usage = lambda limits: external_sessions.usage.update({inp.external_session.instance_id: limits})
+                inp.record_turn = lambda turn: external_sessions.record_turn(inp, inp.external_session, turn)
+                inp.next_steer = lambda: external_sessions.next_steer(run_id)
+                inp.finish_steer = lambda item, delivered: external_sessions.finish_steer(run_id, item, delivered)
+                client = inp.external_session.client
+                client.runtime_secrets = (*client.runtime_secrets, inp.mcp_server.token)
+                client.file_changes.clear()
+                if isinstance(client, AcpClient):
+                    instance = inp.external_session.instance
+                    vendor = instance.config.acpAgentId or instance.driverKind
+                    callbacks = await stack.enter_async_context(AcpCallbacks(inp.mcp_server, vendor).bind(client))
+                    inp.on_provider_thread = lambda thread: setattr(callbacks, "session_id", thread)
+                else:
+                    allow_edits = inp.external_session.instance.driverKind == "claude-code-cli"
+                    client.handler = RuntimeRequests(inp.mcp_server, client.file_changes, default_allow_edits=allow_edits)
+            async def events():
+                async with aclosing(adapter.stream(inp, abort_event)) as source:
+                    async for event in source:
+                        if event["type"] == "provider.session.bound":
+                            external_sessions.bind(inp, inp.external_session, event["nativeThreadId"])
+                        yield event
+
+            stream = await stack.enter_async_context(aclosing(events()))
             return await self._consume_stream(stream, agent["id"], run_id, conversation_id, parent_run_id, observation)
 
     async def _execute_orchestrator_run(
@@ -866,13 +918,15 @@ class AgentRunner:
                     return ToolResult(ok=False, error=f"Artifact is unavailable in this conversation: {artifact_id}")
 
             child_prompt = request.task
+            external = isinstance(adapter_registry.get_adapter(agent), ExternalProviderAdapter)
+            dispatch_id = new_message_id() if external else message_id
             if request.artifactIds:
                 child_prompt += "\n\nUse read_artifact for these references: " + ", ".join(request.artifactIds)
 
             def start_child() -> tuple[str, asyncio.Task[dict[str, Any]] | None]:
                 if self._closing:
                     raise asyncio.CancelledError
-                request_id = f"delegate:{run_id}:{message_id}"
+                request_id = f"delegate:{run_id}:{dispatch_id}"
                 with db_read() as conn:
                     existing = conn.execute(
                         "SELECT id FROM agent_runs WHERE conversation_id = ? AND request_id = ?",
@@ -899,6 +953,14 @@ class AgentRunner:
                     f"delegate:{message_id}", "child_run_settled", {"childRunId": child_id},
                 )
 
+            async def wait_live_child(child_id: str) -> dict:
+                from app.services.hitl_approval import child_outcome
+                while not abort_event.is_set():
+                    if outcome := child_outcome(child_id):
+                        return outcome
+                    await asyncio.sleep(0.1)
+                raise asyncio.CancelledError
+
             state = await delegation_graph.ainvoke(
                 {},
                 context=DelegationContext(
@@ -909,7 +971,7 @@ class AgentRunner:
                     request=request,
                     abort_event=abort_event,
                     start_child=start_child,
-                    wait_child=wait_child,
+                    wait_child=wait_live_child if external else wait_child,
                 ),
             )
             return ToolResult(ok=True, value=state["result"])
@@ -948,6 +1010,7 @@ class AgentRunner:
         ), "") if parent_run_id else ""
         current_msg_id: str | None = None
         last_flush: dict[str, float] = {}
+        external_indexes: dict[int, int] | None = None
 
         async for ev in stream:
             etype = ev.get("type")
@@ -972,6 +1035,10 @@ class AgentRunner:
                 mid = ev["messageId"]
                 idx = ev["partIndex"]
                 parts = parts_by_msg.setdefault(mid, [])
+                if external_indexes is not None:
+                    external_indexes[idx] = len(parts)
+                    idx = len(parts)
+                    ev = {**ev, "partIndex": idx}
                 while len(parts) <= idx:
                     parts.append({"type": "text", "content": ""})
                 parts[idx] = dict(ev["part"])
@@ -980,6 +1047,9 @@ class AgentRunner:
             elif etype == "part.delta":
                 mid = ev["messageId"]
                 idx = ev["partIndex"]
+                if external_indexes is not None:
+                    idx = external_indexes[idx]
+                    ev = {**ev, "partIndex": idx}
                 delta = ev["delta"]
                 parts = parts_by_msg.get(mid)
                 if parts and idx < len(parts):
@@ -990,6 +1060,8 @@ class AgentRunner:
                         last_flush[mid] = now
 
             elif etype == "part.end":
+                if external_indexes is not None:
+                    ev = {**ev, "partIndex": external_indexes[ev["partIndex"]]}
                 mid = ev["messageId"]
                 if mid in parts_by_msg:
                     self._save_streaming_parts(mid, parts_by_msg[mid])
@@ -1077,6 +1149,9 @@ class AgentRunner:
                         "UPDATE messages SET parts = ?, status = 'complete' WHERE id = ?",
                         (json.dumps(parts, ensure_ascii=False), mid),
                     )
+
+            elif etype == "provider.session.bound":
+                external_indexes = {}
 
             elif etype == "run.usage":
                 with db_tx() as conn:

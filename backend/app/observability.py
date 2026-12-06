@@ -35,11 +35,15 @@ _OBSERVATION_PREVIEW_LIMIT = 50_000
 _NON_ERROR_STATES = ("waiting_signal", "sleeping", "paused", "rolled_back", "backgrounded", "timed_out", "cancelled")
 
 
+def redact_diagnostic(text: str, secrets: tuple[str, ...]) -> str:
+    for secret in secrets:
+        text = text.replace(secret, _REDACTED)
+    return _SECRET_TEXT.sub(_REDACTED, text)
+
+
 def _content_preview(value: object, secrets: tuple[str, ...]) -> object:
     def redact_text(text: str) -> str:
-        for secret in secrets:
-            text = text.replace(secret, _REDACTED)
-        return _SECRET_TEXT.sub(_REDACTED, text)
+        return redact_diagnostic(text, secrets)
 
     def sanitize(item: object) -> object:
         if isinstance(item, dict):

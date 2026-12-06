@@ -177,6 +177,39 @@ DDL: list[str] = [
         created_at INTEGER NOT NULL,
         UNIQUE (conversation_id, tool_name, scope_key)
     )""",
+    """CREATE TABLE IF NOT EXISTS provider_instances (
+        id TEXT PRIMARY KEY,
+        driver_kind TEXT NOT NULL,
+        display_name TEXT NOT NULL,
+        accent_color TEXT,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        config_json TEXT NOT NULL DEFAULT '{}',
+        env_json TEXT NOT NULL DEFAULT '{}',
+        api_key TEXT,
+        last_snapshot_json TEXT,
+        last_probed_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_provider_instances_kind ON provider_instances(driver_kind)",
+    """CREATE TABLE IF NOT EXISTS provider_sessions (
+        id TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+        provider_instance_id TEXT NOT NULL REFERENCES provider_instances(id) ON DELETE CASCADE,
+        driver_kind TEXT NOT NULL,
+        continuation_key TEXT NOT NULL,
+        native_thread_id TEXT NOT NULL,
+        last_native_turn_id TEXT,
+        model_id TEXT,
+        runtime_options_json TEXT NOT NULL DEFAULT '{}',
+        workspace_cwd TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE(conversation_id, agent_id, provider_instance_id)
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_provider_sessions_conv ON provider_sessions(conversation_id)",
 ]
 
 DDL.extend([
@@ -245,6 +278,9 @@ def _safe_alter(conn: sqlite3.Connection, stmt: str) -> None:
 def bootstrap_database(conn: sqlite3.Connection) -> None:
     for stmt in DDL:
         conn.execute(stmt)
+
+    _safe_alter(conn, "ALTER TABLE agents ADD COLUMN provider_instance_id TEXT REFERENCES provider_instances(id) ON DELETE SET NULL")
+    _safe_alter(conn, "ALTER TABLE agents ADD COLUMN provider_options_json TEXT NOT NULL DEFAULT '{}'")
 
     _safe_alter(conn, "ALTER TABLE app_settings ADD COLUMN companion_mode TEXT NOT NULL DEFAULT 'off'")
     _safe_alter(conn, "ALTER TABLE app_settings ADD COLUMN mobile_device_token TEXT")

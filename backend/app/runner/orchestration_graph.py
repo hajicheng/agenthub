@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from inspect import isawaitable
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, TypedDict
 
@@ -40,7 +41,7 @@ class DelegationContext:
     request: DelegationRequest
     abort_event: asyncio.Event
     start_child: Callable[[], tuple[str, asyncio.Task[dict[str, Any]] | None]]
-    wait_child: Callable[[str], dict[str, Any]] | None = None
+    wait_child: Callable[[str], dict[str, Any] | Awaitable[dict[str, Any]]] | None = None
 
     def publish(self, event_type: str, **fields: Any) -> None:
         event_bus.publish(
@@ -103,7 +104,10 @@ async def execute(_state: DelegationState, runtime: Runtime[DelegationContext]) 
 
     child_run_id, child_task = ctx.start_child()
     if ctx.wait_child:
-        return {"result": {**ctx.wait_child(child_run_id), "childRunId": child_run_id}}
+        result = ctx.wait_child(child_run_id)
+        if isawaitable(result):
+            result = await result
+        return {"result": {**result, "childRunId": child_run_id}}
     assert child_task is not None
     ctx.publish("dispatch.plan", runId=ctx.run_id, plan=ctx.plan())
     fields = {"parentRunId": ctx.run_id, "childRunId": child_run_id, "taskId": ctx.message_id}

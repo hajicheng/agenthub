@@ -289,6 +289,7 @@ async def authorize_tool(name: str, args: Any, ctx: ToolContext, runtime: Durabl
         "agentId": ctx.agent_id, "messageId": ctx.message_id, "toolName": name, "args": args,
         "label": label, "mandatory": mandatory, "preview": preview,
         "risk": review.risk if review else None, "reviewDenied": bool(review and review.decision == "deny"),
+        **({} if ctx.allow_approval_edits else {"allowEdits": False}),
     }, name)
     if answer.get("action") == "approve":
         edited = answer.get("editedArgs")
@@ -510,6 +511,8 @@ def resolve_approval(conversation_id: str, approval_id: str, decision: DecisionR
     payload = json.loads(row["request_json"])
     grant = None
     if decision.action == "approve" and row["status"] == "pending":
+        if payload.get("allowEdits") is False and decision.editedArgs not in (None, payload["args"]):
+            raise ValueError("Codex cannot replace the pending operation. Approve the original or reject and request a revised operation.")
         scope, label, mandatory, _ = baseline(
             conversation_id, row["tool_name"], payload["args"] if decision.editedArgs is None else decision.editedArgs,
         )
