@@ -331,6 +331,24 @@ async def _report_task_result_handler(args: dict[str, Any], ctx: ToolContext) ->
     return ToolResult(ok=True, value={"report": args})
 
 
+async def _read_skill_handler(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    from app.services.skill_runtime import read_enabled_skill
+
+    slug = str(args.get("slug") or "").strip()
+    if not slug:
+        return ToolResult(ok=False, error="slug is required")
+    file_path = args.get("file")
+    try:
+        value = read_enabled_skill(
+            slug,
+            str(file_path) if file_path else None,
+            agent_id=ctx.agent_id,
+        )
+        return ToolResult(ok=True, value=value)
+    except (LookupError, FileNotFoundError, ValueError) as exc:
+        return ToolResult(ok=False, error=str(exc))
+
+
 class ToolRegistry:
     def __init__(self) -> None:
         self._tools: dict[str, ToolDefinition] = {}
@@ -549,6 +567,20 @@ class ToolRegistry:
                     "required": ["status", "summary"],
                 },
                 handler=_report_task_result_handler,
+                replay_policy="safe",
+            ),
+            ToolDefinition(
+                name="read_skill",
+                description="Read an enabled AgentHub skill's SKILL.md instructions or a bundled reference file.",
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "slug": {"type": "string", "description": "Skill slug from <available_skills>"},
+                        "file": {"type": "string", "description": "Optional relative file path inside the skill directory (e.g. references/guide.md)"},
+                    },
+                    "required": ["slug"],
+                },
+                handler=_read_skill_handler,
                 replay_policy="safe",
             ),
         ]

@@ -1,6 +1,6 @@
 'use client'
 
-import { TextSearch } from 'lucide-react'
+import { Search } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { useSearchStore } from '@/stores/search-store'
@@ -11,14 +11,14 @@ export function GlobalSearchTrigger() {
   return (
     <Button
       type="button"
-      variant="outline"
-      size="icon"
+      variant="ghost"
+      size="icon-sm"
       onClick={openSearch}
       title="搜索消息内容 (⌘K)"
       aria-label="搜索消息内容"
-      className="size-8 shrink-0"
+      className="no-drag shrink-0 text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground"
     >
-      <TextSearch className="size-4" />
+      <Search className="size-4" />
     </Button>
   )
 }

@@ -25,6 +25,7 @@ from app.routers import (
     providers,
     provider_threads,
     runtime,
+    skills,
     stream,
 )
 
@@ -68,6 +69,7 @@ app.include_router(pending.router)
 app.include_router(providers.router)
 app.include_router(provider_threads.router)
 app.include_router(runtime.router)
+app.include_router(skills.router)
 app.include_router(background_tasks.router)
 app.include_router(deployments.router)
 app.include_router(misc.router)

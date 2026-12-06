@@ -24,7 +24,7 @@ import type {
 
 enableMapSet()
 
-export type SidebarMode = 'conversations' | 'artifacts' | 'agents' | 'orchestration' | 'analytics'
+export type SidebarMode = 'conversations' | 'artifacts' | 'agents' | 'orchestration' | 'skills' | 'analytics'
 
 export interface DispatchState {
   conversationId: string
@@ -107,6 +107,9 @@ interface AppState {
   // ─── 侧边栏导航模式 ──
   sidebarMode: SidebarMode
 
+  // ─── 桌面端中栏收起状态 ──
+  sidebarCollapsed: boolean
+
   // ─── 移动端 sidebar 抽屉开关 ──
   mobileSidebarOpen: boolean
 
@@ -116,6 +119,7 @@ interface AppState {
   // ─── actions ───────────────────────────────────────
   setStreamConnected(connected: boolean): void
   setSidebarMode(mode: SidebarMode): void
+  setSidebarCollapsed(collapsed: boolean): void
   /** SSE 补发失败（服务端重启 / 缺口超出缓冲）后丢弃可能过期的派生状态，由 StreamProvider 重拉快照 */
   resetForStreamResync(): void
 
@@ -220,6 +224,7 @@ export const useAppStore = create<AppState>()(
     unreadByConv: {},
     usageVersionByConv: {},
     sidebarMode: 'conversations',
+    sidebarCollapsed: false,
     mobileSidebarOpen: false,
     pendingQuoteForInput: null,
     highlightedMessageId: null,
@@ -233,6 +238,11 @@ export const useAppStore = create<AppState>()(
     setSidebarMode: (mode) =>
       set((s) => {
         s.sidebarMode = mode
+      }),
+
+    setSidebarCollapsed: (collapsed) =>
+      set((s) => {
+        s.sidebarCollapsed = collapsed
       }),
 
     resetForStreamResync: () =>

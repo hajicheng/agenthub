@@ -37,6 +37,10 @@ def get_tool_logs_root() -> Path:
     return get_data_dir() / "tool-logs"
 
 
+def get_skills_root() -> Path:
+    return get_data_dir() / "skills"
+
+
 PIN_LIMIT_PER_CONVERSATION = 5
 DEFAULT_COMPANION_PORT = 3001
 APP_VERSION = "0.1.0"

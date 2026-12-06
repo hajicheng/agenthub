@@ -54,7 +54,7 @@
   --app-scrollbar-width: 6px;
   --app-scrollbar-thumb: rgb(217 217 217);
   --app-scrollbar-thumb-hover: rgb(191 191 191);
-  --background: #fcfcfc;
+  --background: #ffffff;
   --foreground: #27272a;
   --card: #ffffff;
   --card-foreground: #27272a;
@@ -78,11 +78,11 @@
   --chart-4: #3f3f46;
   --chart-5: #27272a;
   --radius: 0.5rem;
-  --sidebar: #fafafa;
+  --sidebar: #f4f4f5;
   --sidebar-foreground: #27272a;
   --sidebar-primary: #1b4ed8;
   --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #f0f0f2;
+  --sidebar-accent: #e6e6e9;
   --sidebar-accent-foreground: #18181b;
   --sidebar-border: #e4e4e7;
   --sidebar-ring: #1b4ed8;
@@ -91,7 +91,7 @@
 .dark {
   --app-scrollbar-thumb: rgb(255 255 255 / 26%);
   --app-scrollbar-thumb-hover: rgb(255 255 255 / 40%);
-  --background: #0a0a0a;
+  --background: #0f0f10;
   --foreground: #f5f5f5;
   --card: #111111;
   --card-foreground: #f5f5f5;
@@ -114,13 +114,13 @@
   --chart-3: #71717a;
   --chart-4: #52525b;
   --chart-5: #3f3f46;
-  --sidebar: #000000;
+  --sidebar: #050506;
   --sidebar-foreground: #f1f3f7;
   --sidebar-primary: #346bf1;
   --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #1a1b1b;
+  --sidebar-accent: #1e1e21;
   --sidebar-accent-foreground: #f5f5f5;
-  --sidebar-border: #141414;
+  --sidebar-border: #222225;
   --sidebar-ring: #346bf1;
 }
 

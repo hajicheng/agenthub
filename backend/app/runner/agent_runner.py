@@ -40,6 +40,7 @@ from app.services.conversation_context import (
     get_pinned_messages_block,
 )
 from app.services.event_bus import event_bus
+from app.services.skill_runtime import build_available_skills_prompt_block
 from app.services.workspace_utils import get_effective_cwd
 from app.tools.command_scope import command_scopes
 from app.tools.types import DelegationHandler, ToolContext, ToolResult
@@ -755,6 +756,13 @@ class AgentRunner:
         if summary_block:
             sys_parts.append(summary_block)
 
+        skills_block = build_available_skills_prompt_block(agent["id"])
+        effective_tool_names = list(tool_names)
+        if skills_block:
+            sys_parts.append(skills_block)
+            if "read_skill" not in effective_tool_names:
+                effective_tool_names.append("read_skill")
+
         source_id, inherited = (None, []) if isolated else build_resumed_tool_context(conversation_id, agent["id"], run_id)
         history = [] if isolated else build_history_for(
             conversation_id=conversation_id,
@@ -784,7 +792,7 @@ class AgentRunner:
             api_key=agent.get("apiKey"),
             api_base_url=agent.get("apiBaseUrl"),
             model_id=agent.get("modelId"),
-            tool_names=tool_names,
+            tool_names=effective_tool_names,
             attachments=attachments,
             history=history,
             model_provider=agent.get("modelProvider"),

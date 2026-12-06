@@ -63,3 +63,11 @@ def new_context_summary_id() -> str:
 
 def new_deployment_id() -> str:
     return f"dep_{_nano()}"
+
+
+def new_skill_id() -> str:
+    return f"skl_{_nano()}"
+
+
+def new_skill_repo_id() -> str:
+    return f"srp_{_nano()}"

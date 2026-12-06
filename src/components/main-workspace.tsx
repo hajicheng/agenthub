@@ -30,6 +30,18 @@ const UsageDashboard = dynamic(
   },
 )
 
+const SkillsWorkspace = dynamic(
+  () => import('@/components/skills/SkillsWorkspace').then((m) => m.SkillsWorkspace),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="flex flex-1 items-center justify-center bg-background text-xs text-muted-foreground">
+        正在加载 Skills 管理…
+      </div>
+    ),
+  },
+)
+
 export function MainWorkspace() {
   const sidebarMode = useAppStore((s) => s.sidebarMode)
 
@@ -39,6 +51,10 @@ export function MainWorkspace() {
         <WorkflowEditor />
       </main>
     )
+  }
+
+  if (sidebarMode === 'skills') {
+    return <SkillsWorkspace />
   }
 
   if (sidebarMode === 'analytics') {

@@ -1,6 +1,6 @@
 'use client'
 
-import { AlertTriangle, FilePenLine, FolderOpen, FolderTree, Layers, Menu, MessagesSquare, UserPlus, X } from 'lucide-react'
+import { AlertTriangle, FilePenLine, FolderOpen, FolderTree, Layers, Menu, MessagesSquare, PanelLeftOpen, UserPlus, X } from 'lucide-react'
 import dynamic from 'next/dynamic'
 import { memo, useEffect, useMemo, useState } from 'react'
 
@@ -66,6 +66,8 @@ export function ChatPanel() {
   const closeFile = useAppStore((s) => s.closeFile)
   const setActiveTab = useAppStore((s) => s.setActiveTab)
   const setMobileSidebarOpen = useAppStore((s) => s.setMobileSidebarOpen)
+  const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed)
+  const setSidebarCollapsed = useAppStore((s) => s.setSidebarCollapsed)
   const setPendingDispatchPlansForConversation = useAppStore(
     (s) => s.setPendingDispatchPlansForConversation,
   )
@@ -119,9 +121,29 @@ export function ChatPanel() {
 
   if (!conv) {
     return (
-      <main className="flex min-w-0 flex-1 flex-col bg-background">
-        <div className="drag-region h-[var(--workspace-topbar-height)] shrink-0 border-b border-border/60" />
-        <div className="flex flex-1 items-center justify-center">
+      <main className="flex min-w-0 flex-1 flex-col bg-sidebar">
+        <div className="drag-region flex h-[var(--workspace-topbar-height)] shrink-0 items-center px-3">
+          {sidebarCollapsed && (
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              className="no-drag group hidden text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground md:inline-flex"
+              onClick={() => setSidebarCollapsed(false)}
+              aria-label="展开侧边栏"
+              title="展开"
+            >
+              <span className="inline-flex motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-out motion-safe:group-hover:translate-x-0.5 motion-safe:group-active:scale-90">
+                <PanelLeftOpen className="size-4" />
+              </span>
+            </Button>
+          )}
+        </div>
+        <div
+          className={cn(
+            'flex min-h-0 flex-1 items-center justify-center bg-background md:mb-2 md:mr-2 md:border-y md:border-r md:border-border/80',
+            sidebarCollapsed ? 'md:rounded-xl md:border-l' : 'md:rounded-r-xl',
+          )}
+        >
           <div className="flex max-w-sm flex-col items-center gap-4 px-6 text-center">
             <div className="flex size-12 items-center justify-center rounded-xl border border-border bg-card">
               <MessagesSquare className="size-5 text-muted-foreground" />
@@ -141,9 +163,28 @@ export function ChatPanel() {
   const participantAgents = conv.agentIds.map((id) => agents[id]).filter(Boolean)
 
   return (
-    <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
-      <header className="drag-region flex h-[var(--workspace-topbar-height)] shrink-0 items-center gap-3 overflow-hidden border-b border-border/80 bg-background px-4 pr-36">
+    <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-sidebar">
+      <header
+        className={cn(
+          'drag-region flex h-[var(--workspace-topbar-height)] shrink-0 items-center gap-3 overflow-hidden bg-sidebar pr-36',
+          sidebarCollapsed ? 'pl-3' : 'pl-4',
+        )}
+      >
         <div className="no-drag flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+          {sidebarCollapsed && (
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              className="group hidden shrink-0 text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground md:inline-flex"
+              onClick={() => setSidebarCollapsed(false)}
+              aria-label="展开侧边栏"
+              title="展开"
+            >
+              <span className="inline-flex motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-out motion-safe:group-hover:translate-x-0.5 motion-safe:group-active:scale-90">
+                <PanelLeftOpen className="size-4" />
+              </span>
+            </Button>
+          )}
           {/* 移动端汉堡按钮：打开 sidebar 抽屉 */}
           <Button
             size="icon-sm"
@@ -220,6 +261,12 @@ export function ChatPanel() {
         </div>
       </header>
 
+      <div
+        className={cn(
+          'flex min-h-0 flex-1 flex-col overflow-hidden bg-background md:mb-2 md:mr-2 md:border-y md:border-r md:border-border/80',
+          sidebarCollapsed ? 'md:rounded-xl md:border-l' : 'md:rounded-r-xl',
+        )}
+      >
       {/* Tab bar：仅在有打开的文件 / diff 时显示（避免单 chat tab 时浪费空间） */}
       {openFiles.length > 0 && (
         <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b bg-card/50 px-2 py-1 text-xs">
@@ -274,6 +321,7 @@ export function ChatPanel() {
       ) : (
         <FileTab conversationId={conv.id} relPath={activeTab} />
       )}
+      </div>
 
       {addOpen && (
         <AddAgentDialog

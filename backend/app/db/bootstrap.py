@@ -223,6 +223,54 @@ DDL.extend([
         finished_at INTEGER
     )""",
     "CREATE INDEX IF NOT EXISTS idx_bg_tasks_conv_status ON background_tasks(conversation_id, status, created_at DESC)",
+    """CREATE TABLE IF NOT EXISTS skills (
+        id TEXT PRIMARY KEY,
+        slug TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        source_type TEXT NOT NULL DEFAULT 'local',
+        repo_id TEXT,
+        repo_url TEXT,
+        repo_subpath TEXT,
+        branch TEXT,
+        commit_sha TEXT,
+        remote_sha TEXT,
+        content_hash TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS skill_deployments (
+        skill_id TEXT NOT NULL REFERENCES skills(id) ON DELETE CASCADE,
+        target_id TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        sync_mode TEXT NOT NULL DEFAULT 'junction',
+        target_path TEXT,
+        synced_hash TEXT,
+        sync_status TEXT NOT NULL DEFAULT 'synced',
+        last_error TEXT,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (skill_id, target_id)
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_skill_deployments_target ON skill_deployments(target_id, enabled)",
+    """CREATE TABLE IF NOT EXISTS skill_repos (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        repo_url TEXT NOT NULL UNIQUE,
+        branch TEXT NOT NULL DEFAULT 'main',
+        skills_root TEXT NOT NULL DEFAULT '',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        cached_index_json TEXT,
+        last_fetched_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS skill_ignored_paths (
+        target_id TEXT NOT NULL,
+        path_hash TEXT NOT NULL,
+        raw_path TEXT NOT NULL,
+        ignored_at INTEGER NOT NULL,
+        PRIMARY KEY (target_id, path_hash)
+    )""",
 ])
 
 FTS_STATEMENTS: list[str] = [

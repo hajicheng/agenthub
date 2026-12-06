@@ -5,7 +5,7 @@ import { Sidebar } from '@/components/sidebar'
 
 export default function Home() {
   return (
-    <div className="flex h-screen overflow-hidden bg-background">
+    <div className="flex h-screen overflow-hidden bg-sidebar">
       <Sidebar />
       <MainWorkspace />
       <SelectionPopover />
