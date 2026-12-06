@@ -17,7 +17,10 @@ interface Agent {
   capabilities: string[]        // 能力标签，如 ['react', 'testing']，用于 Orchestrator 选派
 
   systemPrompt: string          // 决定 Agent 行为的核心
-  adapterName: AdapterName      // 'claude-code' | 'codex' | 'custom' | 'mock'
+  adapterName: AdapterName      // 'claude-code' | 'codex' | 'custom' | 'mock' | 'external' | 'claude-code-cli'
+
+  providerInstanceId?: string | null // 外部 Provider 实例，详见 Spec 22
+  providerOptions?: Record<string, unknown> // 外部 Provider 的 Agent 级默认选项
 
   // 仅 adapterName === 'custom' 时使用
   modelProvider?: ModelProvider
@@ -34,7 +37,7 @@ interface Agent {
   createdAt: number             // unix ms
 }
 
-type AdapterName = 'claude-code' | 'codex' | 'custom' | 'mock'
+type AdapterName = 'claude-code' | 'codex' | 'custom' | 'mock' | 'external' | 'claude-code-cli'
 type ModelProvider = 'anthropic' | 'openai' | 'deepseek' | 'volcano-ark' | 'openai-compatible'
 ```
 

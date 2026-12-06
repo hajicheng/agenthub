@@ -310,6 +310,10 @@ Codex adapter 额外约束：运行时 `CODEX_HOME` / `CODEX_SQLITE_HOME` 指向
 - `18-runtime-guardrails-and-hitl.md` — Custom 与 ClaudeCode 的共享运行时，涵盖循环检测、悬空 tool_call 修复、Token 预算、Steering / Follow-up、三档审批和 SQLite 续跑。关键 Bash 命令始终要求人工批准。
 - `19-pause-stop-and-long-tools.md` — 暂停/稳健中止、收尾屏障、编辑回滚、续接工具上下文、Bash 流式日志与后台任务抽屉。L3 `CommandScope` / `BackgroundTaskService` 管理进程生命周期；工具 `list_background_tasks` / `cancel_background_task` 管理本会话后台任务；Langfuse 记录控制与后台生命周期，内容仍须显式开启并脱敏。
 - `20-local-sandbox-hardening.md` — 本地沙箱 P0 加固，包括 Bash 环境脱敏、路径逃逸匹配、文件真实路径校验、原子替换与并发配额。
+- `22-external-agent-providers.md` — 外部 Provider 配置、原生会话、审批与 MCP 工具。阶段 1 通过 Codex app-server 和 Claude Agent SDK 接入。Node Bridge 位于 `scripts/provider-bridge/`。
+  阶段 2 通过共享 ACP v1 stdio 客户端接入 Antigravity、Fx、Kiro 和 ACP Registry。ACP 客户端文件与终端回调复用工作区沙箱和命令作用域。
+  阶段 3 通过原生 Python 客户端接入 OpenCode（HTTP REST + SSE v2/v1 与进程账本）和 Pi（严格 LF-JSONL RPC 与临时 MCP 扩展注入），并通过 `scripts/provider-bridge/` 的 Node Bridge 接入 Cursor（`@cursor/sdk`）与 Muse（`@muse-code/sdk`）。
+  阶段 4 补齐 `src/shared/types.ts` 的外部 Provider 实体与增量 `StreamEvent` 类型，并在 `provider.probe`、`provider.turn`、`provider.mcp.call` 接入带凭据脱敏的 Langfuse 观测。
 
 ### `skills/`（可复用开发任务模板）
 

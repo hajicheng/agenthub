@@ -30,6 +30,8 @@ agents {
   capabilities    text JSON         // string[]
   system_prompt   text NOT NULL
   adapter_name    text NOT NULL     // 'claude-code'|'codex'|'custom'|'mock'
+  provider_instance_id text NULL   // FK provider_instances ON DELETE SET NULL
+  provider_options_json text NOT NULL DEFAULT '{}'
   model_provider  text              // 仅 adapter_name='custom' 时填
   model_id        text              // 同上
   api_key         text              // 该 agent 单独的 key；NULL 走 env
@@ -353,3 +355,7 @@ ID 生成器统一在 `src/server/ids.ts`，nanoid 长度 12，URL-safe alphabet
 ## 后台任务（Spec 19）
 
 Python bootstrap 幂等创建 `background_tasks`：`id`（PK）、`conversation_id`（FK → conversations，级联删除）、`source_run_id`、`source_call_id`、`kind`（bash/mcp）、`title`、`command_or_tool`、`status`（running/input_required/completed/failed/cancelled）、`log_path`、`result_json`、`error`、`trace_context_json`、`cancel_requested_at`、`created_at`、`updated_at`、`finished_at`。索引为 `(conversation_id, status, created_at DESC)`。恢复时本地运行中任务标记失败；关闭服务时回收托管的进程树。完整 DDL 见 Spec 19 §6.1。
+
+## 外部 Provider 实例与会话
+
+FastAPI 启动时迁移 `provider_instances`、`provider_sessions` 以及 agents 的 Provider 字段。实例包含配置及探测缓存。会话绑定以会话、Agent、实例三列唯一，相关实体删除时级联清理。字段及约束见 [Spec 22 §8](22-external-agent-providers.md#8-数据模型与持久化变更l1-sqlite)。
