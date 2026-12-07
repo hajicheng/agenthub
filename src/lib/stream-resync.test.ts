@@ -38,4 +38,9 @@ describe('selectEventsAfterSnapshot', () => {
     const queued = [delta('boot2-1', 'a')]
     expect(selectEventsAfterSnapshot(queued, 'boot1-99')).toEqual([queued[0].event])
   })
+
+  it('only drops events for the conversation covered by the snapshot', () => {
+    const event = { ...delta('boot-4', 'a').event, conversationId: 'conv_2' }
+    expect(selectEventsAfterSnapshot([{ id: 'boot-4', event }], 'boot-5', 'conv_1')).toEqual([event])
+  })
 })

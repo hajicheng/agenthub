@@ -39,6 +39,7 @@ export interface DispatchState {
 }
 
 interface AppState {
+  workflowRuns: Record<string, Extract<StreamEvent, { type: 'workflow.run.updated' }>>
   // ─── 实体 ──────────────────────────────────────────
   conversations: Record<string, ConversationWithMeta>
   agents: Record<string, AgentRow>
@@ -229,6 +230,7 @@ export const useAppStore = create<AppState>()(
     pendingQuoteForInput: null,
     highlightedMessageId: null,
     streamConnected: false,
+    workflowRuns: {},
 
     setStreamConnected: (connected) =>
       set((s) => {
@@ -247,6 +249,7 @@ export const useAppStore = create<AppState>()(
 
     resetForStreamResync: () =>
       set((s) => {
+        s.workflowRuns = {}
         // 非当前会话直接丢缓存，打开时按快照重新加载；当前会话由 StreamProvider 立即重拉
         for (const convId of Object.keys(s.messageIdsByConv)) {
           if (convId === s.activeConversationId) continue
@@ -682,9 +685,15 @@ function applyEventDraft(s: AppState, event: StreamEvent): void {
           case 'heartbeat':
             return
 
+          case 'workflow.run.updated': {
+            const old = s.workflowRuns[event.runId]
+            if (!old || old.updatedAt <= event.updatedAt) s.workflowRuns[event.runId] = event
+            break
+          }
           case 'conversation.updated': {
             const conversation = s.conversations[event.conversationId]
             if (conversation && event.title !== undefined) conversation.title = event.title
+            if (conversation && event.workflowId !== undefined) conversation.workflowId = event.workflowId
             return
           }
 
@@ -721,6 +730,7 @@ function applyEventDraft(s: AppState, event: StreamEvent): void {
               state: 'running',
               error: null,
               parentRunId: event.parentRunId ?? null,
+              workflowNodeRunId: event.workflowNodeRunId ?? null,
               usage: previous?.usage ?? null,
               startedAt: previous?.startedAt ?? event.timestamp,
               finishedAt: null,
@@ -1324,7 +1334,7 @@ export const useTopLevelRunningRuns = (conversationId: string) =>
       const runs = s.runsByConv[conversationId]
       if (!runs) return []
       return Object.values(runs)
-        .filter((r) => r.status === 'running' && !r.parentRunId)
+        .filter((r) => r.status === 'running' && !r.parentRunId && !r.workflowNodeRunId)
         .sort((a, b) => a.startedAt - b.startedAt)
     }),
   )

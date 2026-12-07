@@ -84,6 +84,36 @@ class AgentRunner:
         self._schedule(row)
         return row["id"]
 
+    def start_workflow_node(self, *, node_run_id: str, agent_id: str, conversation_id: str, prompt: str,
+                            round_key: str | None = None) -> str:
+        with db_tx() as conn:
+            node = conn.execute(
+                "SELECT status,agent_run_id FROM workflow_node_runs WHERE id=?", (node_run_id,),
+            ).fetchone()
+            if not node or node["status"] != "running":
+                raise ValueError("Workflow node has not been claimed")
+            if node["agent_run_id"] and not round_key:
+                return node["agent_run_id"]
+            trigger_id = new_message_id()
+            conn.execute("""INSERT INTO messages(id,conversation_id,role,parts,status,created_at)
+                VALUES(?,?,'system',?,'complete',?)""",
+                         (trigger_id, conversation_id, json.dumps([{"type": "text", "content": prompt}]), now_ms()))
+            row = self._insert_run(conn, agent_id, conversation_id, trigger_id, override_prompt=prompt,
+                                   request_id=f"workflow:{node_run_id}" + (f":{round_key}" if round_key else ""))
+            conn.execute("UPDATE messages SET run_id=? WHERE id=?", (row["id"], trigger_id))
+            conn.execute("UPDATE workflow_node_runs SET agent_run_id=? WHERE id=?", (row["id"], node_run_id))
+            message = row_to_message(conn.execute("SELECT * FROM messages WHERE id=?", (trigger_id,)).fetchone())
+        publish(conversation_id, "message.added", message=message)
+        self._schedule(row)
+        return row["id"]
+
+    async def wait_for_phase(self, run_id: str) -> None:
+        if task := self._tasks.get(run_id):
+            await asyncio.shield(task)
+
+    def snapshot_parts(self, run_id: str, message: dict[str, Any]) -> list[dict[str, Any]]:
+        return self._message_buffers.get(run_id, {}).get(message["id"], message["parts"])
+
     def _insert_run(self, conn, agent_id, conversation_id, trigger_message_id, parent_run_id=None, override_prompt=None, request_id=None, parent_queue_run_id=None):
         run_id = new_run_id()
         conn.execute(
@@ -97,6 +127,13 @@ class AgentRunner:
     def _schedule(self, row, *, resumed: bool = False) -> None:
         run_id, conversation_id, agent_id = row["id"], row["conversation_id"], row["agent_id"]
         parent_run_id = row["parent_run_id"]
+        workflow = None
+        if (row["request_id"] or "").startswith("workflow:"):
+            with db_read() as db:
+                node = db.execute("SELECT input_snapshot_json FROM workflow_node_runs WHERE agent_run_id=?",
+                                  (run_id,)).fetchone()
+            if node:
+                workflow = parse_json(node[0], {})
         if self._closing or run_id in self._tasks:
             return
         timer = self._timers.pop(run_id, None)
@@ -148,7 +185,8 @@ class AgentRunner:
                 else:
                     publish(conversation_id, "run.start", runId=run_id, agentId=agent_id,
                             triggerMessageId=row["trigger_message_id"],
-                            **({"parentRunId": parent_run_id} if parent_run_id else {}))
+                            **({"parentRunId": parent_run_id} if parent_run_id else {}),
+                            **({"workflowNodeRunId": row["request_id"].split(":")[1]} if workflow is not None else {}))
                 with db_read() as conn:
                     snapshot = conn.execute("SELECT rollback_snapshot_json FROM agent_runs WHERE id = ?", (run_id,)).fetchone()
                 if snapshot and snapshot[0]:
@@ -162,6 +200,7 @@ class AgentRunner:
                     parent_run_id=parent_run_id,
                     override_prompt=row["override_prompt"],
                     observation=observation,
+                    workflow=workflow,
                 )
                 observation.status = outcome["status"]
                 if reason := outcome.get("stopReason"):
@@ -555,7 +594,9 @@ class AgentRunner:
                    WHERE r.state = 'complete' AND r.stop_reason = 'complete' AND q.status = 'queued' AND q.mode = 'follow_up'""",
             ).fetchall()
         for row in rows:
-            if row["state"] == "stopping":
+            if (row["request_id"] or "").startswith("workflow:"):
+                self._finalize_run(row["id"], row["conversation_id"], "interrupted", "Workflow server restarted")
+            elif row["state"] == "stopping":
                 self._finalize_run(row["id"], row["conversation_id"], "aborted", None)
             elif row["state"] == "waiting_signal":
                 agent = get_agent(row["agent_id"])
@@ -631,6 +672,7 @@ class AgentRunner:
         parent_run_id: str | None,
         override_prompt: str | None,
         observation: Observation,
+        workflow: dict | None = None,
     ) -> dict[str, Any]:
         try:
             with db_read() as conn:
@@ -673,7 +715,7 @@ class AgentRunner:
                             )
 
             outcome: dict[str, Any] = {}
-            if agent["isOrchestrator"] and not parent_run_id:
+            if agent["isOrchestrator"] and not parent_run_id and workflow is None:
                 await self._execute_orchestrator_run(
                     run_id=run_id,
                     abort_event=abort_event,
@@ -697,6 +739,7 @@ class AgentRunner:
                     attachments=attachments,
                     parent_run_id=parent_run_id,
                     observation=observation,
+                    workflow=workflow,
                 )
 
             if abort_event.is_set():
@@ -816,28 +859,37 @@ class AgentRunner:
         override_system_prompt: str | None = None,
         parent_run_id: str | None = None,
         delegate_task: DelegationHandler | None = None,
+        workflow: dict | None = None,
     ) -> dict[str, Any]:
         tool_names = [
             name for name in agent["toolNames"] if name not in ("plan_tasks", "delegate_task")
         ]
         adapter = adapter_registry.get_adapter(agent)
+        if workflow is not None and not workflow.get("allowTools", True) and isinstance(adapter, ExternalProviderAdapter):
+            raise ValueError("This external provider cannot guarantee a tool-free workflow node")
+        isolated_cwd = (workflow or {}).get("workspacePath")
+        effective_workspace = {**workspace, "mode": "local", "boundPath": isolated_cwd} if isolated_cwd else workspace
         inp = self._build_adapter_input(
             run_id=run_id,
             agent=agent,
-            workspace=workspace,
+            workspace=effective_workspace,
             conversation_id=conversation_id,
             trigger_message_id=trigger_message_id,
             prompt=prompt,
             attachments=attachments,
             tool_names=tool_names,
             override_system_prompt=override_system_prompt,
-            isolated=parent_run_id is not None,
+            isolated=parent_run_id is not None or workflow is not None,
             delegate_task=delegate_task,
         )
+        if workflow is not None:
+            inp.session_scope_key = workflow["sessionScopeKey"]
+            if not workflow.get("allowTools", True):
+                inp.tool_names = []
         async with AsyncExitStack() as stack:
             if isinstance(adapter, ExternalProviderAdapter):
                 inp.external_message_id = new_message_id()
-                inp.workspace_mode = workspace["mode"]
+                inp.workspace_mode = effective_workspace["mode"]
                 with db_read() as db:
                     inp.approval_mode = db.execute("SELECT approval_mode FROM conversations WHERE id=?",
                                                    (conversation_id,)).fetchone()[0]
@@ -846,7 +898,7 @@ class AgentRunner:
                 ctx = ToolContext(conversation_id, inp.workspace_path, inp.agent_id, run_id, abort_event,
                                   delegate_task, inp.external_message_id)
                 inp.mcp_server = AgentHubLocalMcpServer(ctx, inp.runtime,
-                    lambda kind, **fields: inp.provider_events.put_nowait((kind, fields)), workspace["mode"])
+                    lambda kind, **fields: inp.provider_events.put_nowait((kind, fields)), effective_workspace["mode"])
                 inp.mcp_url = await stack.enter_async_context(inp.mcp_server.listen())
                 inp.external_session = await stack.enter_async_context(external_sessions.lease(agent, inp, abort_event))
                 inp.record_usage = lambda limits: external_sessions.usage.update({inp.external_session.instance_id: limits})
@@ -1168,7 +1220,7 @@ class AgentRunner:
                         (json.dumps(ev["usage"]), run_id),
                     )
 
-            event_bus.publish(ev)
+            event_bus.publish({**ev, "runId": run_id})
 
         return {"artifactIds": artifact_ids, "summary": summary}
 
@@ -1335,7 +1387,9 @@ class AgentRunner:
             publish(conversation_id, "run.state", runId=run_id, state="paused")
         if queue_status:
             note_queue_transition(conversation_id, run_id, queue_status)
-        if reason == "complete" and not row["parent_run_id"] and not self._start_follow_up(conversation_id, run_id):
+        if (reason == "complete" and not row["parent_run_id"]
+                and not (row["request_id"] or "").startswith("workflow:")
+                and not self._start_follow_up(conversation_id, run_id)):
             with db_tx() as conn:
                 deferred = conn.execute(
                     """UPDATE run_message_queue SET status = 'paused' WHERE run_id = ? AND status = 'queued'

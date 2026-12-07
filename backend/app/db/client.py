@@ -156,6 +156,7 @@ def row_to_conversation(row: sqlite3.Row, ws_mode: str = "sandbox", ws_bound_pat
         "updatedAt": row["updated_at"],
         "workspaceMode": ws_mode,
         "workspaceBoundPath": ws_bound_path,
+        "workflowId": row["workflow_id"],
     }
 
 
@@ -242,6 +243,7 @@ def row_to_run(row: sqlite3.Row) -> dict[str, Any]:
         "resumable": row["state"] == "paused" or (row["state"] == "interrupted" and bool(row["checkpoint_json"]) and row["stop_reason"] != "restart_limit"),
         "canRollback": bool(row["rollback_snapshot_json"]),
         "pausedAt": row["paused_at"],
+        "workflowNodeRunId": row["request_id"].split(":", 1)[1] if (row["request_id"] or "").startswith("workflow:") else None,
     }
 
 
@@ -259,5 +261,6 @@ def row_to_settings(row: sqlite3.Row) -> dict[str, Any]:
         "deploymentPublishDir": row["deployment_publish_dir"],
         "deploymentPublicBaseUrl": row["deployment_public_base_url"],
         "guardrailsConfig": parse_json(row["guardrails_config"], None),
+        "workflowAgentLimit": row["workflow_agent_limit"],
         "updatedAt": row["updated_at"],
     }

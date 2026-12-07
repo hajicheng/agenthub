@@ -63,7 +63,7 @@ async def control(conversation_id: str, agent_id: str, action: Literal["compact"
         raise HTTPException(404, "Session not found")
     with db_read() as db:
         approval_mode = db.execute("SELECT approval_mode FROM conversations WHERE id=?", (conversation_id,)).fetchone()[0]
-        if not db.execute("""SELECT 1 FROM provider_sessions WHERE conversation_id=? AND agent_id=? AND status='active'""",
+        if not db.execute("""SELECT 1 FROM provider_sessions WHERE conversation_id=? AND agent_id=? AND session_scope_key='conversation' AND status='active'""",
                           (conversation_id, agent_id)).fetchone():
             raise HTTPException(404, "Session not found")
     inp = SimpleNamespace(conversation_id=conversation_id, agent_id=agent_id, run_id="control_" + uuid4().hex,

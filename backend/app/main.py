@@ -10,6 +10,8 @@ from app.db.client import close_db, init_db
 from app.observability import flush_traces
 from app.runner.agent_runner import agent_runner
 from app.services.background_task_service import background_task_service
+from app.workflow.workflow_engine import workflow_engine
+from app.workflow.triggers import workflow_scheduler
 from app.routers import (
     agents,
     background_tasks,
@@ -26,18 +28,26 @@ from app.routers import (
     provider_threads,
     runtime,
     skills,
-    stream,
+    ws,
+    workflows,
 )
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    _app.state.ws_shutdown = asyncio.Event()
+    _app.state.ws_connections = set()
     init_db()
     background_task_service.recover()
     agent_runner.recover()
+    workflow_engine.recover()
+    workflow_scheduler.start()
     try:
         yield
     finally:
+        await workflow_scheduler.shutdown()
+        await ws.shutdown(_app)
+        await workflow_engine.shutdown()
         await background_task_service.shutdown()
         await agent_runner.shutdown()
         from app.services.external_sessions import external_sessions
@@ -58,7 +68,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.include_router(stream.router)
+app.include_router(ws.router)
+app.include_router(workflows.router)
 app.include_router(agents.router)
 app.include_router(conversations.router)
 app.include_router(messages.router)

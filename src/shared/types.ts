@@ -638,12 +638,13 @@ export type StreamEvent =
   | (GlobalBaseEvent & { type: 'provider.status.updated'; instanceId: string; snapshot: ProviderSnapshot })
   | (BaseEvent &
       (
-    | { type: 'run.start'; runId: string; agentId: string; triggerMessageId: string; parentRunId?: string }
+    | { type: 'run.start'; runId: string; agentId: string; triggerMessageId: string; parentRunId?: string; workflowNodeRunId?: string }
     | { type: 'run.end'; runId: string; status: 'complete' | 'failed' | 'aborted' | 'interrupted'; error?: string; stopReason?: RunStopReason }
     | { type: 'run.guardrail'; runId: string; kind: GuardrailKind; detail: string }
     | { type: 'run.state'; runId: string; state: RunState; phase?: RunPhase; wakeAt?: number; restartCount?: number; canRollback?: boolean }
     | { type: 'tool.output.delta'; runId: string; messageId: string; callId: string; stream: 'stdout' | 'stderr'; chunk: string; elapsedMs: number; truncated?: boolean }
-    | { type: 'conversation.updated'; title?: string }
+    | { type: 'conversation.updated'; title?: string; workflowId?: string | null }
+    | { type: 'workflow.run.updated'; workflowId: string; runId: string; status: string; updatedAt: number; error?: string | null }
     | { type: 'background_task.updated'; task: BackgroundTaskRecord }
     | { type: 'run.queue.updated'; runId: string; items: QueuedRunInput[] }
     | { type: 'tool.approval.pending'; approval: PendingToolApproval }

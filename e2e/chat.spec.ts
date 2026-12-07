@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page, type WebSocketRoute } from '@playwright/test'
 
 const MOCK_AGENT = 'E2E Mock'
 
@@ -51,4 +51,40 @@ test('单聊：重新生成最后一条回复', async ({ page }) => {
   await msg.getByTitle(/重新生成/).click()
 
   await expect(lastCompleteAgentMsg(page)).toContainText('我是 Mock Agent', { timeout: 30_000 })
+})
+
+test('全局事件连接重连时，游标失效触发聊天快照恢复', async ({ page }) => {
+  const firstSocket = Promise.withResolvers<WebSocketRoute>()
+  let invalidateCursor = false
+  await page.routeWebSocket(/\/api\/ws\/events$/, (route) => {
+    const server = route.connectToServer()
+    if (!invalidateCursor) firstSocket.resolve(route)
+    route.onMessage((message) => {
+      if (invalidateCursor && typeof message === 'string') {
+        const frame = JSON.parse(message)
+        if (frame.method === 'init') {
+          server.send(JSON.stringify({ ...frame, data: { lastEventId: 'previousboot-1' } }))
+          return
+        }
+      }
+      server.send(message)
+    })
+  })
+  await createSingleChat(page)
+  const input = page.getByTestId('composer-input')
+  await input.fill('你好')
+  await input.press('Enter')
+  await expect(lastCompleteAgentMsg(page)).toContainText('我是 Mock Agent')
+
+  const snapshot = page.waitForResponse((response) => response.ok() && response.request().method() === 'GET'
+    && /\/api\/conversations\/[^/]+\/messages$/.test(new URL(response.url()).pathname))
+  invalidateCursor = true
+  await (await firstSocket.promise).close({ code: 1001 })
+  await snapshot
+  await expect(page.getByText('已连接', { exact: true })).toBeVisible()
+  await expect(lastCompleteAgentMsg(page)).toContainText('我是 Mock Agent')
+
+  await input.fill('写代码')
+  await input.press('Enter')
+  await expect(lastCompleteAgentMsg(page)).toContainText('React 计数器')
 })

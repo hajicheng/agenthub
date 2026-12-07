@@ -475,6 +475,8 @@ function ConversationItem({
 }) {
   const isPinned = !!conversation.pinnedAt
   const unread = useUnreadCount(conversation.id)
+  const workflowActive = useAppStore((state) => Object.values(state.workflowRuns).some((run) =>
+    run.conversationId === conversation.id && ['queued', 'running', 'waiting_approval'].includes(run.status)))
   return (
     <div
       className={cn(
@@ -520,6 +522,7 @@ function ConversationItem({
             <div className="flex items-center gap-1">
               {isPinned && <Pin className="size-3 shrink-0 fill-amber-400 text-amber-500" />}
               <div className="truncate text-[13px] font-medium leading-4">{conversation.title}</div>
+              {workflowActive && <span className="size-1.5 shrink-0 rounded-full bg-emerald-500" title="工作流运行中" aria-label="工作流运行中" />}
             </div>
           )}
           <div className="truncate text-[11px] leading-3.5 text-muted-foreground">

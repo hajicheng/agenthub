@@ -8,7 +8,11 @@ import {
   LayoutGrid,
   MousePointer2,
   Play,
+  Repeat,
+  ShieldCheck,
   Sparkles,
+  Terminal,
+  Workflow,
 } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
@@ -23,6 +27,10 @@ const ADD_BUTTONS: Array<{
   { kind: 'start', label: '开始', accent: 'hover:text-emerald-300', Icon: Play },
   { kind: 'agent', label: 'Agent', accent: 'hover:text-sky-300', Icon: Bot },
   { kind: 'condition', label: '条件', accent: 'hover:text-amber-300', Icon: GitBranch },
+  { kind: 'human_gate', label: '人工', accent: 'hover:text-rose-300', Icon: ShieldCheck },
+  { kind: 'script', label: '脚本', accent: 'hover:text-cyan-300', Icon: Terminal },
+  { kind: 'loop', label: '循环', accent: 'hover:text-orange-300', Icon: Repeat },
+  { kind: 'sub_workflow', label: '子流', accent: 'hover:text-violet-300', Icon: Workflow },
   { kind: 'output', label: '输出', accent: 'hover:text-fuchsia-300', Icon: Sparkles },
 ]
 

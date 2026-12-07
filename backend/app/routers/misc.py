@@ -27,6 +27,11 @@ router = APIRouter(prefix="/api", tags=["misc"])
 DAY_MS = 24 * 60 * 60 * 1000
 
 
+@router.get("/health")
+async def backend_health(request: Request) -> JSONResponse:
+    return JSONResponse({"backendPort": request.scope["server"][1]}, headers={"Cache-Control": "no-store"})
+
+
 @router.get("/platform")
 async def get_platform() -> JSONResponse:
     return JSONResponse({"platform": current_platform(), "evidenceGates": evidence_gates_enabled()})
@@ -76,7 +81,10 @@ async def patch_settings(request: Request) -> JSONResponse:
             body["guardrailsConfig"] = GuardrailsConfig.model_validate(body["guardrailsConfig"]).model_dump()
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
-    return JSONResponse({"settings": update_app_settings(body)})
+    try:
+        return JSONResponse({"settings": update_app_settings(body)})
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=422)
 
 
 @router.post("/settings/mobile-token")

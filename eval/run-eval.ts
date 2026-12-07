@@ -4,7 +4,7 @@
  *   node eval/run-eval.ts --check-fixtures
  *   node eval/run-eval.ts --groups single,orch-gate --agent ag_frontend --repeat 3
  *
- * 只通过 HTTP API 与 /api/stream 和运行中的 AgentHub 交互，不 import 服务端模块、不写 DB。
+ * 通过 HTTP API 和 /api/ws/events 与运行中的 AgentHub 交互。
  */
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'

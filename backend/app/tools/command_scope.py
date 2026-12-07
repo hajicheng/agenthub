@@ -77,8 +77,10 @@ command_scopes = CommandScopes()
 
 
 class CommandProcess:
-    def __init__(self, command: str, cwd: str, timeout: float, ctx: ToolContext) -> None:
+    def __init__(self, command: str, cwd: str, timeout: float, ctx: ToolContext, *,
+                 extra_env: dict[str, str] | None = None) -> None:
         self.command, self.cwd, self.timeout, self.ctx = command, cwd, timeout, ctx
+        self.extra_env = extra_env or {}
         self.call_id = ctx.call_id or uuid4().hex
         self.scope = command_scopes.get(ctx.run_id)
         self.path = log_path(self.call_id)
@@ -128,6 +130,8 @@ class CommandProcess:
         self.path.write_bytes(b"")
         self.decoders = {stream: codecs.getincrementaldecoder("utf-8")("replace") for stream in self.tails}
         env = build_sandbox_env()
+        if self.extra_env:
+            env.update(self.extra_env)
         if IS_WINDOWS:
             self.process = subprocess.Popen(
                 ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",

@@ -21,6 +21,7 @@ import { WorkflowControls } from './workflow-controls'
 import { WorkflowEdgeComponent } from './workflow-edge'
 import { WorkflowNodeComponent } from './workflow-node'
 import { WorkflowNodeInspector } from './workflow-node-inspector'
+import { WorkflowRunPanel } from './workflow-run-panel'
 import { WorkflowToolbelt } from './workflow-toolbelt'
 import './workflow-canvas.css'
 
@@ -42,6 +43,16 @@ function WorkflowEditorInner() {
   const workflows = useWorkflowStore((s) => s.workflows)
   const activeWorkflowId = useWorkflowStore((s) => s.activeWorkflowId)
   const hydrate = useWorkflowStore((s) => s.hydrate)
+  const hydrated = useWorkflowStore((s) => s.hydrated)
+  const connectWorkflow = useWorkflowStore((s) => s.connectWorkflow)
+  const setActiveWorkflow = useWorkflowStore((s) => s.setActiveWorkflow)
+  const createWorkflow = useWorkflowStore((s) => s.createWorkflow)
+  const duplicateWorkflow = useWorkflowStore((s) => s.duplicateWorkflow)
+  const deleteWorkflow = useWorkflowStore((s) => s.deleteWorkflow)
+  const importWorkflow = useWorkflowStore((s) => s.importWorkflowJson)
+  const syncError = useWorkflowStore((s) => s.syncError)
+  const syncConflict = useWorkflowStore((s) => s.syncConflict)
+  const resolveConflict = useWorkflowStore((s) => s.resolveConflict)
   const onNodesChange = useWorkflowStore((s) => s.onNodesChange)
   const onEdgesChange = useWorkflowStore((s) => s.onEdgesChange)
   const onConnect = useWorkflowStore((s) => s.onConnect)
@@ -60,10 +71,15 @@ function WorkflowEditorInner() {
   const [contextMenu, setContextMenu] = useState<CanvasContextMenuState | null>(null)
   const [editingName, setEditingName] = useState(false)
   const [draftName, setDraftName] = useState('')
+  const [libraryError, setLibraryError] = useState('')
 
   useEffect(() => {
     hydrate()
   }, [hydrate])
+
+  useEffect(() => {
+    if (hydrated) return connectWorkflow(activeWorkflowId)
+  }, [activeWorkflowId, connectWorkflow, hydrated])
 
   const activeWorkflow = workflows[activeWorkflowId]
   const nodes = useMemo(() => activeWorkflow?.nodes ?? [], [activeWorkflow])
@@ -217,6 +233,31 @@ function WorkflowEditorInner() {
         </div>
 
         <div className="no-drag flex items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#111111]/88 p-1 shadow-[0_8px_28px_rgba(0,0,0,0.45)] backdrop-blur-2xl">
+          <details className="relative text-xs text-white">
+            <summary className="cursor-pointer rounded px-2 py-1.5">工作流库</summary>
+            <div className="absolute right-0 z-20 mt-2 grid w-64 gap-2 rounded-xl border border-white/15 bg-[#17171c] p-3 shadow-xl">
+              <select aria-label="选择工作流" value={activeWorkflowId} onChange={(e) => setActiveWorkflow(e.target.value)}
+                className="rounded border border-white/15 bg-[#17171c] p-2 text-white">
+                {Object.values(workflows).map((workflow) => <option value={workflow.id} key={workflow.id}>{workflow.name}</option>)}
+              </select>
+              <div className="flex gap-3">
+                <button type="button" onClick={() => createWorkflow()}>新建</button>
+                <button type="button" onClick={() => duplicateWorkflow(activeWorkflowId)}>复制</button>
+                <button type="button" onClick={() => {
+                  if (window.confirm(`删除「${activeWorkflow?.name}」？`)) deleteWorkflow(activeWorkflowId)
+                }}>删除</button>
+              </div>
+              <label className="grid gap-1">导入 JSON<input type="file" accept=".json,application/json" onChange={(e) => {
+                const file = e.currentTarget.files?.[0]
+                if (file) void file.text().then((text) => {
+                  const result = importWorkflow(text)
+                  setLibraryError(result.ok ? '' : result.error)
+                }).catch((error) => setLibraryError(String(error)))
+                e.currentTarget.value = ''
+              }} /></label>
+            </div>
+          </details>
+          <WorkflowRunPanel />
           <button
             type="button"
             onClick={resetActiveWorkflowToTemplate}
@@ -237,6 +278,15 @@ function WorkflowEditorInner() {
           </button>
         </div>
       </div>
+
+      {(syncError || libraryError) && <div className="absolute top-14 left-5 z-40 flex max-w-lg flex-wrap gap-2 rounded-lg bg-red-950 p-2.5 text-xs text-red-100" role="alert">
+        <span>{syncError || libraryError}</span>
+        {syncConflict && <>
+          <button type="button" className="underline" onClick={() => void resolveConflict(true).catch((error) => setLibraryError(String(error)))}>保留编辑并重试</button>
+          <button type="button" className="underline" onClick={() => void resolveConflict(false).catch((error) => setLibraryError(String(error)))}>采用服务器版本</button>
+        </>}
+        {!hydrated && <button className="underline" onClick={hydrate}>重新加载</button>}
+      </div>}
 
       <ReactFlow
         nodes={nodes}

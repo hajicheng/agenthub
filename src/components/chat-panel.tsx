@@ -7,6 +7,7 @@ import { memo, useEffect, useMemo, useState } from 'react'
 import { AgentInfoPopover } from '@/components/agent-info-popover'
 import { AskUserQuestionDialog } from '@/components/ask-user-question-dialog'
 import { ConversationOutline } from '@/components/conversation-outline'
+import { ConversationWorkflow } from '@/components/workflow/conversation-workflow'
 import { PendingBashCommandsPanel } from '@/components/pending-bash-commands-panel'
 import { PendingWritesPanel, diffTabPendingId, isDiffTabId } from '@/components/pending-writes-panel'
 import { PinnedMessagesBar } from '@/components/pinned-messages-bar'
@@ -243,6 +244,7 @@ export function ChatPanel() {
             <FolderOpen className="size-4" />
           </Button>
           <ConversationOutline conversationId={conv.id} />
+          <ConversationWorkflow key={`workflow:${conv.id}`} conversation={conv} />
           <Button
             size="icon-sm"
             variant="ghost"

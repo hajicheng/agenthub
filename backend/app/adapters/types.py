@@ -44,6 +44,7 @@ class AdapterInput:
     external_message_id: str | None = None
     workspace_mode: str = "sandbox"
     approval_mode: str = "ask"
+    session_scope_key: str = "conversation"
     mcp_url: str | None = None
     record_usage: Any = None
     record_turn: Any = None

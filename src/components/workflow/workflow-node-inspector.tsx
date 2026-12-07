@@ -1,10 +1,15 @@
 'use client'
 
-import { Trash2, X } from 'lucide-react'
-import { useMemo } from 'react'
+import { Plus, Trash2, X } from 'lucide-react'
+import { nanoid } from 'nanoid'
+import { useMemo, useState } from 'react'
 
+import { issueWebhookToken, revokeWebhookToken } from '@/lib/ws/workflow-ws-service'
 import { useAppStore } from '@/stores/app-store'
 import { useWorkflowStore } from '@/stores/workflow-store'
+
+import { formatStats, parseNodeStats } from './workflow-stats'
+import { statusLabel } from './workflow-run-panel'
 
 export function WorkflowNodeInspector() {
   const workflows = useWorkflowStore((s) => s.workflows)
@@ -13,6 +18,11 @@ export function WorkflowNodeInspector() {
   const setSelectedNodeId = useWorkflowStore((s) => s.setSelectedNodeId)
   const updateNodeData = useWorkflowStore((s) => s.updateNodeData)
   const deleteNode = useWorkflowStore((s) => s.deleteNode)
+  const runtime = useWorkflowStore((s) => s.runtime)
+  const log = useWorkflowStore((s) => selectedNodeId ? s.logs[selectedNodeId] : undefined)
+  const command = useWorkflowStore((s) => s.workflowCommand)
+  const [instruction, setInstruction] = useState('')
+  const [executionError, setExecutionError] = useState('')
 
   const agentsMap = useAppStore((s) => s.agents)
   const agents = useMemo(() => Object.values(agentsMap), [agentsMap])
@@ -22,6 +32,20 @@ export function WorkflowNodeInspector() {
   if (!node) return null
 
   const { data } = node
+  const attempt = runtime?.nodeRuns.find((item) => item.node_id === node.id)
+  const run = runtime?.activeRun
+  const nodeRunning = attempt?.status === 'running' || attempt?.status === 'waiting_approval' || attempt?.status === 'queued'
+  const runActive = !!run && ['queued', 'running', 'waiting_approval'].includes(run.status)
+  const nodeStats = parseNodeStats(attempt?.output_json)
+
+  function execute(action: string) {
+    setExecutionError('')
+    const args = action === 'debug' ? { nodeId: node?.id, runId: run?.runId, idempotencyKey: nanoid(),
+      ...(instruction ? { inputOverride: { text: instruction } } : {}) }
+      : { nodeId: node?.id, runId: run?.runId, action, text: instruction }
+    void command(action === 'debug' ? 'node.run' : 'run.control', args)
+      .catch((error) => setExecutionError(error instanceof Error ? error.message : String(error)))
+  }
 
   return (
     <aside className="nodrag nopan pointer-events-auto absolute top-16 right-5 bottom-20 z-30 flex w-80 flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#141418]/92 text-white shadow-[0_16px_48px_rgba(0,0,0,0.65)] backdrop-blur-2xl">
@@ -55,7 +79,7 @@ export function WorkflowNodeInspector() {
           <input
             type="text"
             value={data.title}
-            onChange={(e) => updateNodeData(node.id, { title: e.target.value })}
+            onChange={(e) => updateNodeData(node.id, { title: e.target.value || '未命名节点' })}
             className="w-full rounded-xl border border-white/10 bg-white/[0.05] px-3 py-2 text-xs text-white outline-none transition focus:border-fuchsia-400/60"
           />
         </Field>
@@ -77,16 +101,32 @@ export function WorkflowNodeInspector() {
                 value={data.triggerType ?? 'manual'}
                 onChange={(e) =>
                   updateNodeData(node.id, {
-                    triggerType: e.target.value as 'manual' | 'message' | 'schedule',
+                    triggerType: e.target.value as 'manual' | 'message' | 'schedule' | 'webhook',
                   })
                 }
                 className="w-full rounded-xl border border-white/10 bg-[#1c1c22] px-3 py-2 text-xs text-white outline-none focus:border-fuchsia-400/60"
               >
                 <option value="manual">手动触发</option>
-                <option value="message">会话消息触发</option>
-                <option value="schedule">定时计划触发</option>
+                <option value="message">从会话 /workflow 触发</option>
+                <option value="schedule">定时计划 (Cron)</option>
+                <option value="webhook">Webhook HTTP 触发</option>
               </select>
             </Field>
+            {data.triggerType === 'schedule' && (
+              <Field label="Cron 表达式（5 段：分 时 日 月 周）">
+                <input
+                  type="text"
+                  value={data.cronExpression ?? ''}
+                  onChange={(e) => updateNodeData(node.id, { cronExpression: e.target.value })}
+                  placeholder="*/30 * * * *"
+                  className="w-full rounded-xl border border-white/10 bg-white/[0.05] px-3 py-2 font-mono text-xs text-white outline-none focus:border-fuchsia-400/60"
+                />
+                <p className="mt-1 text-[11px] text-white/45">示例：<code>0 9 * * 1-5</code>（工作日 09:00）</p>
+              </Field>
+            )}
+            {data.triggerType === 'webhook' && (
+              <WebhookField workflowId={activeWorkflow.id} initialToken={runtime?.workflow.webhookToken ?? activeWorkflow.webhookToken ?? null} />
+            )}
             <Field label="默认输入提示">
               <textarea
                 rows={4}
@@ -110,7 +150,7 @@ export function WorkflowNodeInspector() {
                 }
                 className="w-full rounded-xl border border-white/10 bg-[#1c1c22] px-3 py-2 text-xs text-white outline-none focus:border-fuchsia-400/60"
               >
-                <option value="">未指定（运行时选择）</option>
+                <option value="">请选择 Agent</option>
                 {agents.map((agent) => (
                   <option key={agent.id} value={agent.id}>
                     {agent.name} ({agent.modelId})
@@ -138,6 +178,42 @@ export function WorkflowNodeInspector() {
                 className="size-4 accent-fuchsia-400"
               />
             </label>
+            <Field label="原生会话">
+              <select className="w-full rounded border border-white/15 bg-[#1c1c22] p-2" value={data.threadMode ?? 'isolated'}
+                onChange={(e) => updateNodeData(node.id, { threadMode: e.target.value === 'reuse' ? 'reuse' : 'isolated' })}>
+                <option value="isolated">独立线程</option><option value="reuse">复用上游线程</option>
+              </select>
+            </Field>
+            {data.threadMode === 'reuse' && <Field label="上游 Agent 节点">
+              <select className="w-full rounded border border-white/15 bg-[#1c1c22] p-2" value={data.reuseFromNodeId ?? ''}
+                onChange={(e) => updateNodeData(node.id, { reuseFromNodeId: e.target.value || null })}>
+                <option value="">选择节点</option>
+                {activeWorkflow.nodes.filter((item) => item.id !== node.id && item.data.kind === 'agent' && item.data.agentId === data.agentId)
+                  .map((item) => <option key={item.id} value={item.id}>{item.data.title}</option>)}
+              </select>
+            </Field>}
+            <Field label="执行超时（秒）"><input type="number" min={1} max={86400} className="w-full rounded border border-white/15 p-2"
+              value={data.timeoutSeconds ?? 600} onChange={(e) => {
+                const timeoutSeconds = e.target.valueAsNumber
+                if (Number.isInteger(timeoutSeconds) && timeoutSeconds >= 1 && timeoutSeconds <= 86400) updateNodeData(node.id, { timeoutSeconds })
+              }} /></Field>
+            <label className="flex cursor-pointer items-center justify-between rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2.5">
+              <span className="text-white/80">Git Worktree 隔离（并行写代码）</span>
+              <input type="checkbox" className="size-4 accent-fuchsia-400" checked={data.workspaceStrategy === 'worktree'}
+                onChange={(e) => updateNodeData(node.id, { workspaceStrategy: e.target.checked ? 'worktree' : 'shared' })} />
+            </label>
+            {data.workspaceStrategy === 'worktree' && <p className="text-[11px] text-white/45">需要 Git 仓库工作区；节点在独立分支运行，结束后保留分支与 diff。</p>}
+            <SchemaField key={node.id} schema={data.outputSchema ?? undefined} retries={data.schemaRetries ?? 2}
+              onSchema={(outputSchema) => updateNodeData(node.id, { outputSchema })}
+              onRetries={(schemaRetries) => updateNodeData(node.id, { schemaRetries })} />
+            <Field label="失败回退 Agent">
+              <select className="w-full rounded border border-white/15 bg-[#1c1c22] p-2" value={data.fallbackAgentId ?? ''}
+                onChange={(e) => updateNodeData(node.id, { fallbackAgentId: e.target.value || null })}>
+                <option value="">不启用</option>
+                {agents.filter((agent) => agent.id !== data.agentId).map((agent) =>
+                  <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+              </select>
+            </Field>
           </>
         )}
 
@@ -147,14 +223,213 @@ export function WorkflowNodeInspector() {
               rows={3}
               value={data.expression ?? ''}
               onChange={(e) => updateNodeData(node.id, { expression: e.target.value })}
-              placeholder="例如：output.needsReview === true"
+              placeholder="例如：'needsReview' in input and input.needsReview == True"
               className="w-full resize-none rounded-xl border border-amber-400/25 bg-amber-500/10 px-3 py-2 font-mono text-xs text-amber-100 outline-none focus:border-amber-400/60"
             />
             <p className="mt-1.5 text-[11px] text-white/45">
               绿色出口表示「满足」，琥珀色出口表示「否则」。
             </p>
+            <p className="mt-1 text-[11px] text-white/45">
+              带连字符的节点 ID 用 <code>{"nodes['node-id'].text"}</code> 引用。
+            </p>
           </Field>
         )}
+
+        {data.kind === 'human_gate' && (
+          <>
+            <Field label="决策模式">
+              <select
+                value={data.gateMode ?? 'approve'}
+                onChange={(e) => updateNodeData(node.id, { gateMode: e.target.value === 'choice' ? 'choice' : 'approve' })}
+                className="w-full rounded-xl border border-white/10 bg-[#1c1c22] px-3 py-2 text-xs text-white outline-none focus:border-fuchsia-400/60"
+              >
+                <option value="approve">批准 / 拒绝（双出口）</option>
+                <option value="choice">多选项分支决策</option>
+              </select>
+            </Field>
+            <Field label="审批提示 / 问题描述">
+              <textarea
+                rows={3}
+                value={data.gatePrompt ?? ''}
+                onChange={(e) => updateNodeData(node.id, { gatePrompt: e.target.value })}
+                placeholder="支持 {{nodeId.text}} 模板渲染…"
+                className="w-full resize-none rounded-xl border border-white/10 bg-white/[0.05] px-3 py-2 text-xs text-white outline-none focus:border-fuchsia-400/60"
+              />
+            </Field>
+            {data.gateMode === 'choice' && (
+              <>
+                <label className="flex cursor-pointer items-center justify-between rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2">
+                  <span className="text-white/80">允许多选并发分支</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(data.gateMultiSelect)}
+                    onChange={(e) => updateNodeData(node.id, { gateMultiSelect: e.target.checked })}
+                    className="size-4 accent-fuchsia-400"
+                  />
+                </label>
+                <Field label="候选决策项（每项生成右侧出口）">
+                  <div className="space-y-1.5">
+                    {(data.gateOptions ?? []).map((opt, index) => (
+                      <div key={index} className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={opt.label}
+                          onChange={(e) => {
+                            const next = [...(data.gateOptions ?? [])]
+                            next[index] = { ...opt, label: e.target.value }
+                            updateNodeData(node.id, { gateOptions: next })
+                          }}
+                          placeholder={`选项 ${index + 1}`}
+                          className="flex-1 rounded-lg border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-xs text-white outline-none focus:border-fuchsia-400/60"
+                        />
+                        <button
+                          type="button"
+                          disabled={(data.gateOptions ?? []).length <= 2}
+                          onClick={() => {
+                            const next = (data.gateOptions ?? []).filter((_, i) => i !== index)
+                            updateNodeData(node.id, { gateOptions: next })
+                          }}
+                          className="rounded p-1 text-white/45 hover:text-red-300 disabled:opacity-30"
+                        >
+                          <X className="size-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                    {(data.gateOptions ?? []).length < 8 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateNodeData(node.id, {
+                            gateOptions: [...(data.gateOptions ?? []), { label: `选项 ${(data.gateOptions?.length ?? 0) + 1}`, description: '' }],
+                          })
+                        }
+                        className="inline-flex items-center gap-1 text-[11px] text-rose-300 hover:underline"
+                      >
+                        <Plus className="size-3" /> 添加选项
+                      </button>
+                    )}
+                  </div>
+                </Field>
+              </>
+            )}
+          </>
+        )}
+
+        {data.kind === 'script' && (
+          <>
+            <Field label="Shell 脚本命令（受 Workspace 沙箱约束）">
+              <textarea
+                rows={4}
+                value={data.command ?? ''}
+                onChange={(e) => updateNodeData(node.id, { command: e.target.value })}
+                placeholder="例如：pnpm test 或 python test.py {{start.text}}（自动转义；也可读 $env:WORKFLOW_INPUT_TEXT）"
+                className="w-full resize-none rounded-xl border border-cyan-400/25 bg-cyan-500/10 px-3 py-2 font-mono text-xs text-cyan-100 outline-none focus:border-cyan-400/60"
+              />
+            </Field>
+            <label className="flex cursor-pointer items-center justify-between rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2.5">
+              <span className="text-white/80">非零退出码视为节点失败</span>
+              <input
+                type="checkbox"
+                checked={data.failOnNonZero ?? true}
+                onChange={(e) => updateNodeData(node.id, { failOnNonZero: e.target.checked })}
+                className="size-4 accent-fuchsia-400"
+              />
+            </label>
+            <Field label="执行超时（秒）">
+              <input
+                type="number"
+                min={1}
+                max={86400}
+                value={data.timeoutSeconds ?? 300}
+                onChange={(e) => {
+                  const timeoutSeconds = e.target.valueAsNumber
+                  if (Number.isInteger(timeoutSeconds) && timeoutSeconds >= 1 && timeoutSeconds <= 86400) {
+                    updateNodeData(node.id, { timeoutSeconds })
+                  }
+                }}
+                className="w-full rounded border border-white/15 p-2"
+              />
+            </Field>
+          </>
+        )}
+
+        {data.kind === 'loop' && (
+          <>
+            <Field label="最大迭代次数（1–20）">
+              <input
+                type="number"
+                min={1}
+                max={20}
+                value={data.maxIterations ?? 3}
+                onChange={(e) => {
+                  const maxIterations = e.target.valueAsNumber
+                  if (Number.isInteger(maxIterations) && maxIterations >= 1 && maxIterations <= 20) {
+                    updateNodeData(node.id, { maxIterations })
+                  }
+                }}
+                className="w-full rounded border border-white/15 p-2"
+              />
+            </Field>
+            <Field label="继续迭代条件表达式（为真且未达上限时走上方橙色出口）">
+              <textarea
+                rows={3}
+                value={data.expression ?? ''}
+                onChange={(e) => updateNodeData(node.id, { expression: e.target.value })}
+                placeholder="例如：nodes['test-node'].json.exitCode != 0"
+                className="w-full resize-none rounded-xl border border-orange-400/25 bg-orange-500/10 px-3 py-2 font-mono text-xs text-orange-100 outline-none focus:border-orange-400/60"
+              />
+              <p className="mt-1.5 text-[11px] text-white/45">
+                上方橙色出口连回循环体起点（如修复/编码节点），下方绿色出口连接闭环完成后的下游节点；可用 <code>loop.iteration</code> 读取当前轮次。
+              </p>
+            </Field>
+          </>
+        )}
+
+        {data.kind === 'sub_workflow' && (
+          <>
+            <Field label="调用目标工作流">
+              <select
+                value={data.subWorkflowId ?? ''}
+                onChange={(e) => updateNodeData(node.id, { subWorkflowId: e.target.value || null })}
+                className="w-full rounded-xl border border-white/10 bg-[#1c1c22] px-3 py-2 text-xs text-white outline-none focus:border-fuchsia-400/60"
+              >
+                <option value="">请选择子工作流</option>
+                {Object.values(workflows)
+                  .filter((wf) => wf.id !== activeWorkflow.id)
+                  .map((wf) => (
+                    <option key={wf.id} value={wf.id}>
+                      {wf.name} ({wf.id})
+                    </option>
+                  ))}
+              </select>
+            </Field>
+            <Field label="子工作流输入（留空继承上游文本；支持模板或 JSON 对象）">
+              <textarea
+                rows={4}
+                value={data.subWorkflowInput ?? ''}
+                onChange={(e) => updateNodeData(node.id, { subWorkflowInput: e.target.value })}
+                placeholder="可选：{{planner.text}} 或 JSON 字符串"
+                className="w-full resize-none rounded-xl border border-white/10 bg-white/[0.05] px-3 py-2 font-mono text-xs text-white outline-none focus:border-fuchsia-400/60"
+              />
+            </Field>
+          </>
+        )}
+
+        <section className="grid gap-2 border-t border-white/10 pt-3">
+          {attempt && <p>第 {attempt.attempt} 次 · {statusLabel[attempt.status] ?? attempt.status}</p>}
+          {nodeStats && <p className="text-white/55">{formatStats(nodeStats.durationMs, nodeStats.usage)}{nodeStats.fallback ? ` · 已回退到 ${nodeStats.fallback}` : ''}{nodeStats.retries ? ` · Schema 纠错 ${nodeStats.retries} 次` : ''}</p>}
+          <input value={instruction} onChange={(e) => setInstruction(e.target.value)} placeholder={nodeRunning ? '插入指令' : '调试输入'}
+            className="rounded border border-white/15 p-2" />
+          <div className="flex gap-3">
+            <button className="text-sky-300 disabled:text-white/35" type="button" disabled={runActive} onClick={() => execute('debug')}>单节点运行</button>
+            {nodeRunning && <button className="text-sky-300" type="button" disabled={!instruction.trim()} onClick={() => execute('steer')}>插话</button>}
+            {nodeRunning && <button className="text-red-300" type="button" onClick={() => execute('cancel')}>停止节点</button>}
+          </div>
+          {(executionError || attempt?.error) && <p role="alert" className="text-red-300">{executionError || attempt?.error}</p>}
+          {(log || attempt?.output_json) && <pre aria-label="节点实时日志" className="max-h-64 overflow-auto whitespace-pre-wrap rounded bg-black/30 p-2 font-mono">
+            {log || attempt?.output_json}
+          </pre>}
+        </section>
 
         {data.kind === 'output' && (
           <>
@@ -203,5 +478,130 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
       <div className="text-[11px] font-medium text-white/60">{label}</div>
       {children}
     </div>
+  )
+}
+
+function SchemaField({ schema, retries, onSchema, onRetries }: {
+  schema: Record<string, unknown> | undefined
+  retries: number
+  onSchema: (schema: Record<string, unknown> | undefined) => void
+  onRetries: (retries: number) => void
+}) {
+  const [draft, setDraft] = useState(() => (schema ? JSON.stringify(schema, null, 2) : ''))
+  const [problem, setProblem] = useState('')
+
+  function change(text: string) {
+    setDraft(text)
+    if (!text.trim()) {
+      setProblem('')
+      onSchema(undefined)
+      return
+    }
+    try {
+      const parsed: unknown = JSON.parse(text)
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Schema 必须是 JSON 对象')
+      setProblem('')
+      onSchema(parsed as Record<string, unknown>)
+    } catch (error) {
+      setProblem(error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  return (
+    <>
+      <Field label="输出 JSON Schema（可选）">
+        <textarea
+          rows={5}
+          value={draft}
+          onChange={(e) => change(e.target.value)}
+          placeholder='{"type":"object","required":["summary"]}'
+          className="w-full resize-none rounded-xl border border-white/10 bg-white/[0.05] px-3 py-2 font-mono text-xs text-white outline-none focus:border-fuchsia-400/60"
+        />
+        {problem && <p role="alert" className="mt-1 text-[11px] text-red-300">{problem}（未保存）</p>}
+      </Field>
+      {schema && (
+        <Field label="Schema 自动纠错次数（0–2）">
+          <input
+            type="number"
+            min={0}
+            max={2}
+            value={retries}
+            onChange={(e) => {
+              const value = e.target.valueAsNumber
+              if (Number.isInteger(value) && value >= 0 && value <= 2) onRetries(value)
+            }}
+            className="w-full rounded border border-white/15 p-2"
+          />
+        </Field>
+      )}
+    </>
+  )
+}
+
+function WebhookField({ workflowId, initialToken }: { workflowId: string; initialToken: string | null }) {
+  const [token, setToken] = useState<string | null>(initialToken)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function manage(action: 'issue' | 'rotate' | 'revoke') {
+    setBusy(true)
+    setError('')
+    try {
+      if (action === 'revoke') {
+        await revokeWebhookToken(workflowId)
+        setToken(null)
+      } else {
+        setToken(await issueWebhookToken(workflowId, action === 'rotate'))
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const endpoint = `/api/workflows/${encodeURIComponent(workflowId)}/webhook`
+
+  return (
+    <Field label="Webhook 端点与密钥">
+      <div className="space-y-2 rounded-xl border border-white/10 bg-white/[0.04] p-2.5 text-[11px]">
+        <div className="break-all font-mono text-white/75">POST {endpoint}</div>
+        {token ? (
+          <>
+            <div className="break-all rounded bg-black/40 p-1.5 font-mono text-emerald-300">
+              X-Webhook-Token: {token}
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void manage('rotate')}
+                className="text-sky-300 hover:underline disabled:opacity-40"
+              >
+                轮换密钥
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void manage('revoke')}
+                className="text-red-300 hover:underline disabled:opacity-40"
+              >
+                吊销
+              </button>
+            </div>
+          </>
+        ) : (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void manage('issue')}
+            className="text-emerald-300 hover:underline disabled:opacity-40"
+          >
+            生成 Webhook 密钥
+          </button>
+        )}
+        {error && <p role="alert" className="text-red-300">{error}</p>}
+      </div>
+    </Field>
   )
 }

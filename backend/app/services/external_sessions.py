@@ -65,7 +65,7 @@ class ExternalSessionManager:
 
     @asynccontextmanager
     async def lease(self, agent: dict, inp: AdapterInput, abort: asyncio.Event) -> AsyncIterator[ExternalSession]:
-        key = (inp.conversation_id, inp.agent_id)
+        key = (inp.conversation_id, inp.agent_id, inp.session_scope_key)
         lock = self.locks.setdefault(key, asyncio.Lock())
         async with lock:
             async with self._open(agent, inp, abort) as session:
@@ -81,10 +81,10 @@ class ExternalSessionManager:
             "options": agent.get("providerOptions"), "model": inp.model_id,
             "account": inherited_account_identity(instance),
         })
-        key = (inp.conversation_id, inp.agent_id, instance_id, identity)
+        key = (inp.conversation_id, inp.agent_id, instance_id, identity, inp.session_scope_key)
         with db_read() as db:
             row = db.execute("""SELECT native_thread_id FROM provider_sessions WHERE conversation_id=? AND agent_id=?
-                AND provider_instance_id=? AND continuation_key=? AND status='active'""", key).fetchone()
+                AND provider_instance_id=? AND continuation_key=? AND session_scope_key=? AND status='active'""", key).fetchone()
         client = self.idle.pop(key, None)
         timer = self.timers.pop(key, None)
         if timer:
@@ -135,7 +135,7 @@ class ExternalSessionManager:
             scope.external_processes.discard(client)
             self.active.pop(inp.run_id, None)
 
-    def evict(self, key: tuple[str, str, str, str]) -> None:
+    def evict(self, key: tuple[str, str, str, str, str]) -> None:
         client = self.idle.pop(key, None)
         self.timers.pop(key, None)
         if client:
@@ -156,23 +156,24 @@ class ExternalSessionManager:
         session.native_thread = thread
         with db_tx() as db:
             db.execute("""UPDATE provider_sessions SET status='invalidated' WHERE conversation_id=?
-                       AND agent_id=? AND provider_instance_id<>?""", (inp.conversation_id, inp.agent_id, session.instance_id))
+                       AND agent_id=? AND provider_instance_id<>? AND session_scope_key=?""",
+                       (inp.conversation_id, inp.agent_id, session.instance_id, inp.session_scope_key))
             db.execute("""INSERT INTO provider_sessions(id,conversation_id,agent_id,provider_instance_id,driver_kind,
-                continuation_key,native_thread_id,workspace_cwd,model_id,runtime_options_json,created_at,updated_at)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(conversation_id,agent_id,provider_instance_id) DO UPDATE SET
+                continuation_key,native_thread_id,workspace_cwd,model_id,runtime_options_json,created_at,updated_at,session_scope_key)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(conversation_id,agent_id,provider_instance_id,session_scope_key) DO UPDATE SET
                 continuation_key=excluded.continuation_key,native_thread_id=excluded.native_thread_id,
                 last_native_turn_id=CASE WHEN native_thread_id=excluded.native_thread_id THEN last_native_turn_id END,
                 workspace_cwd=excluded.workspace_cwd,model_id=excluded.model_id,
                 runtime_options_json=excluded.runtime_options_json,status='active',updated_at=excluded.updated_at""",
                        ("ps_" + uuid4().hex, inp.conversation_id, inp.agent_id, session.instance_id,
                         session.instance.driverKind, session.identity, thread, inp.workspace_path, inp.model_id,
-                        json.dumps(inp.provider_options), now_ms(), now_ms()))
+                        json.dumps(inp.provider_options), now_ms(), now_ms(), inp.session_scope_key))
 
     def record_turn(self, inp: AdapterInput, session: ExternalSession, turn: str) -> None:
         with db_tx() as db:
             db.execute("""UPDATE provider_sessions SET last_native_turn_id=?,updated_at=? WHERE conversation_id=?
-                AND agent_id=? AND provider_instance_id=? AND continuation_key=?""",
-                (turn, now_ms(), inp.conversation_id, inp.agent_id, session.instance_id, session.identity))
+                AND agent_id=? AND provider_instance_id=? AND continuation_key=? AND session_scope_key=?""",
+                (turn, now_ms(), inp.conversation_id, inp.agent_id, session.instance_id, session.identity, inp.session_scope_key))
 
     def next_steer(self, run_id: str) -> tuple[str, str] | None:
         with db_tx() as db:

@@ -6,6 +6,25 @@ import sqlite3
 from app.db.builtin_agents import get_builtin_agents
 from app.tools.types import WORKSPACE_TOOL_NAMES
 
+PROVIDER_SESSIONS_DDL = """CREATE TABLE IF NOT EXISTS provider_sessions (
+        id TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+        provider_instance_id TEXT NOT NULL REFERENCES provider_instances(id) ON DELETE CASCADE,
+        driver_kind TEXT NOT NULL,
+        continuation_key TEXT NOT NULL,
+        native_thread_id TEXT NOT NULL,
+        last_native_turn_id TEXT,
+        model_id TEXT,
+        runtime_options_json TEXT NOT NULL DEFAULT '{}',
+        workspace_cwd TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        session_scope_key TEXT NOT NULL DEFAULT 'conversation',
+        UNIQUE(conversation_id, agent_id, provider_instance_id, session_scope_key)
+    )"""
+
 DDL: list[str] = [
     """CREATE TABLE IF NOT EXISTS agents (
         id TEXT PRIMARY KEY,
@@ -192,25 +211,67 @@ DDL: list[str] = [
         updated_at INTEGER NOT NULL
     )""",
     "CREATE INDEX IF NOT EXISTS idx_provider_instances_kind ON provider_instances(driver_kind)",
-    """CREATE TABLE IF NOT EXISTS provider_sessions (
-        id TEXT PRIMARY KEY,
-        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-        agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
-        provider_instance_id TEXT NOT NULL REFERENCES provider_instances(id) ON DELETE CASCADE,
-        driver_kind TEXT NOT NULL,
-        continuation_key TEXT NOT NULL,
-        native_thread_id TEXT NOT NULL,
-        last_native_turn_id TEXT,
-        model_id TEXT,
-        runtime_options_json TEXT NOT NULL DEFAULT '{}',
-        workspace_cwd TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'active',
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL,
-        UNIQUE(conversation_id, agent_id, provider_instance_id)
-    )""",
+    PROVIDER_SESSIONS_DDL,
     "CREATE INDEX IF NOT EXISTS idx_provider_sessions_conv ON provider_sessions(conversation_id)",
 ]
+
+DDL.extend([
+    """CREATE TABLE IF NOT EXISTS workflows (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  version INTEGER NOT NULL DEFAULT 1,
+  revision INTEGER NOT NULL DEFAULT 0,
+  nodes_json TEXT NOT NULL DEFAULT '[]',
+  edges_json TEXT NOT NULL DEFAULT '[]',
+  webhook_token TEXT,
+  last_scheduled_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+)""",
+    """CREATE TABLE IF NOT EXISTS workflow_runs (
+  id TEXT PRIMARY KEY,
+  workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
+  conversation_id TEXT REFERENCES conversations(id) ON DELETE SET NULL,
+  idempotency_key TEXT UNIQUE,
+  trigger_type TEXT NOT NULL DEFAULT 'manual',
+  status TEXT NOT NULL,
+  workspace_path TEXT NOT NULL,
+  workspace_mode TEXT NOT NULL DEFAULT 'sandbox',
+  graph_snapshot_json TEXT NOT NULL,
+  input_json TEXT NOT NULL DEFAULT '{}',
+  context_json TEXT NOT NULL DEFAULT '{}',
+  parent_workflow_run_id TEXT REFERENCES workflow_runs(id) ON DELETE SET NULL,
+  error TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  ended_at INTEGER
+)""",
+    """CREATE INDEX IF NOT EXISTS idx_workflow_runs_wf ON workflow_runs(workflow_id, created_at DESC)""",
+    """CREATE INDEX IF NOT EXISTS idx_workflow_runs_conv ON workflow_runs(conversation_id, created_at DESC)""",
+    """CREATE TABLE IF NOT EXISTS workflow_node_runs (
+  id TEXT PRIMARY KEY,
+  workflow_run_id TEXT NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+  node_id TEXT NOT NULL,
+  node_kind TEXT NOT NULL,
+  attempt INTEGER NOT NULL DEFAULT 1,
+  idempotency_key TEXT UNIQUE,
+  status TEXT NOT NULL,
+  agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
+  agent_run_id TEXT,
+  provider_session_id TEXT,
+  worktree_path TEXT,
+  input_hash TEXT,
+  input_snapshot_json TEXT NOT NULL DEFAULT '{}',
+  output_json TEXT,
+  error TEXT,
+  started_at INTEGER,
+  ended_at INTEGER,
+  UNIQUE(workflow_run_id, node_id, attempt)
+)""",
+    """CREATE INDEX IF NOT EXISTS idx_wf_node_runs_run ON workflow_node_runs(workflow_run_id, node_id)""",
+    """CREATE INDEX IF NOT EXISTS idx_wf_node_runs_agent_run ON workflow_node_runs(agent_run_id)""",
+])
 
 DDL.extend([
     """CREATE TABLE IF NOT EXISTS background_tasks (
@@ -323,6 +384,25 @@ def _safe_alter(conn: sqlite3.Connection, stmt: str) -> None:
         raise
 
 
+def _migrate_provider_sessions(conn: sqlite3.Connection) -> None:
+    columns = [row[1] for row in conn.execute("PRAGMA table_info(provider_sessions)")]
+    if "session_scope_key" in columns:
+        return
+    conn.execute("SAVEPOINT provider_sessions_scope")
+    try:
+        conn.execute("ALTER TABLE provider_sessions RENAME TO provider_sessions_legacy")
+        conn.execute(PROVIDER_SESSIONS_DDL)
+        column_list = ", ".join(columns)
+        conn.execute(f"INSERT INTO provider_sessions ({column_list}) SELECT {column_list} FROM provider_sessions_legacy")
+        conn.execute("DROP TABLE provider_sessions_legacy")
+        conn.execute("CREATE INDEX idx_provider_sessions_conv ON provider_sessions(conversation_id)")
+    except BaseException:
+        conn.execute("ROLLBACK TO provider_sessions_scope")
+        raise
+    finally:
+        conn.execute("RELEASE provider_sessions_scope")
+
+
 def bootstrap_database(conn: sqlite3.Connection) -> None:
     for stmt in DDL:
         conn.execute(stmt)
@@ -336,10 +416,19 @@ def bootstrap_database(conn: sqlite3.Connection) -> None:
     _safe_alter(conn, "ALTER TABLE app_settings ADD COLUMN deployment_publish_dir TEXT")
     _safe_alter(conn, "ALTER TABLE app_settings ADD COLUMN deployment_public_base_url TEXT")
     _safe_alter(conn, "ALTER TABLE app_settings ADD COLUMN guardrails_config TEXT")
+    _safe_alter(conn, "ALTER TABLE app_settings ADD COLUMN workflow_agent_limit INTEGER NOT NULL DEFAULT 3")
     if "approval_mode" not in {row[1] for row in conn.execute("PRAGMA table_info(conversations)")}:
         conn.execute("ALTER TABLE conversations ADD COLUMN approval_mode TEXT NOT NULL DEFAULT 'ask'")
         conn.execute("UPDATE conversations SET approval_mode = 'full' WHERE fs_write_approval_mode = 'auto'")
     _safe_alter(conn, "ALTER TABLE conversations ADD COLUMN run_token_budget INTEGER")
+    _safe_alter(conn, "ALTER TABLE conversations ADD COLUMN workflow_id TEXT REFERENCES workflows(id) ON DELETE SET NULL")
+    _safe_alter(conn, "ALTER TABLE workflows ADD COLUMN webhook_token TEXT")
+    _safe_alter(conn, "ALTER TABLE workflows ADD COLUMN last_scheduled_at INTEGER")
+    _safe_alter(conn, "ALTER TABLE workflow_runs ADD COLUMN parent_workflow_run_id TEXT REFERENCES workflow_runs(id) ON DELETE SET NULL")
+    _safe_alter(conn, "ALTER TABLE workflow_node_runs ADD COLUMN gate_json TEXT")
+    _migrate_provider_sessions(conn)
+    _safe_alter(conn, "ALTER TABLE run_signals ADD COLUMN workflow_request_id TEXT")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_approval_request ON run_signals(workflow_request_id)")
     if "state" not in {row[1] for row in conn.execute("PRAGMA table_info(agent_runs)")}:
         conn.execute("ALTER TABLE agent_runs ADD COLUMN state TEXT NOT NULL DEFAULT 'running'")
         conn.execute("UPDATE agent_runs SET state = status WHERE status != 'running'")

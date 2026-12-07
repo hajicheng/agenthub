@@ -382,7 +382,7 @@ def pending_signal_owner(signal_id: str, kind: str, tool_name: str | None = None
     return row[0] if row else None
 
 
-def answer_question(conversation_id: str, signal_id: str, answers: dict) -> str:
+def answer_question(conversation_id: str, signal_id: str, answers: dict, *, workflow_request_id: str | None = None) -> str:
     durable = next((item for item in pending_signals(conversation_id, "ask_user") if item["id"] == signal_id), None)
     if durable:
         question_texts = {question["question"] for question in durable["questions"]}
@@ -393,7 +393,7 @@ def answer_question(conversation_id: str, signal_id: str, answers: dict) -> str:
             allowed = {option["label"] for option in question["options"]} | {"其他"}
             if not set(answer.selectedLabels) <= allowed or not (answer.selectedLabels or (answer.freeformNote or "").strip()):
                 raise ValueError("Invalid answer for question")
-    return deliver_signal(conversation_id, signal_id, "ask_user", {"answers": answers})
+    return deliver_signal(conversation_id, signal_id, "ask_user", {"answers": answers}, workflow_request_id=workflow_request_id)
 
 
 def child_outcome(run_id: str) -> dict | None:
@@ -457,7 +457,8 @@ def deliver_callback(run_id: str, step_id: str, response: dict, *, expires_at: i
     return status
 
 
-def deliver_signal(conversation_id: str, signal_id: str, kind: str, response: dict, *, grant: tuple[str, str, str] | None = None, return_status: bool = False):
+def deliver_signal(conversation_id: str, signal_id: str, kind: str, response: dict, *, grant: tuple[str, str, str] | None = None,
+                   return_status: bool = False, workflow_request_id: str | None = None):
     feedback_message = None
     with db_tx() as conn:
         row = conn.execute(
@@ -466,13 +467,17 @@ def deliver_signal(conversation_id: str, signal_id: str, kind: str, response: di
         ).fetchone()
         if not row:
             raise LookupError("Pending signal not found")
+        if workflow_request_id:
+            previous = conn.execute("SELECT id FROM run_signals WHERE workflow_request_id=?", (workflow_request_id,)).fetchone()
+            if previous and previous["id"] != signal_id:
+                raise ValueError("Workflow approval request ID is already in use")
         status = "duplicate" if row["status"] != "pending" else "delivered"
         if status == "delivered":
             if row["expires_at"] is not None and row["expires_at"] <= now_ms():
                 status, response, grant = "expired", {"action": "expired"}, None
             conn.execute(
-                "UPDATE run_signals SET status = ?, payload_json = ?, delivered_at = ? WHERE id = ?",
-                (status, json.dumps(response, ensure_ascii=False), now_ms(), signal_id),
+                "UPDATE run_signals SET status = ?, payload_json = ?, delivered_at = ?, workflow_request_id = ? WHERE id = ?",
+                (status, json.dumps(response, ensure_ascii=False), now_ms(), workflow_request_id, signal_id),
             )
             if status == "delivered" and kind == "tool_approval" and response.get("action") == "revise":
                 from app.services.conversation_service import persist_dispatch_feedback
@@ -499,7 +504,7 @@ def deliver_signal(conversation_id: str, signal_id: str, kind: str, response: di
     return (row["run_id"], status) if return_status else row["run_id"]
 
 
-def resolve_approval(conversation_id: str, approval_id: str, decision: DecisionRequest) -> str:
+def resolve_approval(conversation_id: str, approval_id: str, decision: DecisionRequest, *, workflow_request_id: str | None = None) -> str:
     with db_read() as conn:
         row = conn.execute(
             """SELECT a.*, s.status, s.created_at, r.trace_context_json
@@ -518,7 +523,8 @@ def resolve_approval(conversation_id: str, approval_id: str, decision: DecisionR
         )
         if decision.rememberScope == "exact" and not mandatory and not payload["mandatory"]:
             grant = (row["tool_name"], scope, label)
-    run_id, status = deliver_signal(conversation_id, approval_id, "tool_approval", decision.model_dump(), grant=grant, return_status=True)
+    run_id, status = deliver_signal(conversation_id, approval_id, "tool_approval", decision.model_dump(), grant=grant,
+                                    return_status=True, workflow_request_id=workflow_request_id)
     if status == "delivered":
         with trace_step("hitl.human_decision", conversation_id=conversation_id,
                         trace_context=parse_json(row["trace_context_json"], {}).get("context"), metadata={

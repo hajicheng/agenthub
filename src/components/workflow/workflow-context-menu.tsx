@@ -1,7 +1,7 @@
 'use client'
 
 import { useReactFlow } from '@xyflow/react'
-import { Bot, GitBranch, LayoutGrid, Maximize2, Play, Sparkles } from 'lucide-react'
+import { Bot, GitBranch, LayoutGrid, Maximize2, Play, Repeat, ShieldCheck, Sparkles, Terminal, Workflow } from 'lucide-react'
 import { useEffect } from 'react'
 
 import { useWorkflowStore, type WorkflowNodeKind } from '@/stores/workflow-store'
@@ -17,6 +17,10 @@ const NODE_ITEMS: Array<{ kind: WorkflowNodeKind; label: string; Icon: typeof Pl
   { kind: 'start', label: '添加「开始」节点', Icon: Play },
   { kind: 'agent', label: '添加「Agent」节点', Icon: Bot },
   { kind: 'condition', label: '添加「条件分支」节点', Icon: GitBranch },
+  { kind: 'human_gate', label: '添加「人工关卡」节点', Icon: ShieldCheck },
+  { kind: 'script', label: '添加「本地脚本」节点', Icon: Terminal },
+  { kind: 'loop', label: '添加「闭环循环」节点', Icon: Repeat },
+  { kind: 'sub_workflow', label: '添加「子工作流」节点', Icon: Workflow },
   { kind: 'output', label: '添加「输出汇总」节点', Icon: Sparkles },
 ]
 

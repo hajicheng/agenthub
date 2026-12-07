@@ -50,6 +50,7 @@ export interface ConversationRow {
   fsWriteApprovalMode: 'auto' | 'review'
   approvalMode?: ApprovalMode
   runTokenBudget?: number | null
+  workflowId?: string | null
   createdAt: number
   updatedAt: number
 }
@@ -142,6 +143,7 @@ export interface AgentRunRow {
   pausedAt?: number | null
   error: string | null
   parentRunId: string | null
+  workflowNodeRunId?: string | null
   usage: RunUsage | null
   startedAt: number
   finishedAt: number | null
@@ -175,6 +177,7 @@ export interface AppSettingsRow {
   deploymentPublishDir: string | null
   deploymentPublicBaseUrl: string | null
   guardrailsConfig?: GuardrailsConfig | null
+  workflowAgentLimit?: number
   updatedAt: number
 }
 export type AppSettingsInsert = AppSettingsRow

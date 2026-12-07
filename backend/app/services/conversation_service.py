@@ -4,7 +4,9 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import time
+from contextlib import nullcontext
 from typing import Any
 
 from app.config import PIN_LIMIT_PER_CONVERSATION, get_workspaces_root
@@ -55,6 +57,8 @@ def create_conversation(
     agent_ids: list[str],
     title: str | None = None,
     bound_path: str | None = None,
+    transaction: sqlite3.Connection | None = None,
+    workflow_id: str | None = None,
 ) -> dict[str, Any]:
     if not agent_ids:
         raise ValueError("At least one agent is required")
@@ -101,18 +105,17 @@ def create_conversation(
     conv_id = new_conversation_id()
     ws_id = new_workspace_id()
     root_path = str((get_workspaces_root() / conv_id).resolve())
-    os.makedirs(root_path, exist_ok=True)
 
     names = [r["name"] for r in agent_rows]
     final_title = title if title else (f"与 {names[0]} 的对话" if len(names) == 1 else " / ".join(names))
 
-    with db_tx() as conn:
+    with (db_tx() if transaction is None else nullcontext(transaction)) as conn:
         conn.execute(
             """INSERT INTO conversations (
                 id, title, mode, agent_ids, pinned_message_ids, bookmarked_message_ids,
-                archived, pinned_at, fs_write_approval_mode, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, '[]', '[]', 0, NULL, 'review', ?, ?)""",
-            (conv_id, final_title, mode, json.dumps(agent_ids), now, now),
+                archived, pinned_at, fs_write_approval_mode, created_at, updated_at, workflow_id
+            ) VALUES (?, ?, ?, ?, '[]', '[]', 0, NULL, 'review', ?, ?, ?)""",
+            (conv_id, final_title, mode, json.dumps(agent_ids), now, now, workflow_id),
         )
         conn.execute(
             """INSERT INTO workspaces (
@@ -120,6 +123,7 @@ def create_conversation(
             ) VALUES (?, ?, ?, ?, ?, ?)""",
             (ws_id, conv_id, root_path, workspace_mode, resolved_bound_path, now),
         )
+        os.makedirs(root_path, exist_ok=True)
 
     return {
         "id": conv_id,
@@ -137,6 +141,7 @@ def create_conversation(
         "updatedAt": now,
         "workspaceMode": workspace_mode,
         "workspaceBoundPath": resolved_bound_path,
+        "workflowId": workflow_id,
     }
 
 
@@ -164,10 +169,18 @@ def get_conversation(conversation_id: str) -> dict[str, Any] | None:
         return _with_workspace_meta(conn, row) if row else None
 
 
+def _check_workflows_settled(conn: sqlite3.Connection, conversation_id: str) -> None:
+    active = conn.execute("""SELECT 1 FROM workflow_runs WHERE conversation_id=? AND status IN
+        ('queued','running','waiting_approval','paused') LIMIT 1""", (conversation_id,)).fetchone()
+    if active:
+        raise RuntimeError("Stop active workflows before changing conversation history")
+
+
 async def delete_conversation(conversation_id: str) -> None:
     from app.runner.agent_runner import agent_runner
 
     with db_read() as conn:
+        _check_workflows_settled(conn, conversation_id)
         active_runs = conn.execute(
             """SELECT id FROM agent_runs WHERE conversation_id = ? AND status = 'running'
                ORDER BY parent_run_id IS NOT NULL""",
@@ -182,6 +195,7 @@ async def delete_conversation(conversation_id: str) -> None:
     for task in background_task_service.list(conversation_id, active_only=True):
         await background_task_service.cancel(conversation_id, task["id"])
     with db_tx() as conn:
+        _check_workflows_settled(conn, conversation_id)
         ws = conn.execute(
             "SELECT root_path FROM workspaces WHERE conversation_id = ?", (conversation_id,)
         ).fetchone()
@@ -312,6 +326,7 @@ def list_messages(conversation_id: str) -> list[dict[str, Any]]:
 
 def clear_conversation_history(conversation_id: str) -> dict[str, Any]:
     with db_tx() as conn:
+        _check_workflows_settled(conn, conversation_id)
         row = conn.execute("SELECT * FROM conversations WHERE id = ?", (conversation_id,)).fetchone()
         if not row:
             raise ValueError(f"Conversation not found: {conversation_id}")
@@ -449,7 +464,14 @@ async def send_message(
         if len(parts) == 1 and not parent_message_id and not attachment_ids
         else None
     )
-    responder = _resolve_responder(conv) if deploy_intent is None else None
+    from app.workflow.triggers import handle_workflow_command, parse_workflow_command
+
+    workflow_intent = (
+        parse_workflow_command(content)
+        if deploy_intent is None and len(parts) == 1 and not parent_message_id and not attachment_ids
+        else None
+    )
+    responder = _resolve_responder(conv) if deploy_intent is None and workflow_intent is None else None
     msg_record = {
         "id": message_id,
         "conversationId": conversation_id,
@@ -497,6 +519,15 @@ async def send_message(
             after_created_at=now,
         )
         return {"messageId": message_id, "runIds": [], "messages": [deploy["message"]], "deploy": deploy}
+
+    if workflow_intent is not None:
+        wf_res = handle_workflow_command(
+            conversation_id=conversation_id,
+            target=workflow_intent["target"],
+            input_text=workflow_intent["inputText"],
+            after_created_at=now,
+        )
+        return {"messageId": message_id, "runIds": [], "messages": [wf_res["message"]], "workflow": wf_res}
 
     from app.runner.agent_runner import agent_runner
 
@@ -555,6 +586,7 @@ def revise_dispatch_plan(*, conversation_id: str, plan_id: str, feedback: str) -
 
 async def withdraw_latest_user_message(conversation_id: str, message_id: str) -> dict[str, Any]:
     with db_read() as conn:
+        _check_workflows_settled(conn, conversation_id)
         msg_row = conn.execute(
             "SELECT * FROM messages WHERE id = ? AND conversation_id = ?",
             (message_id, conversation_id),
@@ -582,8 +614,11 @@ async def withdraw_latest_user_message(conversation_id: str, message_id: str) ->
     await agent_runner.wait_for_prior_finalizing(conversation_id, trigger="withdraw")
 
     with db_tx() as conn:
+        _check_workflows_settled(conn, conversation_id)
         msgs = conn.execute(
-            "SELECT * FROM messages WHERE conversation_id = ? AND created_at >= ?",
+            """SELECT * FROM messages m WHERE conversation_id = ? AND created_at >= ?
+               AND NOT EXISTS (SELECT 1 FROM workflow_node_runs n WHERE n.agent_run_id=m.run_id)
+               AND NOT EXISTS (SELECT 1 FROM workflow_runs r WHERE r.id=m.run_id)""",
             (conversation_id, msg_row["created_at"]),
         ).fetchall()
         msg_ids = [r["id"] for r in msgs]
@@ -593,7 +628,8 @@ async def withdraw_latest_user_message(conversation_id: str, message_id: str) ->
                 if p.get("type") == "artifact_ref" and p.get("artifactId"):
                     art_ids.add(p["artifactId"])
         runs = conn.execute(
-            "SELECT id FROM agent_runs WHERE conversation_id = ? AND started_at >= ?",
+            """SELECT id FROM agent_runs WHERE conversation_id = ? AND started_at >= ?
+               AND COALESCE(request_id,'') NOT LIKE 'workflow:%'""",
             (conversation_id, msg_row["created_at"]),
         ).fetchall()
         run_ids = [r["id"] for r in runs]
@@ -601,7 +637,7 @@ async def withdraw_latest_user_message(conversation_id: str, message_id: str) ->
         if msg_ids:
             ph = ",".join("?" for _ in msg_ids)
             conn.execute(f"DELETE FROM messages WHERE id IN ({ph})", msg_ids)
-            conn.execute("DELETE FROM provider_sessions WHERE conversation_id = ?", (conversation_id,))
+            conn.execute("DELETE FROM provider_sessions WHERE conversation_id = ? AND session_scope_key='conversation'", (conversation_id,))
         if art_ids:
             ph = ",".join("?" for _ in art_ids)
             conn.execute(f"DELETE FROM artifacts WHERE id IN ({ph})", list(art_ids))
@@ -629,6 +665,7 @@ async def regenerate_latest_response(conversation_id: str) -> dict[str, Any]:
     responder = _resolve_responder(conv)
 
     with db_read() as conn:
+        _check_workflows_settled(conn, conversation_id)
         latest_user_row = conn.execute(
             "SELECT * FROM messages WHERE conversation_id = ? AND role = 'user' ORDER BY created_at DESC LIMIT 1",
             (conversation_id,),
@@ -650,10 +687,13 @@ async def regenerate_latest_response(conversation_id: str) -> dict[str, Any]:
     await agent_runner.wait_for_prior_finalizing(conversation_id, trigger="regenerate")
 
     with db_tx() as conn:
+        _check_workflows_settled(conn, conversation_id)
         from app.services.run_rollback import capture_snapshot
         rollback_snapshot = capture_snapshot(conn, conversation_id)
         msgs = conn.execute(
-            "SELECT * FROM messages WHERE conversation_id = ? AND created_at > ?",
+            """SELECT * FROM messages m WHERE conversation_id = ? AND created_at > ?
+               AND NOT EXISTS (SELECT 1 FROM workflow_node_runs n WHERE n.agent_run_id=m.run_id)
+               AND NOT EXISTS (SELECT 1 FROM workflow_runs r WHERE r.id=m.run_id)""",
             (conversation_id, latest_user["createdAt"]),
         ).fetchall()
         msg_ids = [r["id"] for r in msgs]
@@ -663,7 +703,8 @@ async def regenerate_latest_response(conversation_id: str) -> dict[str, Any]:
                 if p.get("type") == "artifact_ref" and p.get("artifactId"):
                     art_ids.add(p["artifactId"])
         runs = conn.execute(
-            "SELECT id FROM agent_runs WHERE conversation_id = ? AND started_at > ?",
+            """SELECT id FROM agent_runs WHERE conversation_id = ? AND started_at > ?
+               AND COALESCE(request_id,'') NOT LIKE 'workflow:%'""",
             (conversation_id, latest_user["createdAt"]),
         ).fetchall()
         run_ids = [r["id"] for r in runs]
@@ -671,7 +712,7 @@ async def regenerate_latest_response(conversation_id: str) -> dict[str, Any]:
         if msg_ids:
             ph = ",".join("?" for _ in msg_ids)
             conn.execute(f"DELETE FROM messages WHERE id IN ({ph})", msg_ids)
-            conn.execute("DELETE FROM provider_sessions WHERE conversation_id = ?", (conversation_id,))
+            conn.execute("DELETE FROM provider_sessions WHERE conversation_id = ? AND session_scope_key='conversation'", (conversation_id,))
         if art_ids:
             ph = ",".join("?" for _ in art_ids)
             conn.execute(f"DELETE FROM artifacts WHERE id IN ({ph})", list(art_ids))
@@ -712,6 +753,7 @@ async def edit_and_resend_latest_user_message(
     if not trimmed:
         raise ValueError("Content cannot be empty")
     with db_read() as conn:
+        _check_workflows_settled(conn, conversation_id)
         orig_row = conn.execute(
             "SELECT * FROM messages WHERE id = ? AND conversation_id = ?",
             (message_id, conversation_id),

@@ -60,6 +60,7 @@ interface SettingsForm {
   deploymentPublishDir: string
   deploymentPublicBaseUrl: string
   guardrailsConfig: GuardrailsConfig
+  workflowAgentLimit: number
 }
 
 const defaultGuardrails: GuardrailsConfig = {
@@ -111,6 +112,7 @@ export function SettingsDialog({
     deploymentPublishDir: '',
     deploymentPublicBaseUrl: '',
     guardrailsConfig: defaultGuardrails,
+    workflowAgentLimit: 3,
   })
   const [reveal, setReveal] = useState<Record<keyof SettingsForm, boolean>>({
     anthropicApiKey: false,
@@ -124,6 +126,7 @@ export function SettingsDialog({
     deploymentPublishDir: true,
     deploymentPublicBaseUrl: true,
     guardrailsConfig: true,
+    workflowAgentLimit: false,
   })
 
   useEffect(() => {
@@ -191,6 +194,7 @@ export function SettingsDialog({
         deploymentPublishDir: form.deploymentPublishDir.trim() || null,
         deploymentPublicBaseUrl: form.deploymentPublicBaseUrl.trim() || null,
         guardrailsConfig: { ...form.guardrailsConfig, reviewerModel: form.guardrailsConfig.reviewerModel?.trim() || null },
+        workflowAgentLimit: form.workflowAgentLimit,
       }
       await updateAppSettings(patch)
       onOpenChange(false)
@@ -394,6 +398,16 @@ export function SettingsDialog({
                 />
               </TabsContent>
               <TabsContent value="runtime" className="mt-0 py-1">
+                <label className="mb-4 flex items-center justify-between gap-3 text-sm">
+                  工作流 Agent 并发数
+                  <input type="number" min={1} max={16} value={form.workflowAgentLimit} className="w-20 rounded border px-2 py-1"
+                    onChange={(e) => {
+                      const workflowAgentLimit = e.target.valueAsNumber
+                      if (Number.isInteger(workflowAgentLimit) && workflowAgentLimit >= 1 && workflowAgentLimit <= 16) {
+                        setForm((current) => ({ ...current, workflowAgentLimit }))
+                      }
+                    }} />
+                </label>
                 <GuardrailsSettings value={form.guardrailsConfig} onChange={(guardrailsConfig) => setForm((f) => ({ ...f, guardrailsConfig }))} />
               </TabsContent>
             </div>
@@ -784,5 +798,6 @@ function rowToForm(row: AppSettingsRow): SettingsForm {
     deploymentPublishDir: row.deploymentPublishDir ?? '',
     deploymentPublicBaseUrl: row.deploymentPublicBaseUrl ?? '',
     guardrailsConfig: row.guardrailsConfig ?? defaultGuardrails,
+    workflowAgentLimit: row.workflowAgentLimit ?? 3,
   }
 }

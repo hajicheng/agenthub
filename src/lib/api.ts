@@ -875,6 +875,7 @@ export async function fetchAppSettings(): Promise<AppSettingsRow> {
 }
 
 export interface AppSettingsPatchBody {
+  workflowAgentLimit?: number
   guardrailsConfig?: GuardrailsConfig | null
   anthropicApiKey?: string | null
   anthropicBaseUrl?: string | null

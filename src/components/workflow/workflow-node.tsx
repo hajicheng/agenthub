@@ -1,7 +1,7 @@
 'use client'
 
 import { Handle, Position, type NodeProps } from '@xyflow/react'
-import { Bot, Copy, GitBranch, Play, Sparkles, Trash2 } from 'lucide-react'
+import { Bot, Copy, GitBranch, Play, Repeat, ShieldCheck, Sparkles, Terminal, Trash2, Workflow } from 'lucide-react'
 import { memo, useState } from 'react'
 
 import { AgentAvatar } from '@/components/agent-avatar'
@@ -12,6 +12,7 @@ import {
   type WorkflowNode,
   type WorkflowNodeKind,
 } from '@/stores/workflow-store'
+import { statusLabel } from './workflow-run-panel'
 
 const KIND_META: Record<
   WorkflowNodeKind,
@@ -56,6 +57,38 @@ const KIND_META: Record<
     glowRing: 'ring-fuchsia-400/50',
     Icon: Sparkles,
   },
+  human_gate: {
+    label: '人工关卡',
+    accentText: 'text-rose-300',
+    accentBg: 'bg-rose-500/15',
+    accentBorder: 'border-rose-400/30',
+    glowRing: 'ring-rose-400/50',
+    Icon: ShieldCheck,
+  },
+  script: {
+    label: '本地脚本',
+    accentText: 'text-cyan-300',
+    accentBg: 'bg-cyan-500/15',
+    accentBorder: 'border-cyan-400/30',
+    glowRing: 'ring-cyan-400/50',
+    Icon: Terminal,
+  },
+  loop: {
+    label: '闭环循环',
+    accentText: 'text-orange-300',
+    accentBg: 'bg-orange-500/15',
+    accentBorder: 'border-orange-400/30',
+    glowRing: 'ring-orange-400/50',
+    Icon: Repeat,
+  },
+  sub_workflow: {
+    label: '子工作流',
+    accentText: 'text-violet-300',
+    accentBg: 'bg-violet-500/15',
+    accentBorder: 'border-violet-400/30',
+    glowRing: 'ring-violet-400/50',
+    Icon: Workflow,
+  },
 }
 
 export const WorkflowNodeComponent = memo(function WorkflowNodeComponent({
@@ -67,6 +100,8 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent({
   const updateNodeData = useWorkflowStore((s) => s.updateNodeData)
   const duplicateNode = useWorkflowStore((s) => s.duplicateNode)
   const deleteNode = useWorkflowStore((s) => s.deleteNode)
+  const status = useWorkflowStore((s) => s.runtime?.nodeRuns.find((node) => node.node_id === id)?.status)
+  const workflows = useWorkflowStore((s) => s.workflows)
 
   const [editingTitle, setEditingTitle] = useState(false)
   const [draftTitle, setDraftTitle] = useState(data.title)
@@ -170,6 +205,7 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent({
           )}
           <div className={cn('text-[10px] font-medium uppercase tracking-wider', meta.accentText)}>
             {meta.label}
+            {status && <span className="ml-2 normal-case" data-node-status={status}>● {statusLabel[status] ?? status}</span>}
           </div>
         </div>
       </div>
@@ -209,8 +245,48 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent({
               {data.triggerType === 'message'
                 ? '会话消息'
                 : data.triggerType === 'schedule'
-                  ? '定时任务'
-                  : '手动触发'}
+                  ? `Cron · ${data.cronExpression || '未设置'}`
+                  : data.triggerType === 'webhook'
+                    ? 'Webhook 回调'
+                    : '手动触发'}
+            </span>
+          </div>
+        )}
+
+        {data.kind === 'human_gate' && (
+          <div className="flex items-center justify-between rounded-xl border border-rose-400/20 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-200">
+            <span className="text-white/55">决策模式</span>
+            <span className="font-medium">
+              {data.gateMode === 'choice'
+                ? `多选分支 (${(data.gateOptions ?? []).length})`
+                : '批准 / 拒绝'}
+            </span>
+          </div>
+        )}
+
+        {data.kind === 'script' && (
+          <div className="truncate rounded-xl border border-cyan-400/20 bg-cyan-500/10 px-2.5 py-1.5 font-mono text-[11px] text-cyan-200">
+            {data.command || '未配置脚本命令'}
+          </div>
+        )}
+
+        {data.kind === 'loop' && (
+          <div className="space-y-1 rounded-xl border border-orange-400/20 bg-orange-500/10 px-2.5 py-1.5 text-[11px] text-orange-200">
+            <div className="flex justify-between">
+              <span className="text-white/55">最大迭代</span>
+              <span className="font-semibold">{data.maxIterations ?? 3} 次</span>
+            </div>
+            <div className="truncate font-mono text-[10px] text-orange-100/80">
+              {data.expression || '未设置继续条件'}
+            </div>
+          </div>
+        )}
+
+        {data.kind === 'sub_workflow' && (
+          <div className="flex items-center justify-between rounded-xl border border-violet-400/20 bg-violet-500/10 px-2.5 py-1.5 text-[11px] text-violet-200">
+            <span className="text-white/55">目标编排</span>
+            <span className="truncate font-medium">
+              {data.subWorkflowId ? (workflows[data.subWorkflowId]?.name ?? data.subWorkflowId) : '未选择'}
             </span>
           </div>
         )}
@@ -234,7 +310,7 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent({
         />
       )}
 
-      {/* 右侧输出锚点（输出节点无输出；条件节点双出口） */}
+      {/* 右侧输出锚点（输出节点无输出；条件/闭环/审批关卡多出口） */}
       {data.kind === 'condition' ? (
         <>
           <Handle
@@ -242,6 +318,7 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent({
             type="source"
             position={Position.Right}
             style={{ top: '38%' }}
+            title="满足 (true)"
             className="workflow-handle !size-3 !border-2 !border-[#141418] !bg-emerald-400 hover:!scale-125"
           />
           <Handle
@@ -249,8 +326,64 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent({
             type="source"
             position={Position.Right}
             style={{ top: '72%' }}
+            title="否则 (false)"
             className="workflow-handle !size-3 !border-2 !border-[#141418] !bg-amber-400 hover:!scale-125"
           />
+        </>
+      ) : data.kind === 'loop' ? (
+        <>
+          <Handle
+            id="repeat"
+            type="source"
+            position={Position.Right}
+            style={{ top: '38%' }}
+            title="继续迭代 (repeat → 连回上游节点)"
+            className="workflow-handle !size-3 !border-2 !border-[#141418] !bg-orange-400 hover:!scale-125"
+          />
+          <Handle
+            id="exit"
+            type="source"
+            position={Position.Right}
+            style={{ top: '72%' }}
+            title="退出闭环 (exit)"
+            className="workflow-handle !size-3 !border-2 !border-[#141418] !bg-emerald-400 hover:!scale-125"
+          />
+        </>
+      ) : data.kind === 'human_gate' && data.gateMode !== 'choice' ? (
+        <>
+          <Handle
+            id="approve"
+            type="source"
+            position={Position.Right}
+            style={{ top: '38%' }}
+            title="批准 (approve)"
+            className="workflow-handle !size-3 !border-2 !border-[#141418] !bg-emerald-400 hover:!scale-125"
+          />
+          <Handle
+            id="reject"
+            type="source"
+            position={Position.Right}
+            style={{ top: '72%' }}
+            title="拒绝 (reject)"
+            className="workflow-handle !size-3 !border-2 !border-[#141418] !bg-rose-400 hover:!scale-125"
+          />
+        </>
+      ) : data.kind === 'human_gate' && data.gateMode === 'choice' && (data.gateOptions?.length ?? 0) > 0 ? (
+        <>
+          {(data.gateOptions ?? []).map((opt, idx, arr) => {
+            const top = arr.length === 1 ? 50 : 26 + (idx * 52) / (arr.length - 1)
+            return (
+              <Handle
+                key={opt.label}
+                id={opt.label}
+                type="source"
+                position={Position.Right}
+                style={{ top: `${Math.round(top)}%` }}
+                title={`选项：${opt.label}`}
+                className="workflow-handle !size-3 !border-2 !border-[#141418] !bg-rose-300 hover:!scale-125"
+              />
+            )
+          })}
         </>
       ) : (
         data.kind !== 'output' && (
