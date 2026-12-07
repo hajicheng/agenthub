@@ -366,6 +366,8 @@ CREATE INDEX IF NOT EXISTS idx_provider_instances_kind ON provider_instances(dri
 
 ### 8.2 新增 `provider_sessions` 表
 
+Spec 24 将会话绑定的唯一键扩展为 `(conversation_id, agent_id, provider_instance_id, session_scope_key)`。普通对话延续 `conversation` scope，工作流节点默认使用 `wf:<workflowRunId>:<nodeId>`。进程租约和复用缓存与数据库绑定使用相同 scope。
+
 记录每个 `(conversation_id, agent_id)` 在外部 Provider 侧的原生会话句柄，实现多轮续聊、跨重启恢复、回滚与分叉：
 
 ```sql
@@ -384,7 +386,8 @@ CREATE TABLE IF NOT EXISTS provider_sessions (
     status TEXT NOT NULL DEFAULT 'active',  -- 'active' | 'archived' | 'invalidated'
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
-    UNIQUE (conversation_id, agent_id, provider_instance_id)
+    session_scope_key TEXT NOT NULL DEFAULT 'conversation',
+    UNIQUE (conversation_id, agent_id, provider_instance_id, session_scope_key)
 );
 CREATE INDEX IF NOT EXISTS idx_provider_sessions_conv ON provider_sessions(conversation_id);
 ```

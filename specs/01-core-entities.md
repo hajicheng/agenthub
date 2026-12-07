@@ -67,6 +67,7 @@ interface Conversation {
 
   approvalMode: 'ask' | 'auto' | 'full'  // Spec 18 统一工具审批
   runTokenBudget: number | null          // null 时继承全局预算
+  workflowId?: string | null             // 会话显式运行时的默认工作流
   fsWriteApprovalMode: 'auto' | 'review' // 旧客户端兼容投影
 
   archived: boolean
@@ -237,6 +238,7 @@ interface AgentRun {
 
   parentRunId?: string          // Orchestrator 调度的子 run 通过此字段链回
                                 // 没有外键约束，逻辑保证
+  workflowNodeRunId?: string | null // 工作流节点尝试的关联 ID
 
   startedAt: number
   finishedAt?: number

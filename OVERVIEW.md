@@ -22,8 +22,8 @@
 L5 UI 组件（React / shadcn）            src/components/**, src/app/**
    ↑↓
 L4 State + Transport                    src/stores/app-store.ts（Zustand+Immer）
-   ├ Zustand normalized store           src/components/stream-provider.tsx（SSE 客户端）
-   └ SSE 单连接（/api/stream）
+   ├ Zustand normalized store           src/components/stream-provider.tsx（WebSocket 客户端）
+   └ WebSocket 单连接（/api/ws/events）
    ↑↓
 L3 Application Services                  backend/app/
    ├ AgentRunner（run 生命周期）         runner/agent_runner.py
@@ -38,7 +38,7 @@ L1 Persistence                          backend/app/db/（SQLite） + workspace 
 ```
 
 **数据流主线（一次 Agent 回复）**：
-用户发消息 → API 路由 → `AgentRunner` 起 run → 选 `Adapter` 调 LLM → Adapter 吐 **`StreamEvent`** → AgentRunner 持久化 + 经 `EventBus` 推 SSE → 前端 `stream-provider` 收事件 → `app-store` reducer 应用 → UI 重渲染。
+用户发消息 → API 路由 → `AgentRunner` 起 run → 选 `Adapter` 调 LLM → Adapter 吐 **`StreamEvent`** → AgentRunner 持久化 + 经 `EventBus` 推 WebSocket → 前端 `stream-provider` 收事件 → `app-store` reducer 应用 → UI 重渲染。
 
 **核心契约（改动必读对应 spec）**：
 - **`StreamEvent` 联合类型**是粘合全系统的事件协议（`specs/02`）。
@@ -80,7 +80,7 @@ L1 Persistence                          backend/app/db/（SQLite） + workspace 
 | 关注点 | 文件 |
 |---|---|
 | App 入口 / 布局 | `src/app/page.tsx` · `src/app/layout.tsx` |
-| SSE 全局连接（客户端） | `src/components/stream-provider.tsx` |
+| WebSocket 全局连接（客户端） | `src/components/stream-provider.tsx` |
 | 前端状态总线（Zustand+Immer，reducer 在此应用 StreamEvent） | `src/stores/app-store.ts` |
 | 主题 | `src/components/theme-provider.tsx` · `theme-toggle.tsx` |
 
@@ -110,7 +110,7 @@ Next.js 通过 `next.config.ts` 将 API 和部署预览请求转发给 FastAPI�
 | 文件 | 职责 |
 |---|---|
 | `routers/conversations.py` · `routers/pending.py` | 群聊消息和委派审批 |
-| `routers/stream.py` · `services/event_bus.py` | SSE 全局连接和事件重放 |
+| `routers/ws.py` · `services/event_bus.py` | WebSocket 全局连接和事件重放 |
 | `runner/agent_runner.py` | AgentRun 生命周期、上下文注入、adapter 调用和消息持久化 |
 | `runner/orchestration_graph.py` | LangGraph 单项审批与执行 |
 | `services/pending_stores.py` | 进程内审批状态 |

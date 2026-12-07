@@ -38,7 +38,7 @@
 | 状态 | Zustand + Immer middleware | 不用 Redux/Recoil/MobX |
 | 后端 | FastAPI + Python | 由 Next.js 转发 API 请求 |
 | DB | SQLite（Python `sqlite3`） | 不引入 Postgres/MySQL |
-| 流式传输 | SSE（一条全局连接） | 不用 WebSocket |
+| 流式传输 | WebSocket（一条全局事件连接） | REST 继续承载常规操作 |
 | AI SDK | Python `anthropic` 和 `openai` | 通过适配器层屏蔽差异 |
 | 群聊编排 | FastAPI 后端的 Python LangGraph | AgentRunner 的逐项委派工具使用 StateGraph 管理审批和执行 |
 | 包管理 | pnpm | 不用 npm/yarn（lockfile 唯一） |
@@ -52,7 +52,7 @@
 
 ```
 L5 UI 组件
-L4 State + Transport（Zustand store + SSE 客户端）
+L4 State + Transport（Zustand store + WebSocket 客户端）
 L3 Application Services（AgentRunner、ConversationService、EventBus、ToolExecutor）
 L2 Agent Platform Adapters（ClaudeCode/Codex/CustomAgent/Mock）
 L1 Persistence（SQLite + workspace 文件系统）
@@ -74,7 +74,7 @@ L1 Persistence（SQLite + workspace 文件系统）
 整个系统通过一套 `StreamEvent` 类型粘合：
 - L2 Adapter 产生事件
 - L3 服务层路由 + 持久化
-- L4 SSE 推到前端
+- L4 WebSocket 推到前端
 - L5 store reducer 应用
 
 **新增 Adapter 或 UI 组件时，事件协议是契约，不可绕开**。
@@ -101,6 +101,8 @@ message.parts = [
 Orchestrator 是群聊唯一的直接回复者，通过 `AgentRunner` 和主 Agent 专用的 `delegate_task` 工具逐项委派。**不要**为它写独立服务路径。
 
 FastAPI 后端由 `backend/app/runner/orchestration_graph.py` 定义委派工作流。子 Run 结果由适配器交回同一轮主 Agent 的工具循环，事件经 EventBus 发布。
+
+Spec 24 的可视化工作流由 `backend/app/workflow/` 调度。Agent 节点复用 `AgentRunner`、审批和工作区机制，原生会话按工作流节点的 scope 隔离。
 
 ---
 
@@ -315,6 +317,7 @@ Codex adapter 额外约束：运行时 `CODEX_HOME` / `CODEX_SQLITE_HOME` 指向
   阶段 3 通过原生 Python 客户端接入 OpenCode（HTTP REST + SSE v2/v1 与进程账本）和 Pi（严格 LF-JSONL RPC 与临时 MCP 扩展注入），并通过 `scripts/provider-bridge/` 的 Node Bridge 接入 Cursor（`@cursor/sdk`）与 Muse（`@muse-code/sdk`）。
   阶段 4 补齐 `src/shared/types.ts` 的外部 Provider 实体与增量 `StreamEvent` 类型，并在 `provider.probe`、`provider.turn`、`provider.mcp.call` 接入带凭据脱敏的 Langfuse 观测。
 - `23-skills-management.md` — Skills 统一管理与多目标分发（SSOT 中心仓 `<dataDir>/skills/`、`Skill × Target` 跨平台 Junction/Symlink/Copy 勾选矩阵、未纳管扫描导入/忽略、远程仓库发现与检查更新，以及 `agenthub-builtin` 运行时 `<available_skills>` 注入与 `read_skill` 只读工具）。
+- `24-workflow-orchestration.md` — 全局事件 WebSocket 传输与 Workflow 画布编排设计。
 
 ### `skills/`（可复用开发任务模板）
 

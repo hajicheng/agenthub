@@ -30,7 +30,7 @@ OpenSpec capability specs under `openspec/specs/` are the concise, testable cont
 - Next.js 16 App Router + React 19
 - TypeScript strict mode
 - FastAPI with Python `sqlite3` for backend persistence
-- SSE for stream transport
+- WebSocket for application stream transport with EventBus replay and REST snapshot recovery
 - Python LangGraph for Orchestrator control flow inside the FastAPI AgentRunner
 - Zustand + Immer for client state
 - Python adapter SDKs include `anthropic` and `openai`

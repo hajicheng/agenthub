@@ -6,14 +6,14 @@ Defines client state, event application, and major UI boundaries. Detailed front
 
 ## Requirements
 
-### Requirement: Frontend SHALL consume server APIs and SSE
+### Requirement: Frontend SHALL consume REST APIs and WebSocket events
 
-The frontend MUST use REST routes and SSE stream events; it SHALL not import or call LLM SDKs directly.
+The frontend MUST use REST routes and WebSocket stream events; it SHALL not import or call LLM SDKs directly.
 
 #### Scenario: User sends a message
 - **WHEN** the UI posts to the messages API
 - **THEN** server-side AgentRunner invokes the adapter
-- **AND** UI updates arrive through SSE events.
+- **AND** UI updates arrive through WebSocket events.
 
 ### Requirement: Store reducers SHALL apply StreamEvent deterministically
 

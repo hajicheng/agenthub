@@ -1,6 +1,6 @@
 # Spec 02 — StreamEvent 协议
 
-> 整个系统的「腰部」。L2 Adapter 产生事件 → L3 路由 → L4 SSE 推 → L5 store reducer 应用。**任何新 Adapter / UI 组件都必须围绕这套事件展开。**
+> 整个系统的「腰部」。L2 Adapter 产生事件 → L3 路由 → L4 WebSocket 推 → L5 store reducer 应用。**任何新 Adapter / UI 组件都必须围绕这套事件展开。**
 
 ---
 
@@ -9,7 +9,7 @@
 1. **细粒度**：run / message / part / tool / artifact / dispatch 各自有事件
 2. **增量**：流式 part 用 `delta` 事件追加，不重传全量
 3. **可恢复**：所有事件携带稳定 ID，前端崩溃重连后可补对账
-4. **传输无关**：事件本身是纯数据，不绑死 SSE。未来换 WebSocket / RSC streaming 不影响事件定义
+4. **传输无关**：事件本身是纯数据，与 WebSocket 帧分开定义
 
 ---
 
@@ -257,36 +257,35 @@ dispatch.end      (parentRunId=r1, taskId=t3, status='skipped', error='Upstream 
 
 ---
 
-## SSE 编码
+## WebSocket 帧协议
 
-```
-data: {"type":"part.delta","conversationId":"conv_abc","timestamp":1715000000000,...}\n\n
-```
+`workflow.run.updated` 在全局事件连接发布工作流运行摘要，包含 `conversationId`、`workflowId`、`runId`、`status`、`updatedAt` 和可选 `error`。由工作流调度的 `run.start` 携带 `workflowNodeRunId`，用于辨别画布节点和普通聊天的运行控制。
 
-**不使用 SSE 的 `event:` 字段**（每个事件类型不同 event 名，前端切分支麻烦）。统一 `data:` 一个字段，前端 `JSON.parse` 后 switch type。
+本地 Web 与 Electron 客户端通过 GET /api/health 获取 backendPort，直连 FastAPI 的 ws://127.0.0.1:<backendPort>/api/ws/events。每帧都是一条 JSON 文本消息，timestamp 使用 Unix 毫秒时间戳。
 
-**心跳间隔 15s**，防止中间代理 / 浏览器空闲断连。心跳与 `connected` / `resync` 控制消息不带 `id:`。
+| 类型 | 字段 | 用途 |
+|---|---|---|
+| request | type、id、method、data、timestamp | 客户端发出请求 |
+| response | type、refId、method、code、message、data?、timestamp | refId 对应请求 id，code 为 0 表示成功 |
+| notification | type、method、eventId、data、timestamp | method 为 stream.event，data 承载 StreamEvent |
 
-**进程退出**：Next 生产模式收到 SIGTERM/SIGINT 时先 `server.close()` 等进行中的请求结束才退出，SSE 请求永不结束会让进程挂死。每条 SSE 流在 `src/server/sse-connections.ts` 登记，信号到达时统一关闭，Next 的优雅退出随之完成（客户端随后按「断线恢复」重连）。Electron 桌面版服务端跑在主进程内，随 `app.quit()` 一起退出，不受影响。
+客户端在每次建连后先完成 init，再接受业务请求。SDK 默认请求超时 15 秒，每 15 秒以 ping 请求保活。非零响应码以 `WebSocketRequestError` 暴露 `code` 和 `method`。断线时取消在途请求，以 1 至 10 秒指数退避重连，联网恢复或页面重新可见时可提前重试。关闭码 1008 默认停止重连，调用方可以通过 `shouldReconnect` 根据错误、连接状态和关闭信息决定是否重试。
+
+服务端按连接串行发送响应和通知。应用关闭时向仍活跃的连接发送 1001 并释放订阅，最多等待 5 秒。
 
 ---
 
 ## 断线恢复
 
-EventBus 给每个事件分配单调 seq，SSE 帧带 `id: <bootId>-<seq>`（`bootId` 为进程启动时生成，区分重启后 seq 归零），并保留最近 `REPLAY_BUFFER_SIZE`（5000）条事件。
+EventBus 为每个事件分配单调 seq，通过通知的 eventId 字段发送 `<bootId>-<seq>` 游标，并维护有界回放缓冲。
 
-```
-id: mvr44n2u-34
-data: {"type":"run.end",...}\n\n
-```
+1. 首次连接发送 `init.data = { lastEventId: null }`，从当前游标开始接收实时事件。重连时发送最近已接收的游标。
+2. 服务端在同一临界区选取待补发事件并注册订阅。可补发时先按序发出缺失通知，再回复 `{ mode: 'replay', latestEventId }`，随后发出实时事件。
+3. 游标来自旧进程、已超出缓冲范围或格式无效时，服务端回复 `{ mode: 'resync', latestEventId }`，随后发出实时事件。
+4. 客户端收到 resync 后调用 `resetForStreamResync()` 并重拉会话列表、当前会话消息和运行快照及待审批项，同时暂存到达的通知。
+5. 当前会话快照返回 eventId。快照落地后，客户端丢弃该会话已被快照覆盖的消息模型事件，按序应用其他排队事件。
 
-重连流程：
-
-1. 浏览器自动重连时带 `Last-Event-ID` 头；客户端手动重建 EventSource（readyState=CLOSED 时退避重试）时改带 `?lastEventId=` query，头优先
-2. 服务端在同一同步块内「补发缺口 + 订阅新事件」，不漏不重
-3. 补不上（bootId 不同 = 进程重启、seq 早于缓冲最旧一条、id 非法）时推控制消息 `{"type":"resync"}`
-4. 客户端收到 `resync`：`resetForStreamResync()` 丢弃非当前会话的消息缓存与「运行中」run；重拉会话列表、当前会话消息快照与各类 pending；期间到达的事件排队
-5. `GET /api/conversations/[id]/messages` 返回 `{ messages, eventId }`，`eventId` 为快照对应的事件游标；快照落地后，排队事件中 seq ≤ 游标的**消息模型事件**（`message.*` / `part.*` / `tool.*`）丢弃，其余按序应用（`src/lib/stream-resync.ts`）
+握手期间收到的通知按序转交，并用最后一条通知的游标续订。`resync` 先启动快照恢复，再转交这些通知。
 
 已知边界：`consumeStream` 先 `await persistEvent` 再 `publish`，两者之间隔一个微任务；若快照读恰好落在这个间隙，该事件会被重复应用一次（仅影响前端显示，DB 正确，刷新即恢复）。
 
@@ -335,4 +334,4 @@ These events are pass-through and are not persisted. The pending queue is recove
 
 AgentHub 托管工具将供应商调用 ID 规范化为全局唯一 `call_<nanoid>` 并在执行前写入检查点，工具事件、模型历史、日志和后台移交统一引用该 ID，避免供应商重复 ID 导致跨会话日志覆盖。
 
-运行快照还包含 `toolOutputs: Record<callId, LiveToolOutput>`，从当前托管命令恢复有界尾窗；刷新或 SSE 重同步后，仍在执行的终端可立即显示已取得的日志。
+运行快照还包含 `toolOutputs: Record<callId, LiveToolOutput>`，从当前托管命令恢复有界尾窗；刷新或 WebSocket 重同步后，仍在执行的终端可立即显示已取得的日志。

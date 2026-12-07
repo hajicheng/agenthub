@@ -1,6 +1,6 @@
 # Spec 09 — 前端架构
 
-> L4（State + Transport）+ L5（UI 组件）的内部组织。本 spec 定义状态结构、SSE 接入、事件应用 reducer、派生 hooks 与组件树。
+> L4（State + Transport）+ L5（UI 组件）的内部组织。本 spec 定义状态结构、WebSocket 接入、事件应用 reducer、派生 hooks 与组件树。
 
 源文件：`src/stores/app-store.ts`、`src/components/stream-provider.tsx`、`src/app/page.tsx`、`src/components/`
 
@@ -18,16 +18,16 @@ L4  ┌────────────────────────�
     │ ─ entity maps + 关系桶 + UI 状态     │
     │ ─ applyEvent(StreamEvent): reducer  │
     │                                      │
-    │ StreamProvider (SSE 客户端)          │
-    │ ─ /api/stream → applyEvent           │
+    │ StreamProvider (WebSocket 客户端)          │
+    │ ─ /api/ws/events → applyEvent           │
     └──────────────────────────────────────┘
         ▲
-        │ SSE
+        │ WebSocket
         │
 L3  Application Services（见 Spec 02/06）
 ```
 
-**铁律**：UI 组件不直接调 LLM SDK，不直接 fetch DB 行（除 lazy load artifact 详情这类特例）。所有 state 变更都要么走 `applyEvent`（来自 SSE），要么走显式 action（用户操作 + REST 响应）。
+**铁律**：UI 组件不直接调 LLM SDK，不直接 fetch DB 行（除 lazy load artifact 详情这类特例）。所有 state 变更都要么走 `applyEvent`（来自 WebSocket），要么走显式 action（用户操作 + REST 响应）。
 
 ---
 
@@ -83,7 +83,7 @@ Spec 18 的桌面端运行状态由 `run.state`（含 `phase?: 'model' | 'tool'`
 
 | Event | State 变更 |
 |---|---|
-| `heartbeat` | 无变更（仅作连接保活信号，由 SSE 端定期发） |
+| `heartbeat` | 无变更（保留的事件类型，连接保活使用 ping 请求） |
 | `run.start` | `runsByConv[convId][runId] = { ...event, status: 'running', usage: null }` |
 | `run.end` | 更新 run 的 `status` / `finishedAt` / `error`；当 status 为 `failed` / `aborted` 时，把同 run 的 streaming 消息改为 `error` / `aborted`，并为未配对 `tool_result` 的 `tool_use` 补本地错误结果，避免工具卡停在「调用中」 |
 | `run.usage` | 更新 run 的 `usage` 字段（input/output/cache tokens）；派生 hook `useConversationUsageTotal` 据此聚合 |
@@ -111,7 +111,7 @@ Spec 18 的桌面端运行状态由 `run.state`（含 `phase?: 'model' | 'tool'`
 
 **bash 审批卡片**：`PendingBashCommandsPanel` 渲染当前会话 `pendingBashCommandsByConv`。卡片显示发起 Agent、命令、cwd 和审批原因，用户点击执行 / 拒绝后调用 `POST /api/conversations/:id/pending-bash-commands/:commandId`，最终通过 `bash_command.resolved` 清理 UI。
 
-**部署候选卡片**：`DeployCandidatesPart` 渲染 `deploy_candidates` message part。卡片列出当前会话多个 `web_app` 候选，每项显示标题、版本、创建 Agent、时间与 artifact id。点击候选的部署按钮调用 `POST /api/conversations/:id/deploy`，成功后把返回的 system message upsert 到 store；不通过 SSE，也不启动 AgentRun。
+**部署候选卡片**：`DeployCandidatesPart` 渲染 `deploy_candidates` message part。卡片列出当前会话多个 `web_app` 候选，每项显示标题、版本、创建 Agent、时间与 artifact id。点击候选的部署按钮调用 `POST /api/conversations/:id/deploy`，成功后把返回的 system message upsert 到 store；不通过 WebSocket，也不启动 AgentRun。
 
 ---
 
@@ -128,11 +128,11 @@ replaceLocalMessageId(tempId, realId)          // 把 messages 表和 messageIds
 ```
 
 **约束**：
-- `tempId` 必须能与真实 id 区分（避免 SSE 推回的 `message.start` 撞 id）。约定用 `local-<nanoid>` 前缀
+- `tempId` 必须能与真实 id 区分（避免 WebSocket 推回的 `message.start` 撞 id）。约定用 `local-<nanoid>` 前缀
 - `parts` 包含 text + 附件 part（实体上和服务端写入的一致，免得替换后视觉抖动）
 - `replaceLocalMessageId` 必须扫所有 `messageIdsByConv` 桶（虽然只会在一个里命中）—— 防御性写法
 
-**为什么不直接等 SSE**：服务端 `sendMessage` 先持久化后返回 messageId，再起 AgentRunner 推 SSE。前端要在「点发送」的瞬间就显示自己的消息，不能等 200~500ms 的 round-trip。
+**为什么不直接等 WebSocket**：服务端 `sendMessage` 先持久化后返回 messageId，再起 AgentRunner 推 WebSocket。前端要在「点发送」的瞬间就显示自己的消息，不能等 200~500ms 的 round-trip。
 
 ---
 
@@ -153,44 +153,19 @@ replaceLocalMessageId(tempId, realId)          // 把 messages 表和 messageIds
 | `useTopLevelRunningRuns(convId)` | 当前会话顶层正在跑的 run（用于「中止」按钮）—— `parentRunId == null && status == 'running'` |
 | `useDispatchForMessage(messageId)` | 该消息上挂的 DispatchState（O(n) 扫，n 通常 < 10） |
 
-**性能注意**：`useMessagesForConversation` 是 hot path，每个 SSE delta 都会触发 selector 重算。useShallow 比较的是数组中每个元素引用 —— 因为 immer 只改动了变化的消息行，其余引用不变，shallow 比较成功 → 不渲染。
+**性能注意**：`useMessagesForConversation` 是 hot path，每个 WebSocket delta 都会触发 selector 重算。useShallow 比较的是数组中每个元素引用 —— 因为 immer 只改动了变化的消息行，其余引用不变，shallow 比较成功 → 不渲染。
 
-**MessageList 滚动语义**：首次打开 / 刷新已有会话时，消息渲染完成后滚到最新消息；streaming 期间仅当用户仍贴近底部时自动跟随。用户主动向上查看历史时，不强制拉回底部。滚动目标必须是 `ScrollArea` viewport，不能是内部内容 div；滚动写入需要 `requestAnimationFrame` / 节流，避免每个 SSE delta 都同步触发布局计算。
+**MessageList 滚动语义**：首次打开 / 刷新已有会话时，消息渲染完成后滚到最新消息；streaming 期间仅当用户仍贴近底部时自动跟随。用户主动向上查看历史时，不强制拉回底部。滚动目标必须是 `ScrollArea` viewport，不能是内部内容 div；滚动写入需要 `requestAnimationFrame` / 节流，避免每个 WebSocket delta 都同步触发布局计算。
 
 ---
 
-## SSE 连接管理
+## WebSocket 连接管理
 
-源文件：`src/components/stream-provider.tsx`
+顶层 layout 挂载 StreamProvider，共享一条由 GlobalEventsWsAdapter 管理的全局 WebSocket。模块内引用计数协调挂载和卸载。全部卸载后关闭连接。
 
-```typescript
-let activeSource: EventSource | null = null
-let refCount = 0
+通用 WebSocketClient 负责 init 握手、重试和心跳，只有握手完成后 streamConnected 才为 true。Adapter 将 stream.event 通知交给现有事件批处理器，并在补发失败时启动快照恢复。详细协议见 Spec 02。
 
-useEffect(() => {
-  refCount++
-  if (!activeSource) {
-    activeSource = new EventSource('/api/stream')
-    // onopen / onerror / onmessage 接入 applyEvent
-  }
-  return () => {
-    refCount--
-    if (refCount <= 0) {
-      activeSource?.close()
-      activeSource = null
-    }
-  }
-}, [])
-```
-
-**模块级 ref + refCount 的原因**：React 19 StrictMode dev 下会双 mount，普通 `useEffect` 单连接模式会立刻断开重连。用 refCount 跨 mount 共享同一连接，**全部** unmount 后才真正关闭。
-
-**重连**：`EventSource` 浏览器原生自动重连，`onerror` 仅更新 `streamConnected` 显示。前端不需要写重连循环。
-
-**事件格式约定**（详见 Spec 02）：
-- 所有事件都用 `event: message`（默认），不分 `event: tool.call` 等命名事件
-- `data:` 是单行 JSON，前端 `JSON.parse(e.data).type` 分发
-- 有一种特殊事件 `{ type: 'connected' }` —— SSE 端在首次握手时发，前端把 `streamConnected` 置 true（onopen 也会置，但 connected 是双保险）
+工作流编辑器挂载时另开一条画布连接。工作流库由 FastAPI 保存，编辑器以版本化操作批次保存本地编辑，并在冲突时保留待提交操作供用户决定。运行抽屉显示当前执行、历史运行及待审批项。重连后从服务端快照恢复节点状态，实时日志按游标增量应用。会话通过独立的「运行工作流」入口选择或绑定默认工作流。
 
 ---
 
@@ -231,7 +206,7 @@ app/page.tsx
     ├── <FileExplorerPanel />     ── 右侧文件树（与 ArtifactPreviewPanel 互斥）
     └── <ArtifactPreviewPanel />  ── 右侧产物预览（按 type 分发；多版本支持确定性对比，历史 diff 只读兼容）
 
-<StreamProvider>                  ── 顶层 layout，全局 SSE 接入
+<StreamProvider>                  ── 顶层 layout，全局 WebSocket 接入
 <ThemeProvider>                   ── next-themes
 ```
 
@@ -262,7 +237,7 @@ app/page.tsx
 
 ## 错误可见性
 
-服务端 run 失败时，AgentRunner 通过 `emitErrorVisualisation` 注入一条 `msg_err_*` 消息（role=agent，status=error），前端无需特殊处理 —— SSE 推过来后 reducer 走正常 `message.start` + `part.start(text)` + `message.end`，渲染时 `MessageItem` 看到 `status==='error'` 显示红边框气泡。同理 `aborted` 显示灰色边框。
+服务端 run 失败时，AgentRunner 通过 `emitErrorVisualisation` 注入一条 `msg_err_*` 消息（role=agent，status=error），前端无需特殊处理 —— WebSocket 推过来后 reducer 走正常 `message.start` + `part.start(text)` + `message.end`，渲染时 `MessageItem` 看到 `status==='error'` 显示红边框气泡。同理 `aborted` 显示灰色边框。
 
 **为什么走 message 而不是 toast**：错误是对话内容的一部分，应该和对话一起滚动 / 滚动到、可复制、可作为后续消息的上下文。toast 一关就丢，不适合 LLM 上下文。
 
@@ -283,11 +258,11 @@ app/page.tsx
 - 撤回：`POST /api/messages/[id]/withdraw` → service 物理删除 message + 触发的所有 agent message + artifact + agent_runs（详见 Spec 03）
 - 编辑：`POST /api/messages/[id]/edit` → service 先撤回再用新 content 调 `sendMessage`（保留原 mentionedAgentIds / parentMessageId / attachmentIds —— inline 编辑不允许改 @ 和附件）
 
-**store 同步**：API 返回 `{ deletedMessageIds, deletedArtifactIds, [newMessageId, runIds] }`。前端 `removeMessages(convId, ids)` + `removeArtifacts(ids)` 批量删本地状态。新触发的 run + message 走正常 SSE 流入 store，无需特殊处理。
+**store 同步**：API 返回 `{ deletedMessageIds, deletedArtifactIds, [newMessageId, runIds] }`。前端 `removeMessages(convId, ids)` + `removeArtifacts(ids)` 批量删本地状态。新触发的 run + message 走正常 WebSocket 流入 store，无需特殊处理。
 
 **Race 条件**：撤回时如果有 agent 还在 streaming，service 先 `AgentRunner.abort()`（fire-and-forget）再 wait 500ms 让 finalize 把 `[已中止]` part / msg_err_* 死消息插完，最后用时间窗 `created_at >= userMsg.createdAt` 一并删除（含 wait 期间补写的死消息）。详见 `conversation-service.withdrawLatestUserMessage`。
 
-**为什么不通过 SSE 广播「message.delete」事件**：本地单用户场景，没有第二个客户端需要同步；加事件类型涉及 spec 02 修改 + reducer case，与现状的「同步操作直接 update store」相比代价不值。
+**为什么不通过 WebSocket 广播「message.delete」事件**：本地单用户场景，没有第二个客户端需要同步；加事件类型涉及 spec 02 修改 + reducer case，与现状的「同步操作直接 update store」相比代价不值。
 
 ---
 
@@ -322,4 +297,4 @@ The `messageId` on dispatch events identifies the card. The message parts retain
 
 ## Spec 19 运行控制与终端
 
-Store 的 `liveToolOutputByCallId` 保存有界实时输出，`backgroundTasksByConv` 保存任务快照与 SSE 更新。Composer 提供暂停、停止、正在停止过渡态和取消编辑/重生成并还原。队列条显示暂停后的继续执行/彻底结束。Bash 卡片自动展开实时终端，保留用户手动滚动位置，并提供转后台与完整日志。顶栏后台任务抽屉使用现有 shadcn Dialog、Button、Badge，按运行中/最近完成分组并支持独立取消。
+Store 的 `liveToolOutputByCallId` 保存有界实时输出，`backgroundTasksByConv` 保存任务快照与 WebSocket 更新。Composer 提供暂停、停止、正在停止过渡态和取消编辑/重生成并还原。队列条显示暂停后的继续执行/彻底结束。Bash 卡片自动展开实时终端，保留用户手动滚动位置，并提供转后台与完整日志。顶栏后台任务抽屉使用现有 shadcn Dialog、Button、Badge，按运行中/最近完成分组并支持独立取消。

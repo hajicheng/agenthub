@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines the event contract connecting adapters, AgentRunner persistence, SSE transport, and frontend reducers. Detailed event shape lives in `specs/02-stream-events.md`.
+Defines the event contract connecting adapters, AgentRunner persistence, WebSocket transport, and frontend reducers. Detailed event shape lives in `specs/02-stream-events.md`.
 
 ## Requirements
 
@@ -13,18 +13,18 @@ All agent output, tool activity, artifact creation, pending approvals, dispatch 
 #### Scenario: Adapter emits text
 - **WHEN** an adapter starts a text part
 - **THEN** AgentRunner persists the part
-- **AND** EventBus publishes the same event to SSE subscribers.
+- **AND** EventBus publishes the same event to WebSocket subscribers.
 
-### Requirement: SSE transport SHALL support gap recovery
-The SSE endpoint SHALL tag every StreamEvent with a monotonic `id` (`<bootId>-<seq>`) and keep a bounded replay buffer. Details live in `specs/02-stream-events.md` §断线恢复.
+### Requirement: WebSocket transport SHALL support gap recovery
+The `/api/ws/events` endpoint SHALL require an `init` request before live delivery. EventBus SHALL keep a bounded replay buffer, and every `stream.event` notification SHALL carry an `eventId` (`<bootId>-<seq>`). Local clients SHALL discover the FastAPI port via `GET /api/health`. Details live in `specs/02-stream-events.md` §断线恢复.
 
 #### Scenario: Short disconnect
-- **WHEN** a client reconnects with a `Last-Event-ID` still inside the replay buffer
-- **THEN** the server replays every event after that id before streaming new ones.
+- **WHEN** a client reconnects and supplies a `lastEventId` in the `init` data that is still covered by the replay buffer
+- **THEN** the server replays every event after that id before acknowledging `init` with `mode: replay` and streaming new ones.
 
 #### Scenario: Unrecoverable gap
 - **WHEN** the id is from a previous process, older than the buffer, or malformed
-- **THEN** the server sends a `resync` control message
+- **THEN** the server acknowledges `init` with `mode: resync` and the latest cursor
 - **AND** the client refetches snapshots and applies only queued message events newer than the snapshot's `eventId`.
 
 #### Scenario: Delta persistence
@@ -101,7 +101,7 @@ Failures MUST be represented in both AgentRun status and conversation-visible me
 - **AND** appends or creates a visible `[失败]` message.
 
 
-### Requirement: Control and command updates SHALL be reconciled via SSE
+### Requirement: Control and command updates SHALL be reconciled via WebSocket
 
 StreamEvent SHALL include tool.output.delta, conversation.updated and background_task.updated, and expose stopping/paused states and paused/rolled_back stop reasons. Snapshot recovery SHALL include background tasks.
 

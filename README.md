@@ -121,7 +121,7 @@ For local frontend projects, agents can deploy static output directories such as
 - Zustand + Immer
 - FastAPI with Python's `sqlite3`
 - LangGraph for delegation and approval, with optional Langfuse tracing
-- SSE for live updates
+- WebSocket for live updates
 - Electron 33 for desktop packaging
 - Capacitor for the mobile companion app
 - pnpm workspaces
@@ -307,7 +307,7 @@ L5 UI
   React components, shadcn/ui, message/artifact rendering
 
 L4 State + Transport
-  Zustand store, SSE client, reducers for StreamEvent
+  Zustand store, WebSocket client, reducers for StreamEvent
 
 L3 Application Services
   AgentRunner, ConversationService, EventBus, ToolExecutor

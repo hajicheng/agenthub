@@ -15,7 +15,7 @@
 3. **结构化列用 JSON 文本**（drizzle 的 `text(..., { mode: 'json' })`）。SQLite 不支持原生 JSON 列约束，依赖应用层 zod / 类型校验
 4. **boolean 用 `INTEGER 0/1`**（drizzle `mode: 'boolean'`）
 5. **外键 + cascade**：会话是 aggregate root，删除时级联清掉 messages / artifacts / workspaces / attachments / agent_runs / conversation_context_summaries
-6. **不引入复合主键 / 多列唯一约束**（除 workspaces 的 unique conversationId），关系通过 ID 字段维护
+6. **关系通过 ID 字段维护**。工作流节点尝试与 Provider 会话绑定使用 Spec 24 定义的多列唯一约束。
 
 ---
 
@@ -359,3 +359,6 @@ Python bootstrap 幂等创建 `background_tasks`：`id`（PK）、`conversation_
 ## 外部 Provider 实例与会话
 
 FastAPI 启动时迁移 `provider_instances`、`provider_sessions` 以及 agents 的 Provider 字段。实例包含配置及探测缓存。会话绑定以会话、Agent、实例三列唯一，相关实体删除时级联清理。字段及约束见 [Spec 22 §8](22-external-agent-providers.md#8-数据模型与持久化变更l1-sqlite)。
+## 工作流持久化
+
+后端使用 SQLite bootstrap 创建 Spec 24 定义的 `workflows`（含 `webhook_token`、`last_scheduled_at`）、`workflow_runs`（含 `parent_workflow_run_id`）与 `workflow_node_runs`（含 `worktree_path`、`gate_json`）。`conversations.workflow_id` 可为空，删除工作流时清除会话绑定。`provider_sessions` 的唯一键包含 `session_scope_key`，旧有绑定迁移至 `conversation`。`app_settings.workflow_agent_limit` 保存 Agent 并发上限，默认 3。`run_signals.workflow_request_id` 保存画布审批回应的唯一幂等键。
