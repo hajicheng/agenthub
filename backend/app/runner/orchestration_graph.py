@@ -27,8 +27,17 @@ class DelegationRequest(BaseModel):
     task: NonEmptyText
     artifactIds: list[NonEmptyText] = Field(default_factory=list)
     mode: Literal["sync", "async"] = "sync"
+    isolation: Literal["shared", "worktree"] = "shared"
+    worktreeBaseRef: NonEmptyText | None = None
     timeoutMs: int = Field(default=45000, ge=1, le=45000)
     outputSchema: dict[str, Any] | None = None
+
+    @field_validator("worktreeBaseRef")
+    @classmethod
+    def valid_base_ref(cls, value):
+        if value and (value.startswith("-") or "\0" in value):
+            raise ValueError("Invalid worktreeBaseRef")
+        return value
 
     @field_validator("outputSchema")
     @classmethod
@@ -51,7 +60,7 @@ class DelegationContext:
     message_id: str
     request: DelegationRequest
     abort_event: asyncio.Event
-    start_child: Callable[[], tuple[str, asyncio.Task[dict[str, Any]] | None]]
+    start_child: Callable[[], tuple[str, asyncio.Task | None] | Awaitable[tuple[str, asyncio.Task | None]]]
     wait_child: Callable[[str], dict[str, Any] | Awaitable[dict[str, Any]]] | None = None
 
     def publish(self, event_type: str, **fields: Any) -> None:
@@ -113,7 +122,8 @@ async def execute(_state: DelegationState, runtime: Runtime[DelegationContext]) 
     if ctx.abort_event.is_set():
         return {"result": {"status": "aborted"}}
 
-    child_run_id, child_task = ctx.start_child()
+    started = ctx.start_child()
+    child_run_id, child_task = await started if isawaitable(started) else started
     if ctx.request.mode == "async":
         from app.runner.delegated_tasks import running_result
 

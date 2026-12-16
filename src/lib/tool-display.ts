@@ -10,6 +10,7 @@ const AGENTHUB_TOOL_LABELS = {
   read_agent_output: '读取 Agent 输出',
   wait_agent_run: '等待 Agent',
   task_status: '查看委派结果',
+  worktree_cleanup: '清理工作树',
   task_cancel: '取消委派',
   submit_output: '提交结构化输出',
   report_task_result: '上报结果',

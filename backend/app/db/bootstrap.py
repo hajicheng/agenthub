@@ -459,6 +459,10 @@ def bootstrap_database(conn: sqlite3.Connection) -> None:
         "parent_queue_run_id TEXT", "waiting_signal_key TEXT", "rollback_snapshot_json TEXT", "paused_at INTEGER",
     ):
         _safe_alter(conn, f"ALTER TABLE agent_runs ADD COLUMN {column}")
+    _safe_alter(conn, "ALTER TABLE agent_runs ADD COLUMN worktree_path TEXT")
+    for column in ("isolation TEXT NOT NULL DEFAULT 'shared'", "worktree_path TEXT", "worktree_branch TEXT",
+                   "worktree_base_commit TEXT", "worktree_result_json TEXT"):
+        _safe_alter(conn, f"ALTER TABLE delegated_tasks ADD COLUMN {column}")
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_runs_request ON agent_runs(conversation_id, request_id)")
 
     for stmt in FTS_STATEMENTS:

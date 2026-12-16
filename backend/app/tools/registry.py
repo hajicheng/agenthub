@@ -524,6 +524,8 @@ class ToolRegistry:
                         "agentId": {"type": "string", "description": "ID of an available worker in this conversation"},
                         "task": {"type": "string", "description": "Self-contained assignment, including expected outcomes"},
                         "mode": {"type": "string", "enum": ["sync", "async"], "default": "sync"},
+                        "isolation": {"type": "string", "enum": ["shared", "worktree"], "default": "shared"},
+                        "worktreeBaseRef": {"type": "string", "minLength": 1, "description": "Local Git ref, defaults to HEAD"},
                         "timeoutMs": {"type": "integer", "minimum": 1, "maximum": 45000, "default": 45000},
                         "outputSchema": {"type": "object", "description": "Draft 2020-12 schema for submit_output"},
                         "artifactIds": {"type": "array", "items": {"type": "string"}, "description": "Conversation artifacts the worker should use"},

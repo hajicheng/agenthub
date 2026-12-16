@@ -1,9 +1,12 @@
+import json
 from contextlib import nullcontext
 from sqlite3 import Connection, Row
 
 from app.db.client import db_read, db_tx
 from app.runner.run_queue import insert_queue_item, now_ms, publish_queue
-from app.services.agent_output_service import READ_OUTPUT_MAX_BYTES, byte_size, extract_run_summary
+from app.services.agent_output_service import READ_OUTPUT_MAX_BYTES, byte_size, extract_run_summary, worktree_metadata
+from app.services.worktree_service import task_path, worktrees
+from app.tools.command_scope import command_scopes
 from app.tools.types import ToolContext
 
 NEXT = "Completion will wake this run. Do not poll task_status."
@@ -12,7 +15,8 @@ NEXT = "Completion will wake this run. Do not poll task_status."
 def running_result(child_id: str, db: Connection | None = None) -> dict:
     with nullcontext(db) if db is not None else db_read() as conn:
         task = conn.execute("SELECT id FROM delegated_tasks WHERE child_run_id=?", (child_id,)).fetchone()
-    return {"taskId": task["id"], "childRunId": child_id, "status": "running", "next": NEXT}
+        return {"taskId": task["id"], "childRunId": child_id, "status": "running", "next": NEXT,
+                **worktree_metadata(conn, child_id)}
 
 
 def _owner(db: Connection, task: Row, ctx: ToolContext) -> bool:
@@ -37,7 +41,10 @@ def _wake_content(db: Connection, item_id: str) -> tuple[str, int]:
             "to inspect their results.", len(ids))
 
 
-def settle_task(db: Connection, child_id: str, state: str) -> tuple[str, int] | None:
+def settle_task(db: Connection, child_id: str, state: str, worktree_result: dict | None = None) -> tuple[str, int] | None:
+    if worktree_result is not None:
+        db.execute("UPDATE delegated_tasks SET worktree_result_json=? WHERE child_run_id=?",
+                   (json.dumps(worktree_result, ensure_ascii=False), child_id))
     task = db.execute("SELECT * FROM delegated_tasks WHERE child_run_id=? AND status='running'",
                       (child_id,)).fetchone()
     if not task:
@@ -97,6 +104,8 @@ def child_result(child_id: str, db: Connection | None = None) -> dict:
     info = extract_run_summary(child_id, db)
     result = {"summary": info["summary"][:4000], "error": info["error"], "status": info["state"],
               "artifactIds": [a["id"] for a in info["artifacts"]]}
+    if "worktree" in info:
+        result["worktree"] = info["worktree"]
     if len(info["summary"]) > 4000:
         result["textTruncated"] = True
     # Leave room for the taskId and childRunId added by the caller.
@@ -161,3 +170,24 @@ def task_status(args: dict, ctx: ToolContext, *, cancel: bool = False) -> dict:
     for owner in owners:
         publish_queue(ctx.conversation_id, owner)
     return result
+
+
+async def cleanup_task(args: dict, ctx: ToolContext) -> dict:
+    with db_read() as db:
+        task = db.execute("SELECT * FROM delegated_tasks WHERE id=?", (args["taskId"],)).fetchone()
+        if not task or not _owner(db, task, ctx):
+            raise ValueError("Task not found for this parent run")
+        child = task["child_run_id"]
+        path = task_path(ctx.conversation_id, task["id"])
+        if task["isolation"] != "worktree" or str(path) != task["worktree_path"]:
+            raise ValueError("Task has no managed checkout")
+        if task["status"] == "running" or not json.loads(task["worktree_result_json"] or "{}").get("commit"):
+            raise ValueError("Wait for successful worktree collection before cleanup")
+        if db.execute("""SELECT 1 FROM background_tasks WHERE source_run_id=?
+                         AND status IN ('running','input_required')""", (child,)).fetchone():
+            raise ValueError("Background tasks still use this checkout")
+    scope = command_scopes.scopes.get(child)
+    if scope and (scope.processes or scope.external_processes):
+        raise ValueError("Processes still use this checkout")
+    await worktrees.cleanup_path(str(path))
+    return {"taskId": task["id"], "branch": task["worktree_branch"], "cleaned": True}

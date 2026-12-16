@@ -49,14 +49,13 @@ def workspace_for_worktree(
 ) -> dict | None:
     if workspace is None or run_id is None:
         return workspace
-    if cwd is not None and os.path.normcase(cwd) == os.path.normcase(get_effective_cwd(workspace)):
-        return workspace
     with db_read() as conn:
         row = conn.execute(
-            """SELECT n.worktree_path FROM workflow_node_runs n
+            """SELECT worktree_path FROM agent_runs WHERE id=? AND conversation_id=? AND worktree_path IS NOT NULL
+               UNION ALL SELECT n.worktree_path FROM workflow_node_runs n
                JOIN workflow_runs r ON r.id=n.workflow_run_id
                WHERE n.agent_run_id=? AND r.conversation_id=?""",
-            (run_id, conversation_id),
+            (run_id, conversation_id, run_id, conversation_id),
         ).fetchone()
     if row and row["worktree_path"]:
         path = row["worktree_path"]

@@ -27,13 +27,15 @@ TOOLS = [*OUTPUT_TOOL_NAMES, *TASK_TOOL_NAMES, "submit_output", "write_artifact"
 
 class AgentHubLocalMcpServer:
     def __init__(self, ctx: ToolContext, runtime: DurableRuntime | None,
-                 emit: Callable[..., None], workspace_mode: str = "sandbox") -> None:
+                 emit: Callable[..., None], workspace_mode: str = "sandbox", *, has_output_schema: bool = False) -> None:
         self.ctx = ctx
         self.runtime = runtime
         self.emit = emit
         self.allow_shell = workspace_mode == "local" or os.name != "nt"
         self.token = secrets.token_urlsafe(32)
         self.tools = {tool.name: tool for tool in tool_registry.resolve(TOOLS, can_delegate=ctx.delegate_task is not None)}
+        if not has_output_schema:
+            self.tools.pop("submit_output", None)
         self.lock = asyncio.Lock()
 
     async def authorize(self, name: str, args: dict, step: str, *, allow_edits: bool = True) -> dict | ToolResult:

@@ -44,6 +44,7 @@ from app.services.conversation_context import (
 )
 from app.services.event_bus import event_bus
 from app.services.skill_runtime import build_available_skills_prompt_block
+from app.services.worktree_service import worktrees
 from app.services.workspace_utils import get_effective_cwd
 from app.tools.command_scope import command_scopes
 from app.tools.types import OUTPUT_TOOL_NAMES, TASK_TOOL_NAMES, DelegationHandler, ToolContext, ToolResult
@@ -52,6 +53,7 @@ from app.tools.types import OUTPUT_TOOL_NAMES, TASK_TOOL_NAMES, DelegationHandle
 class AgentRunner:
     def __init__(self) -> None:
         self._active_runs: dict[str, asyncio.Event] = {}
+        self._collections: dict[str, asyncio.Task] = {}
         self._tasks: dict[str, asyncio.Task[dict[str, Any]]] = {}
         self._timers: dict[str, asyncio.TimerHandle] = {}
         self._message_buffers: dict[str, dict[str, list[dict[str, Any]]]] = {}
@@ -74,6 +76,7 @@ class AgentRunner:
         rollback_snapshot: dict | None = None,
         output_schema: dict | None = None,
         delegation: DelegationRequest | None = None,
+        tree: dict | None = None,
     ) -> str:
         with db_tx() as conn:
             if request_id:
@@ -88,10 +91,18 @@ class AgentRunner:
                 conn.execute("UPDATE agent_runs SET output_schema_json=? WHERE id=?",
                              (json.dumps(output_schema, ensure_ascii=False), row["id"]))
             if delegation:
+                if delegation.isolation == "worktree" and not tree:
+                    raise ValueError("Worktree delegation requires a prepared checkout")
+                tree = tree or {}
+                if tree:
+                    row = conn.execute("UPDATE agent_runs SET worktree_path=? WHERE id=? RETURNING *",
+                                       (tree["path"], row["id"])).fetchone()
                 conn.execute("""INSERT INTO delegated_tasks(id,conversation_id,parent_run_id,child_run_id,
-                    target_agent_id,task_prompt,mode,created_at) VALUES(?,?,?,?,?,?,?,?)""",
+                    target_agent_id,task_prompt,mode,created_at,isolation,worktree_path,worktree_branch,
+                    worktree_base_commit) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (request_id.rsplit(":", 1)[-1], conversation_id, parent_run_id, row["id"], agent_id,
-                     delegation.task, delegation.mode, now_ms()))
+                     delegation.task, delegation.mode, now_ms(), delegation.isolation,
+                     tree.get("path"), tree.get("branch"), tree.get("base")))
             if rollback_snapshot is not None:
                 conn.execute("UPDATE agent_runs SET rollback_snapshot_json = ? WHERE id = ?",
                              (json.dumps(rollback_snapshot, ensure_ascii=False), row["id"]))
@@ -102,7 +113,7 @@ class AgentRunner:
                             round_key: str | None = None, output_schema: dict | None = None) -> str:
         with db_tx() as conn:
             node = conn.execute(
-                "SELECT status,agent_run_id FROM workflow_node_runs WHERE id=?", (node_run_id,),
+                "SELECT status,agent_run_id,worktree_path FROM workflow_node_runs WHERE id=?", (node_run_id,),
             ).fetchone()
             if not node or node["status"] != "running":
                 raise ValueError("Workflow node has not been claimed")
@@ -118,6 +129,7 @@ class AgentRunner:
                 conn.execute("UPDATE agent_runs SET output_schema_json=? WHERE id=?",
                              (json.dumps(output_schema, ensure_ascii=False), row["id"]))
             conn.execute("UPDATE messages SET run_id=? WHERE id=?", (row["id"], trigger_id))
+            conn.execute("UPDATE agent_runs SET worktree_path=? WHERE id=?", (node["worktree_path"], row["id"]))
             conn.execute("UPDATE workflow_node_runs SET agent_run_id=? WHERE id=?", (row["id"], node_run_id))
             message = row_to_message(conn.execute("SELECT * FROM messages WHERE id=?", (trigger_id,)).fetchone())
         publish(conversation_id, "message.added", message=message)
@@ -228,6 +240,15 @@ class AgentRunner:
         self._tasks[run_id] = task
 
         def cleanup(completed: asyncio.Task) -> None:
+            if run_id in self._stop_actions and parent_run_id and row["worktree_path"] and completed is task:
+                # A cancellation before the first coroutine step bypasses _execute_run.
+                with db_read() as conn:
+                    state = conn.execute("SELECT state FROM agent_runs WHERE id=?", (run_id,)).fetchone()
+                if state and state[0] == "stopping":
+                    pending = asyncio.create_task(self._finish_run(run_id, conversation_id, "aborted", None))
+                    self._tasks[run_id] = pending
+                    pending.add_done_callback(cleanup)
+                    return
             if run_id in self._stop_actions:
                 self._finalize_run(run_id, conversation_id, "aborted", None)
             self._tasks.pop(run_id, None)
@@ -416,16 +437,17 @@ class AgentRunner:
                                          return_exceptions=True)
                     await asyncio.gather(*(command.kill() for command in list(scope.processes.values())
                                            if not command.background_task_id), return_exceptions=True)
-                self._finalize_run(run_id, row["conversation_id"], "aborted", None)
+                await self._finish_run(run_id, row["conversation_id"], "aborted", None)
                 self._release_finalizing(row["conversation_id"])
             self._stop_watchdogs[run_id] = asyncio.create_task(enforce_deadline())
             return {"ok": True, "action": action, "state": "stopping"}
         child_tasks = [self._tasks[child["id"]] for child in children if child["id"] in self._tasks]
-        if child_tasks:
+        if child_tasks or (row["parent_run_id"] and row["worktree_path"]):
             async def finish_suspended_parent() -> dict:
                 try:
-                    await asyncio.wait(child_tasks, timeout=3)
-                    return self._finalize_run(run_id, row["conversation_id"], "aborted", None)
+                    if child_tasks:
+                        await asyncio.wait(child_tasks, timeout=3)
+                    return await self._finish_run(run_id, row["conversation_id"], "aborted", None)
                 finally:
                     self._tasks.pop(run_id, None)
                     self._stop_actions.pop(run_id, None)
@@ -596,6 +618,15 @@ class AgentRunner:
             publish(conversation_id, "run.state", runId=run_id, state="sleeping", wakeAt=wake_at, restartCount=count)
             self._arm_sleep(latest)
 
+    def _finish_recovered(self, row, status: str, error: str | None) -> None:
+        run_id = row["id"]
+        if not (row["parent_run_id"] and row["worktree_path"]):
+            self._finalize_run(run_id, row["conversation_id"], status, error)
+            return
+        task = asyncio.create_task(self._finish_run(run_id, row["conversation_id"], status, error))
+        self._tasks[run_id] = task
+        task.add_done_callback(lambda _: self._tasks.pop(run_id, None))
+
     def recover(self) -> None:
         from app.services.hitl_approval import notify_child_settled
 
@@ -614,11 +645,11 @@ class AgentRunner:
             if (row["request_id"] or "").startswith("workflow:"):
                 self._finalize_run(row["id"], row["conversation_id"], "interrupted", "Workflow server restarted")
             elif row["state"] == "stopping":
-                self._finalize_run(row["id"], row["conversation_id"], "aborted", None)
+                self._finish_recovered(row, "aborted", None)
             elif row["state"] == "waiting_signal":
                 agent = get_agent(row["agent_id"])
                 if agent and isinstance(adapter_registry.get_adapter(agent), ExternalProviderAdapter):
-                    self._finalize_run(row["id"], row["conversation_id"], "failed", "External process disconnected during approval")
+                    self._finish_recovered(row, "failed", "External process disconnected during approval")
                     continue
                 if not self.resume_signal(row["id"]):
                     self._arm_signal_expiry(row["id"])
@@ -650,6 +681,9 @@ class AgentRunner:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        if self._collections:
+            await asyncio.gather(*self._collections.values(), return_exceptions=True)
+            self._collections.clear()
 
     def _schedule_wake(self, conversation_id: str, parent: str) -> None:
         if self._closing or parent in self._wake_timers:
@@ -714,6 +748,11 @@ class AgentRunner:
         observation: Observation,
         workflow: dict | None = None,
     ) -> dict[str, Any]:
+        async def finish(status: str, error: str | None, outcome: dict | None = None) -> dict:
+            if parent_run_id:
+                return await self._finish_run(run_id, conversation_id, status, error, outcome)
+            return self._finalize_run(run_id, conversation_id, status, error, outcome)
+
         try:
             with db_read() as conn:
                 ag_row = conn.execute("SELECT * FROM agents WHERE id = ?", (agent_id,)).fetchone()
@@ -724,11 +763,11 @@ class AgentRunner:
                 ).fetchone()
 
             if not ag_row:
-                return self._finalize_run(run_id, conversation_id, "failed", f"Agent not found: {agent_id}")
+                return await finish("failed", f"Agent not found: {agent_id}")
             if not ws_row:
-                return self._finalize_run(run_id, conversation_id, "failed", f"Workspace not found: {conversation_id}")
+                return await finish("failed", f"Workspace not found: {conversation_id}")
             if not msg_row:
-                return self._finalize_run(run_id, conversation_id, "failed", f"Trigger message not found: {trigger_message_id}")
+                return await finish("failed", f"Trigger message not found: {trigger_message_id}")
 
             agent = row_to_agent(ag_row)
             workspace = row_to_workspace(ws_row)
@@ -785,23 +824,23 @@ class AgentRunner:
             if abort_event.is_set():
                 await self._wait_stopped_children(run_id)
             status = "aborted" if abort_event.is_set() else "complete"
-            return self._finalize_run(run_id, conversation_id, status, None, outcome)
+            return await finish(status, None, outcome)
         except RunSuspended as suspension:
             if abort_event.is_set():
                 await self._wait_stopped_children(run_id)
-                return self._finalize_run(run_id, conversation_id, "aborted", None)
+                return await finish("aborted", None)
             return {"status": suspension.state, "error": None}
         except asyncio.CancelledError:
             if not self._closing and abort_event.is_set():
                 await self._wait_stopped_children(run_id)
-                return self._finalize_run(run_id, conversation_id, "aborted", None)
+                return await finish("aborted", None)
             raise
         except Exception as exc:
             status = "aborted" if abort_event.is_set() else "failed"
             err_msg = None if status == "aborted" else str(exc)
             if err_msg:
                 self._emit_error_message(conversation_id, agent_id, run_id, err_msg, parent_run_id)
-            return self._finalize_run(run_id, conversation_id, status, err_msg)
+            return await finish(status, err_msg)
 
     async def _wait_stopped_children(self, run_id: str) -> None:
         with db_read() as conn:
@@ -908,7 +947,10 @@ class AgentRunner:
             tool_names.extend(name for name in TASK_TOOL_NAMES if name not in tool_names)
         adapter = adapter_registry.get_adapter(agent)
         with db_read() as db:
-            schema_json = db.execute("SELECT output_schema_json FROM agent_runs WHERE id=?", (run_id,)).fetchone()[0]
+            schema_json, task_path, task_id = db.execute(
+                """SELECT r.output_schema_json,d.worktree_path,d.id FROM agent_runs r
+                   LEFT JOIN delegated_tasks d ON d.child_run_id=r.id WHERE r.id=?""", (run_id,),
+            ).fetchone()
         if schema_json:
             if (workflow or {}).get("allowTools", True):
                 if "submit_output" not in tool_names:
@@ -919,8 +961,12 @@ class AgentRunner:
             prompt += schema_json
         if workflow is not None and not workflow.get("allowTools", True) and isinstance(adapter, ExternalProviderAdapter):
             raise ValueError("This external provider cannot guarantee a tool-free workflow node")
-        isolated_cwd = (workflow or {}).get("workspacePath")
-        effective_workspace = {**workspace, "mode": "local", "boundPath": isolated_cwd} if isolated_cwd else workspace
+        isolated_cwd = task_path or (workflow or {}).get("workspacePath")
+        effective_workspace = workspace
+        if task_path:
+            effective_workspace = {**workspace, "rootPath": task_path, "boundPath": task_path}
+        elif isolated_cwd:
+            effective_workspace = {**workspace, "mode": "local", "boundPath": isolated_cwd}
         inp = self._build_adapter_input(
             run_id=run_id,
             agent=agent,
@@ -935,7 +981,7 @@ class AgentRunner:
             delegate_task=delegate_task,
         )
         if parent_run_id and isinstance(adapter, ExternalProviderAdapter):
-            inp.session_scope_key = f"delegate:{run_id}"
+            inp.session_scope_key = f"delegate:{task_id if task_path else run_id}"
         if workflow is not None:
             inp.session_scope_key = workflow["sessionScopeKey"]
             inp.model_id = workflow.get("modelId") or inp.model_id
@@ -973,7 +1019,8 @@ class AgentRunner:
                 ctx = ToolContext(conversation_id, inp.workspace_path, inp.agent_id, run_id, abort_event,
                                   delegate_task, inp.external_message_id)
                 inp.mcp_server = AgentHubLocalMcpServer(ctx, inp.runtime,
-                    lambda kind, **fields: inp.provider_events.put_nowait((kind, fields)), workspace["mode"])
+                    lambda kind, **fields: inp.provider_events.put_nowait((kind, fields)), workspace["mode"],
+                    has_output_schema=bool(schema_json))
                 inp.mcp_url = await stack.enter_async_context(inp.mcp_server.listen())
                 inp.external_session = await stack.enter_async_context(external_sessions.lease(agent, inp, abort_event))
                 inp.record_usage = lambda limits: external_sessions.usage.update({inp.external_session.instance_id: limits})
@@ -1037,6 +1084,7 @@ class AgentRunner:
             system_prompt += (
                 "\n\nUse delegate_task for self-contained assignments. Sync is sequential by default. "
                 "For independent assignments use mode=async, including multiple calls in one response. "
+                "Use isolation=worktree for parallel Git edits. Review view=diff before worktree_cleanup. "
                 "After async dispatch or sync timeout end the turn and wait for a server wake. "
                 "Never poll task_status or use bash sleep. On wake inspect each task with task_status. "
                 "Use each result and any approval feedback to decide what to do next. "
@@ -1047,7 +1095,9 @@ class AgentRunner:
             message_id = dispatch_id.split(".", 1)[0]
             try:
                 request = DelegationRequest.model_validate(args)
-            except ValidationError:
+            except ValidationError as exc:
+                if any("worktreeBaseRef" in error["loc"] for error in exc.errors()):
+                    return ToolResult(ok=False, error="Invalid worktreeBaseRef")
                 return ToolResult(ok=False, error="delegate_task requires an agentId, a non-empty task and optional artifactIds.")
             if request.agentId not in workers:
                 return ToolResult(ok=False, error=f"Worker is outside the available roster: {request.agentId}")
@@ -1063,7 +1113,7 @@ class AgentRunner:
             if request.artifactIds:
                 child_prompt += "\n\nUse read_artifact for these references: " + ", ".join(request.artifactIds)
 
-            def start_child() -> tuple[str, asyncio.Task[dict[str, Any]] | None]:
+            async def start_child() -> tuple[str, asyncio.Task[dict[str, Any]] | None]:
                 nonlocal dispatch_id
                 if self._closing:
                     raise asyncio.CancelledError
@@ -1084,6 +1134,13 @@ class AgentRunner:
                             dispatch_id = message_id
                 if existing:
                     return existing["id"], None
+                tree = None
+                if request.isolation == "worktree":
+                    tree = await worktrees.create_for_task(conversation_id, request_id.rsplit(":", 1)[-1],
+                                                           get_effective_cwd(workspace), request.worktreeBaseRef)
+                    if abort_event.is_set() or self._closing:
+                        await worktrees.cleanup_path(tree["path"])
+                        raise asyncio.CancelledError
                 child_run_id = self.start_run(
                     agent_id=request.agentId,
                     conversation_id=conversation_id,
@@ -1092,7 +1149,7 @@ class AgentRunner:
                     override_prompt=child_prompt,
                     request_id=request_id,
                     output_schema=request.outputSchema,
-                    delegation=request,
+                    delegation=request, tree=tree,
                 )
                 publish(conversation_id, "dispatch.plan", runId=run_id, messageId=message_id,
                         plan=[{"id": dispatch_id, "agentId": request.agentId, "task": request.task}])
@@ -1102,13 +1159,16 @@ class AgentRunner:
 
             def resolve_sync(child_id: str, expired: bool) -> dict:
                 with db_tx() as db:
-                    task = db.execute("SELECT status FROM delegated_tasks WHERE child_run_id=?", (child_id,)).fetchone()
+                    task = db.execute("SELECT id,status FROM delegated_tasks WHERE child_run_id=?", (child_id,)).fetchone()
                     if expired and task and task["status"] == "running":
                         db.execute("UPDATE delegated_tasks SET mode='async' WHERE child_run_id=?", (child_id,))
                         return running_result(child_id, db)
                     db.execute("UPDATE delegated_tasks SET delivery_status='acknowledged' WHERE child_run_id=?",
                                (child_id,))
-                    return child_result(child_id, db)
+                    result = child_result(child_id, db)
+                    if "worktree" in result:
+                        result["taskId"] = task["id"]
+                    return result
 
             def wait_child(child_id: str) -> dict[str, Any]:
                 answer = DurableRuntime(run_id, conversation_id).signal(
@@ -1371,6 +1431,31 @@ class AgentRunner:
             }
         )
 
+    async def _finish_run(self, run_id: str, conversation_id: str, status: str, error: str | None,
+                          outcome: dict | None = None) -> dict:
+        with db_read() as db:
+            tree = db.execute("""SELECT d.worktree_path AS path,d.worktree_branch AS branch,
+                d.worktree_base_commit AS base,CASE WHEN w.mode='local' THEN w.bound_path ELSE w.root_path END AS repo
+                FROM delegated_tasks d JOIN workspaces w ON w.conversation_id=d.conversation_id
+                WHERE child_run_id=? AND isolation='worktree' AND worktree_result_json IS NULL""",
+                (run_id,)).fetchone()
+        result = None
+        if tree and self._stop_actions.get(run_id) != "pause":
+            # Cancellation and the stop watchdog must share a single Git operation.
+            if run_id not in self._collections:
+                self._collections[run_id] = asyncio.create_task(worktrees.collect(dict(tree)))
+            pending = self._collections[run_id]
+            try:
+                result = await asyncio.shield(pending)
+            except Exception as exc:
+                result = {"error": str(exc)[:500]}
+                if status == "complete":
+                    status, error = "failed", f"Worktree collection failed: {exc}"
+            finally:
+                if pending.done():
+                    self._collections.pop(run_id, None)
+        return self._finalize_run(run_id, conversation_id, status, error, outcome, worktree_result=result)
+
     def _finalize_run(
         self,
         run_id: str,
@@ -1381,6 +1466,7 @@ class AgentRunner:
         *,
         reason: str | None = None,
         abort_children: list[str] | None = None,
+        worktree_result: dict | None = None,
     ) -> dict[str, Any]:
         now = int(time.time() * 1000)
         with db_tx() as conn:
@@ -1427,7 +1513,7 @@ class AgentRunner:
                        AND (? != 'interrupted' OR json_extract((SELECT checkpoint_json FROM agent_runs WHERE id = ?), '$.batch') IS NULL)""",
                     ("error" if status == "failed" else "aborted", run_id, status, run_id),
                 )
-            wake = settle_task(conn, run_id, status) if row["parent_run_id"] and not paused else None
+            wake = settle_task(conn, run_id, status, worktree_result) if row["parent_run_id"] and not paused else None
             auto_titled = False
             if (action or status == "aborted") and not row["parent_run_id"]:
                 conv = conn.execute("SELECT title FROM conversations WHERE id = ?", (conversation_id,)).fetchone()

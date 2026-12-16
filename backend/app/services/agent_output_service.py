@@ -11,6 +11,7 @@ from threading import Lock
 
 from app.db.client import db_read, parse_json, stored_trace_secrets
 from app.observability import redact_diagnostic
+from app.services.worktree_service import patch
 from app.services.event_bus import event_bus
 from app.tools.types import ToolContext
 
@@ -95,6 +96,21 @@ def _parts(row: Row) -> list[dict]:
     return [p for p in parse_json(row["parts"], []) if isinstance(p, dict)]
 
 
+def worktree_metadata(db: Connection, run_id: str, secrets: tuple[str, ...] | None = None) -> dict:
+    task = db.execute("""SELECT worktree_path,worktree_branch,worktree_base_commit,worktree_result_json
+                         FROM delegated_tasks WHERE child_run_id=? AND isolation='worktree'""", (run_id,)).fetchone()
+    if not task:
+        return {}
+    data = parse_json(task["worktree_result_json"], {})
+    data.pop("diff", None)
+    data.pop("repo", None)
+    data.update(path=task["worktree_path"], branch=task["worktree_branch"], baseCommit=task["worktree_base_commit"])
+    if "changedFiles" in data:
+        _trim_metadata(data, "changedFiles", 5000)
+        data["diffStat"] = data["diffStat"][:1500]
+    return {"worktree": _redact(data, secrets if secrets is not None else _secrets(db))}
+
+
 def _summary(db: Connection, row: Row, secrets: tuple[str, ...], *, structured: bool = True) -> dict:
     text = report = ""
     mid = report_id = None
@@ -133,6 +149,7 @@ def _summary(db: Connection, row: Row, secrets: tuple[str, ...], *, structured: 
               "messageId": mid or row["id"], "summary": redact_sensitive_text(text, secrets),
               "error": redact_sensitive_text(row["error"], secrets)[:2000] if row["error"] else None,
               "artifacts": artifacts}
+    result.update(worktree_metadata(db, row["id"], secrets))
     if structured and row["structured_output_json"] is not None:
         result["structuredOutput"] = _redact(json.loads(row["structured_output_json"]), secrets)
     return result
@@ -187,6 +204,8 @@ def list_runs(args: dict, ctx: ToolContext) -> dict:
                      "preview": " ".join(info["summary"].split())[:200],
                      "artifactIds": [a["id"] for a in info["artifacts"]],
                      "hasStructuredOutput": bool(row["has_output"])}
+            if "worktree" in info:
+                entry["worktree"] = info["worktree"]
             _trim_metadata(entry, "artifactIds", 10000)
             result["runs"].append(entry)
             result["nextCursor"] = row["id"]
@@ -342,6 +361,23 @@ def read_output(args: dict, ctx: ToolContext) -> dict:
         raise ValueError("Specify runId or conversationId")
     if "beforeCursor" in args and "afterCursor" in args:
         raise ValueError("Specify only one cursor")
+    if args.get("view") == "diff":
+        if not args.get("runId"):
+            raise ValueError("Worktree diff requires runId")
+        with db_read() as db:
+            row = _run(db, args["runId"], ctx.conversation_id, conversation)
+            task = db.execute("SELECT worktree_result_json FROM delegated_tasks WHERE child_run_id=?",
+                              (row["id"],)).fetchone()
+            snapshot = parse_json(task[0], {}) if task else {}
+            secrets = _secrets(db)
+        if not snapshot.get("commit"):
+            raise ValueError("No settled worktree diff for this run")
+        text = snapshot["diff"]
+        if snapshot["diffTruncated"]:
+            text = patch(snapshot["repo"], snapshot["baseCommit"], snapshot["commit"])
+        item = {"runId": row["id"], "diff": redact_sensitive_text(text, secrets)}
+        return _fit_first(lambda n: _slice(item, "diff", args.get("textOffset", 0), n),
+                          args.get("maxCharsPerItem", 20000))
     if args.get("textOffset") and not args.get("messageId"):
         raise ValueError("textOffset requires messageId")
     with db_read() as db:

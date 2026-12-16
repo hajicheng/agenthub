@@ -260,10 +260,11 @@ async def authorize_tool(name: str, args: Any, ctx: ToolContext, runtime: Durabl
 
     with db_read() as conn:
         conversation = conn.execute(
-            """SELECT c.approval_mode, n.input_snapshot_json, n.worktree_path, w.mode AS workspace_mode
-               FROM conversations c LEFT JOIN workflow_node_runs n ON n.agent_run_id = ?
+            """SELECT c.approval_mode, n.input_snapshot_json, COALESCE(r.worktree_path,n.worktree_path) AS worktree_path, w.mode AS workspace_mode
+               FROM conversations c LEFT JOIN agent_runs r ON r.id=? AND r.conversation_id=c.id
+               LEFT JOIN workflow_node_runs n ON n.agent_run_id = ?
                LEFT JOIN workspaces w ON w.conversation_id = c.id WHERE c.id = ?""",
-            (ctx.run_id, ctx.conversation_id),
+            (ctx.run_id, ctx.run_id, ctx.conversation_id),
         ).fetchone()
         if not conversation:
             return ToolResult(False, error="Conversation not found")
