@@ -369,3 +369,10 @@ FastAPI 启动时迁移 `provider_instances`、`provider_sessions` 以及 agents
 后端使用 SQLite bootstrap 创建 Spec 24 定义的 `workflows`（含 `webhook_token`、`last_scheduled_at`）、`workflow_runs`（含 `parent_workflow_run_id`）与 `workflow_node_runs`（含 `worktree_path`、`gate_json`）。`conversations.workflow_id` 可为空，删除工作流时清除会话绑定。`provider_sessions` 的唯一键包含 `session_scope_key`，旧有绑定迁移至 `conversation`。`app_settings.workflow_agent_limit` 保存 Agent 并发上限，默认 3。`run_signals.workflow_request_id` 保存画布审批回应的唯一幂等键。
 
 `app_settings.default_workflow_id` 保存可选的全局默认工作流。删除对应工作流时，SQLite 通过 `ON DELETE SET NULL` 清除引用。
+
+## Agent 双向交互增量字段
+
+- app_settings.allow_cross_conversation_write 为 INTEGER NOT NULL DEFAULT 0，对应设置 allowCrossConversationWrite。
+- agent_runs.worktree_path 和 delegate_scope 为可空 TEXT，保存继承的工作目录与原生会话作用域。
+- delegated_tasks.root_task_id、worktree_path、worktree_branch 为可空 TEXT。首次委派以自身 id 作为默认根任务。
+- run_message_queue.agent_delivery_json 为可空 TEXT，记录 Agent 排队发送的输出约束和追问关系。request_id 对发送步骤及子问题通知分别去重。

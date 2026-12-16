@@ -100,7 +100,7 @@ AgentHub MUST append usage guidance and concrete examples for the AgentHub-manag
 
 ### Requirement: Agents SHALL be able to ask structured user questions
 
-AgentHub MUST provide an `ask_user` tool for finite user choices. The tool SHALL accept 1-4 questions, each with 2-4 options, and SHALL suspend the run until the user answers or the run is aborted.
+AgentHub MUST provide an `ask_user` tool for finite user choices. The tool SHALL accept 1-4 questions, each with 2-4 options, and SHALL suspend the run until the user or the owning parent answers, or the run is aborted.
 
 #### Scenario: Agent needs a blocking finite choice
 - **WHEN** an available agent tool call submits `ask_user` with valid questions
@@ -184,3 +184,15 @@ The registry SHALL route filesystem and command execution through the workspace 
 - **AND** directory traversal skips links and ignored repository noise by default
 - **AND** grep skips binary and oversized files and reports one-based line numbers
 - **AND** both tools support safe replay.
+
+### Requirement: Agent messages and delegated questions
+
+AgentHub SHALL identify agent senders, enforce both workspace and approval ceilings, reject self-sends, and require explicit opt-in for cross-conversation writes. Only an owning parent may inspect or answer a delegated question. Permission decisions remain human-only.
+
+#### Scenario: Parent follows up or answers a child
+
+- **WHEN** the parent sends a follow-up to a finished task
+- **THEN** a new task continues its isolated history, provider scope and existing workspace
+- **WHEN** an asynchronous child asks a question
+- **THEN** a deduplicated wake reaches the parent and is withdrawn on resolution or termination
+- **AND** responding to an approval through the question tool fails without changing its state.

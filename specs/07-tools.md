@@ -515,3 +515,11 @@ Bash 通过 L3 `CommandProcess` / `CommandScope` 托管，100ms 检查取消并�
 - `cancel_background_task({ taskId?: string })`：独立取消本会话任务；仅一个活跃任务时可省略 ID，`replay_policy='safe'`。
 
 日志 REST、后台任务列表/日志/取消与运行中工具移交端点详见 Spec 19 §6.3。所有命令仍经过原工作区边界、黑名单与关键命令人工审批。
+
+## Agent 双向交互
+
+- send_to_agent（unsafe）必须提供非空 message，taskId 和 runId 二选一。mode 可选 auto、queue 或 steer。空闲时启动，忙时排队，steer 只用于运行中纠偏。新轮次可传 outputSchema 和同会话 artifactIds。taskId 追问默认异步，deliveryMode=sync 等待 1000–45000 ms（默认 30000），超时转异步。返回 targetRunId、targetAgentId、action、status 及适用的 taskId、next 或同步结果。
+- 服务端标注发送者姓名和 Run，按审批策略检查发送，拒绝自发、跨树追问、从低审批权限到高权限以及从 sandbox 到 local 的发送。跨会话写入默认关闭。按 runId 发送后可用 wait_agent_run 和 read_agent_output 查看结果。
+- list_pending_requests（safe）仅父 Agent 可用，支持 taskId、runId 筛选。requests 中只有 kind=question 可代答，权限请求只读。
+- respond_pending_request（unsafe）仅所属父链可用。提供 requestId 和按问题原文映射到单选标签、多选标签数组或自由文本的 answers，可带最长 4000 字符的 note。只允许回答 ask_user，所有权限审批必须交由用户处理。
+- 本地 MCP 仅在当前 Run 定义输出 Schema 时暴露 submit_output。

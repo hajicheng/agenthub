@@ -336,3 +336,7 @@ These events are pass-through and are not persisted. The pending queue is recove
 AgentHub 托管工具将供应商调用 ID 规范化为全局唯一 `call_<nanoid>` 并在执行前写入检查点，工具事件、模型历史、日志和后台移交统一引用该 ID，避免供应商重复 ID 导致跨会话日志覆盖。
 
 运行快照还包含 `toolOutputs: Record<callId, LiveToolOutput>`，从当前托管命令恢复有界尾窗；刷新或 WebSocket 重同步后，仍在执行的终端可立即显示已取得的日志。
+
+## 子任务提问联动
+
+异步子任务发布 `ask_user.pending` 后，父队列按 child-question:<pendingId> 去重。代答成功发布 ask_user.resolved，包含 pendingId、answered=true、answeredBy="agent" 和 answeredByRunId。人工回答保留原有结构。已解决或终止时撤回仍在 queued、paused 的通知并发布 run.queue.updated。
