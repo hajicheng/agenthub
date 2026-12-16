@@ -37,6 +37,15 @@ def _wake_content(db: Connection, item_id: str) -> tuple[str, int]:
             "to inspect their results.", len(ids))
 
 
+def latest_run(db: Connection, run_id: str) -> Row:
+    row = db.execute("SELECT * FROM agent_runs WHERE id=?", (run_id,)).fetchone()
+    while successor := db.execute("""SELECT * FROM agent_runs WHERE parent_queue_run_id=?
+            AND conversation_id=? AND agent_id=? ORDER BY rowid DESC LIMIT 1""",
+            (row["id"], row["conversation_id"], row["agent_id"])).fetchone():
+        row = successor
+    return row
+
+
 def settle_task(db: Connection, child_id: str, state: str) -> tuple[str, int] | None:
     task = db.execute("SELECT * FROM delegated_tasks WHERE child_run_id=? AND status='running'",
                       (child_id,)).fetchone()
@@ -48,15 +57,12 @@ def settle_task(db: Connection, child_id: str, state: str) -> tuple[str, int] | 
                (status, info["summary"][:4000], now_ms(), task["id"]))
     if task["mode"] == "sync" or task["delivery_status"] != "pending":
         return None
-    parent = task["parent_run_id"]
-    # A previous follow-up may already be executing when a slower sibling finishes.
-    while successor := db.execute("SELECT id FROM agent_runs WHERE parent_queue_run_id=?", (parent,)).fetchone():
-        parent = successor[0]
+    parent = latest_run(db, task["parent_run_id"])["id"]
     owner = db.execute("SELECT state FROM agent_runs WHERE id=?", (parent,)).fetchone()
     if not owner or owner[0] in ("aborted", "failed", "stopping"):
         db.execute("UPDATE delegated_tasks SET delivery_status='disposed' WHERE id=?", (task["id"],))
         return None
-    item = db.execute("""SELECT id FROM run_message_queue WHERE run_id=? AND mode='queue'
+    item = db.execute("""SELECT id FROM run_message_queue WHERE run_id=? AND mode='queue' AND request_id IS NULL
                          AND status IN ('queued','paused')""", (parent,)).fetchone()
     if not item:
         item = insert_queue_item(db, task["conversation_id"], parent, "queue", "", [], None)
@@ -157,6 +163,8 @@ def task_status(args: dict, ctx: ToolContext, *, cancel: bool = False) -> dict:
     if roots:
         from app.runner.agent_runner import agent_runner
         for run_id in roots:
+            from app.runner.delegated_question_reactor import DelegatedQuestionReactor
+            DelegatedQuestionReactor.withdraw(ctx.conversation_id, run=run_id)
             agent_runner.abort(run_id)
     for owner in owners:
         publish_queue(ctx.conversation_id, owner)

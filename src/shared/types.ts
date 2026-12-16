@@ -684,7 +684,7 @@ export type StreamEvent =
     | { type: 'bash_command.pending'; pendingCommand: PendingBashCommand }
     | { type: 'bash_command.resolved'; pendingId: string; approved: boolean }
     | { type: 'ask_user.pending'; pendingQuestion: PendingQuestion }
-    | { type: 'ask_user.resolved'; pendingId: string; answered: boolean }
+    | { type: 'ask_user.resolved'; pendingId: string; answered: boolean; answeredBy?: 'agent'; answeredByRunId?: string }
     | {
         type: 'provider.session.bound'
         agentId: string

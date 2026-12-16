@@ -876,6 +876,7 @@ export async function fetchAppSettings(): Promise<AppSettingsRow> {
 }
 
 export interface AppSettingsPatchBody {
+  allowCrossConversationWrite?: boolean
   defaultWorkflowId?: string | null
   workflowAgentLimit?: number
   guardrailsConfig?: GuardrailsConfig | null

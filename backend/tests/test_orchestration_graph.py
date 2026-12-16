@@ -207,6 +207,7 @@ async def test_lead_keeps_custom_tool_selection_when_delegation_is_available(gro
     assert (await next_event(events, "run.end", runId=run_id))["status"] == "complete"
     assert {tool["function"]["name"] for tool in model.requests[0]["tools"]} == {
         "fs_list", "fs_glob", "fs_grep", "delegate_task", "task_status", "task_cancel",
+        "list_pending_requests", "respond_pending_request",
     }
 
 

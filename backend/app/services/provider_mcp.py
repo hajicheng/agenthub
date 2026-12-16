@@ -22,7 +22,7 @@ from app.services.hitl_approval import authorize_tool
 from app.tools.registry import tool_registry
 from app.tools.types import OUTPUT_TOOL_NAMES, TASK_TOOL_NAMES, ToolContext, ToolResult
 
-TOOLS = [*OUTPUT_TOOL_NAMES, *TASK_TOOL_NAMES, "submit_output", "write_artifact", "read_artifact", "deploy_artifact", "deploy_workspace", "ask_user"]
+TOOLS = [*OUTPUT_TOOL_NAMES, *TASK_TOOL_NAMES, "send_to_agent", "submit_output", "write_artifact", "read_artifact", "deploy_artifact", "deploy_workspace", "ask_user"]
 
 
 class AgentHubLocalMcpServer:
@@ -34,6 +34,13 @@ class AgentHubLocalMcpServer:
         self.allow_shell = workspace_mode == "local" or os.name != "nt"
         self.token = secrets.token_urlsafe(32)
         self.tools = {tool.name: tool for tool in tool_registry.resolve(TOOLS, can_delegate=ctx.delegate_task is not None)}
+        has_schema = False
+        if runtime:
+            with db_read() as db:
+                has_schema = bool(db.execute("SELECT 1 FROM agent_runs WHERE id=? AND output_schema_json IS NOT NULL",
+                                             (ctx.run_id,)).fetchone())
+        if not has_schema:
+            self.tools.pop("submit_output", None)
         self.lock = asyncio.Lock()
 
     async def authorize(self, name: str, args: dict, step: str, *, allow_edits: bool = True) -> dict | ToolResult:

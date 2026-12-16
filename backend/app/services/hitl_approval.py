@@ -24,7 +24,7 @@ from app.services.settings_service import get_effective_anthropic_base_url, get_
 from app.services.workspace_utils import assert_path_within_workspace, get_effective_cwd, is_path_within
 from app.tools.types import ToolContext, ToolResult
 
-CONTROLLED_TOOLS = {"fs_write", "fs_edit", "bash", "deploy_artifact", "deploy_workspace", "delegate_task"}
+CONTROLLED_TOOLS = {"fs_write", "fs_edit", "bash", "deploy_artifact", "deploy_workspace", "delegate_task", "send_to_agent"}
 SHELL_TOKEN = re.compile(
     r"""(?P<separator>\r?\n|[;&|()])|(?P<comment>(?<![^\s;&|()])\#[^\r\n]*)"""
     r"""|(?P<word>(?:"(?:[^"`\\]|[`\\].)*"|'[^']*'|[\\`][;&|()"'\#]|[^\s;&|()"'])+)"""
@@ -260,8 +260,8 @@ async def authorize_tool(name: str, args: Any, ctx: ToolContext, runtime: Durabl
 
     with db_read() as conn:
         conversation = conn.execute(
-            """SELECT c.approval_mode, n.input_snapshot_json, n.worktree_path, w.mode AS workspace_mode
-               FROM conversations c LEFT JOIN workflow_node_runs n ON n.agent_run_id = ?
+            """SELECT c.approval_mode, n.input_snapshot_json, COALESCE(n.worktree_path,r.worktree_path) AS worktree_path, w.mode AS workspace_mode
+               FROM conversations c LEFT JOIN agent_runs r ON r.id=? LEFT JOIN workflow_node_runs n ON n.agent_run_id = r.id
                LEFT JOIN workspaces w ON w.conversation_id = c.id WHERE c.id = ?""",
             (ctx.run_id, ctx.conversation_id),
         ).fetchone()
@@ -402,7 +402,7 @@ def pending_signal_owner(signal_id: str, kind: str, tool_name: str | None = None
     return row[0] if row else None
 
 
-def answer_question(conversation_id: str, signal_id: str, answers: dict, *, workflow_request_id: str | None = None) -> str:
+def answer_question(conversation_id: str, signal_id: str, answers: dict, *, answered_by_run_id: str | None = None, workflow_request_id: str | None = None) -> str:
     durable = next((item for item in pending_signals(conversation_id, "ask_user") if item["id"] == signal_id), None)
     if durable:
         question_texts = {question["question"] for question in durable["questions"]}
@@ -413,7 +413,14 @@ def answer_question(conversation_id: str, signal_id: str, answers: dict, *, work
             allowed = {option["label"] for option in question["options"]} | {"其他"}
             if not set(answer.selectedLabels) <= allowed or not (answer.selectedLabels or (answer.freeformNote or "").strip()):
                 raise ValueError("Invalid answer for question")
-    return deliver_signal(conversation_id, signal_id, "ask_user", {"answers": answers}, workflow_request_id=workflow_request_id)
+    response = {"answers": answers}
+    if answered_by_run_id:
+        response.update(answeredBy="agent", answeredByRunId=answered_by_run_id)
+    run_id, status = deliver_signal(conversation_id, signal_id, "ask_user", response, return_status=True,
+                                    workflow_request_id=workflow_request_id)
+    if answered_by_run_id and status != "delivered":
+        raise ValueError("Question is no longer pending")
+    return run_id
 
 
 def child_outcome(run_id: str, db: Connection | None = None) -> dict | None:
@@ -512,7 +519,8 @@ def deliver_signal(conversation_id: str, signal_id: str, kind: str, response: di
         if kind == "tool_approval":
             publish_approval_resolution(conversation_id, signal_id, response)
         elif kind == "ask_user":
-            publish(conversation_id, "ask_user.resolved", pendingId=signal_id, answered="answers" in response)
+            publish(conversation_id, "ask_user.resolved", pendingId=signal_id, answered="answers" in response,
+                    **{key: response[key] for key in ("answeredBy", "answeredByRunId") if key in response})
     return (row["run_id"], status) if return_status else row["run_id"]
 
 

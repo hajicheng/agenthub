@@ -31,6 +31,16 @@ const FREE_OTHER = '__other__'
 
 export function AskUserQuestionDialog({ conversationId }: { conversationId: string }) {
   const pending = usePendingQuestions(conversationId)
+  const answered = useAppStore((s) => s.agentAnswerByConv[conversationId])
+  useEffect(() => {
+    if (!answered) return
+    const timer = window.setTimeout(() => {
+      useAppStore.setState((s) => {
+        if (s.agentAnswerByConv[conversationId] === answered) delete s.agentAnswerByConv[conversationId]
+      })
+    }, 3500)
+    return () => window.clearTimeout(timer)
+  }, [answered, conversationId])
   const setPendingQuestionsForConversation = useAppStore(
     (s) => s.setPendingQuestionsForConversation,
   )
@@ -51,7 +61,11 @@ export function AskUserQuestionDialog({ conversationId }: { conversationId: stri
   }, [conversationId, setPendingQuestionsForConversation])
 
   const current = pending[0] ?? null
-  if (!current) return null
+  if (!current) return answered ? (
+    <div role="status" className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-lg border bg-popover px-4 py-2 text-sm shadow-md">
+      已由主 Agent 代答
+    </div>
+  ) : null
   const agentName = agents[current.agentId]?.name ?? current.agentId
 
   return (

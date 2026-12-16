@@ -452,8 +452,12 @@ def bootstrap_database(conn: sqlite3.Connection) -> None:
     if "state" not in {row[1] for row in conn.execute("PRAGMA table_info(agent_runs)")}:
         conn.execute("ALTER TABLE agent_runs ADD COLUMN state TEXT NOT NULL DEFAULT 'running'")
         conn.execute("UPDATE agent_runs SET state = status WHERE status != 'running'")
+    _safe_alter(conn, "ALTER TABLE app_settings ADD COLUMN allow_cross_conversation_write INTEGER NOT NULL DEFAULT 0")
+    for column in ("root_task_id TEXT", "worktree_path TEXT", "worktree_branch TEXT"):
+        _safe_alter(conn, f"ALTER TABLE delegated_tasks ADD COLUMN {column}")
+    _safe_alter(conn, "ALTER TABLE run_message_queue ADD COLUMN agent_delivery_json TEXT")
     for column in (
-        "output_schema_json TEXT", "structured_output_json TEXT",
+        "worktree_path TEXT", "delegate_scope TEXT", "output_schema_json TEXT", "structured_output_json TEXT",
         "stop_reason TEXT", "request_id TEXT", "checkpoint_json TEXT", "trace_context_json TEXT",
         "restart_count INTEGER NOT NULL DEFAULT 0", "wake_at INTEGER", "override_prompt TEXT",
         "parent_queue_run_id TEXT", "waiting_signal_key TEXT", "rollback_snapshot_json TEXT", "paused_at INTEGER",
@@ -521,7 +525,7 @@ def bootstrap_database(conn: sqlite3.Connection) -> None:
         tools = json.loads(row["tool_names"] if isinstance(row, sqlite3.Row) else row[1])
         additions = []
         if "read_artifact" in tools:
-            additions.extend(OUTPUT_TOOL_NAMES)
+            additions.extend((*OUTPUT_TOOL_NAMES, "send_to_agent"))
             if row[0] == "ag_orchestrator":
                 additions.extend(TASK_TOOL_NAMES)
         if "bash" in tools:

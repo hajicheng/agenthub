@@ -55,8 +55,9 @@ def workspace_for_worktree(
         row = conn.execute(
             """SELECT n.worktree_path FROM workflow_node_runs n
                JOIN workflow_runs r ON r.id=n.workflow_run_id
-               WHERE n.agent_run_id=? AND r.conversation_id=?""",
-            (run_id, conversation_id),
+               WHERE n.agent_run_id=? AND r.conversation_id=?
+               UNION ALL SELECT worktree_path FROM agent_runs WHERE id=? AND conversation_id=?""",
+            (run_id, conversation_id, run_id, conversation_id),
         ).fetchone()
     if row and row["worktree_path"]:
         path = row["worktree_path"]

@@ -147,7 +147,7 @@ class PendingQuestionsStore:
     def list_by_conversation(self, conversation_id: str) -> list[dict[str, Any]]:
         return [r for r in self._records.values() if r["conversationId"] == conversation_id]
 
-    def answer(self, qid: str, answers: dict[str, Any]) -> bool:
+    def answer(self, qid: str, answers: dict[str, Any], *, answered_by_run_id: str | None = None) -> bool:
         rec = self._records.pop(qid, None)
         fut = self._futures.pop(qid, None)
         if not rec:
@@ -161,6 +161,7 @@ class PendingQuestionsStore:
                 "timestamp": int(time.time() * 1000),
                 "pendingId": qid,
                 "answered": True,
+                **({"answeredBy": "agent", "answeredByRunId": answered_by_run_id} if answered_by_run_id else {}),
             }
         )
         return True

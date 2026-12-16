@@ -179,6 +179,7 @@ export interface AppSettingsRow {
   deploymentPublicBaseUrl: string | null
   guardrailsConfig?: GuardrailsConfig | null
   allowCrossConversationRead?: boolean
+  allowCrossConversationWrite?: boolean
   workflowAgentLimit?: number
   defaultWorkflowId?: string | null
   updatedAt: number

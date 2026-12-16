@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.db.client import close_db, init_db
 from app.observability import flush_traces
 from app.runner.agent_runner import agent_runner
+from app.runner.delegated_question_reactor import DelegatedQuestionReactor
 from app.services.background_task_service import background_task_service
 from app.workflow.workflow_engine import workflow_engine
 from app.workflow.triggers import workflow_scheduler
@@ -39,6 +40,8 @@ async def lifespan(_app: FastAPI):
     _app.state.ws_connections = set()
     init_db()
     background_task_service.recover()
+    questions = DelegatedQuestionReactor()
+    questions.start()
     agent_runner.recover()
     workflow_engine.recover()
     workflow_scheduler.start()
@@ -49,6 +52,7 @@ async def lifespan(_app: FastAPI):
         await ws.shutdown(_app)
         await workflow_engine.shutdown()
         await background_task_service.shutdown()
+        await questions.stop()
         await agent_runner.shutdown()
         from app.services.external_sessions import external_sessions
         await external_sessions.close()

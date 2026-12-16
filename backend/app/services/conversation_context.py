@@ -34,23 +34,44 @@ def build_history_for(
     exclude_message_id: str | None = None,
     after_created_at: int | None = None,
     max_tokens: int = 24000,
+    isolated: bool = False,
     exclude_run_id: str | None = None,
     inherited_run_id: str | None = None,
     inherited_context: list[dict] | None = None,
 ) -> list[dict[str, Any]]:
     with db_read() as conn:
-        rows = conn.execute(
-            """SELECT m.* FROM messages m LEFT JOIN agent_runs r ON r.id = m.run_id
-            WHERE m.conversation_id = ? AND r.parent_run_id IS NULL
-              AND (? IS NULL OR m.run_id IS NULL OR m.run_id != ?)
-            ORDER BY m.created_at ASC, m.rowid ASC""",
-            (conversation_id, exclude_run_id, exclude_run_id),
-        ).fetchall()
+        if isolated:
+            rows = conn.execute("""WITH RECURSIVE chain(id,depth) AS (
+                SELECT parent_queue_run_id,1 FROM agent_runs WHERE id=?
+                UNION ALL SELECT r.parent_queue_run_id,c.depth+1 FROM chain c JOIN agent_runs r ON r.id=c.id
+                WHERE r.conversation_id=? AND r.agent_id=? AND c.depth<100)
+                SELECT m.*,r.override_prompt FROM chain c JOIN agent_runs r ON r.id=c.id
+                LEFT JOIN messages m ON m.run_id=r.id WHERE r.conversation_id=? AND r.agent_id=?
+                ORDER BY c.depth DESC,m.created_at,m.rowid""",
+                (exclude_run_id, conversation_id, current_agent_id, conversation_id, current_agent_id)).fetchall()
+        else:
+            rows = conn.execute(
+                """SELECT m.* FROM messages m LEFT JOIN agent_runs r ON r.id = m.run_id
+                WHERE m.conversation_id = ? AND r.parent_run_id IS NULL AND r.delegate_scope IS NULL
+                  AND (? IS NULL OR m.run_id IS NULL OR m.run_id != ?)
+                ORDER BY m.created_at ASC, m.rowid ASC""",
+                (conversation_id, exclude_run_id, exclude_run_id),
+            ).fetchall()
         agent_rows = conn.execute("SELECT id, name FROM agents").fetchall()
     agent_names = {r["id"]: r["name"] for r in agent_rows}
 
-    messages = [row_to_message(r) for r in rows]
+    messages = [] if isolated else [row_to_message(r) for r in rows]
     chat_msgs: list[dict[str, Any]] = []
+    if isolated:
+        previous = None
+        for row in rows:
+            if row["override_prompt"] and (not row["run_id"] or row["run_id"] != previous):
+                chat_msgs.append({"role": "user", "content": row["override_prompt"]})
+            previous = row["run_id"]
+            if row["id"] and row["status"] != "streaming":
+                text = extract_text_from_parts(row_to_message(row)["parts"])
+                if text:
+                    chat_msgs.append({"role": "assistant", "content": text})
     inserted_inheritance = False
     for m in messages:
         if exclude_message_id and m["id"] == exclude_message_id:
