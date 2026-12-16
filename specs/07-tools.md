@@ -75,6 +75,7 @@ export const toolRegistry = buildRegistry()
 | `read_attachment` | 读用户上传附件 | 读文件系统 | 处理用户文档 / 文本附件的 agent |
 | `ask_user` | 向用户发起结构化选择题 | 等待用户回答（in-memory pending） | 需要澄清范围 / 风格 / 平台 / 风险选择的 agent |
 | `list_agent_runs` / `read_agent_output` / `wait_agent_run` | 发现、读取、事件等待 | 免审批，父 Run 读取完整摘要时确认投递 | 内置、MCP |
+| `worktree_cleanup` | 清理已结算任务的工作树并保留分支 | 仅所属父 Run 及其后续轮次 | 主 Agent |
 | `task_status` / `task_cancel` | 查询并确认 / 取消委派 | 仅所属父 Run 及其后续轮次 | 主 Agent |
 | `submit_output` | 提交 JSON | 仅当前有 Schema 的 Run | 内置、MCP |
 | `delegate_task` | 申请并执行单项委派 | 经审批启动子 Run | **仅主 Agent** |
@@ -232,6 +233,10 @@ write_artifact({
 参数为 `agentId`、`task` 和可选的 `artifactIds`。成员须在当前会话的可用子 Agent 中，产物须属于本会话。审批通过后运行子 Agent，随后把状态、摘要、错误和产物 ID 作为工具结果返回给主 Agent。
 
 默认 `mode=sync`，显式 `async` 可多次并行委派。可传 `timeoutMs` 和 `outputSchema`，见 Spec 06。
+
+可选 `isolation="shared" | "worktree"`，默认共享。隔离要求工作区是 Git 仓库根目录，`worktreeBaseRef` 默认为 HEAD，只接受本地可解析引用或提交。每项任务从已提交内容创建独立分支。沙箱仍保留配额与路径限制，full 审批降为 auto。外部会话按 delegate:<taskId> 隔离。
+
+完成、失败或取消时自动提交。委派结果、task_status、list_agent_runs 与 summary 可返回 worktree，包含路径、分支、基线、提交、diffStat、changedFiles 与 diffTruncated。用 `read_agent_output({runId, view:"diff", textOffset})` 读取脱敏补丁，按 nextTextOffset 续读，每页最多 30000 字节。仅当前任务的父运行及其后续轮次可调用 `worktree_cleanup({taskId})`。存在活动进程、未提交改动或收集失败时拒绝清理。MCP 仅在当前运行声明输出 Schema 时提供 submit_output。
 
 ### 跨 Agent 输出
 

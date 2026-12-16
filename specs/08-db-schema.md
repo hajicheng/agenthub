@@ -193,6 +193,7 @@ agent_runs {
   state               text NOT NULL     // status 的运行时细化，另含 stopping、paused、waiting_signal、sleeping
   stop_reason         text              // Spec 18 运行终止原因
   request_id          text              // 同会话唯一，可空
+  worktree_path       text              // Workflow 节点或独立委派的工作树目录
   rollback_snapshot_json text JSON      // 编辑/重生成前的消息、产物与关联 Run 快照
   paused_at           int               // 最近一次暂停时间
   checkpoint_json     text JSON
@@ -214,6 +215,8 @@ INDEX idx_runs_parent ON (parent_run_id)
 ```
 
 **索引说明**：`idx_runs_parent` 用于 DispatchPlanCard 聚合子 run 状态（按 parent_run_id 拿子 run 列表）。
+
+**委派隔离** 每个 delegated_tasks 记录增加 isolation TEXT NOT NULL DEFAULT 'shared' 和可空的 worktree_path、worktree_branch、worktree_base_commit、worktree_result_json（TEXT）。子运行结束前在线程中收集提交与差异，结算事务保存结果及最多 20000 字节的补丁预览。取消不丢弃分支或提交。清理后按仓库和两个提交哈希续读。
 
 **异步委派**：`delegated_tasks` 以任务 id 为主键。conversation_id、parent_run_id、唯一 child_run_id 级联删除。target_agent_id、task_prompt、mode、status、result_summary、created_at、finished_at 保存任务信息。delivery_status 从 pending 进入 queued、acknowledged 或 disposed，按父 Run 与投递状态索引。wake_item_id 关联共享的 run_message_queue 通知。
 

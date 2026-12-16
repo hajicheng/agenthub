@@ -102,6 +102,8 @@ Orchestrator 是群聊唯一的直接回复者，通过 `AgentRunner` 和主 Age
 
 FastAPI 后端由 `backend/app/runner/orchestration_graph.py` 定义委派工作流。同步结果回到主 Agent 工具循环，异步完成后通过 `delegated_tasks` 和队列合并唤醒。主 Agent 用 `task_status`、`task_cancel` 管理委派。内置和本地 MCP 工具 `list_agent_runs`、`read_agent_output`、`wait_agent_run` 提供受控读取与等待，`submit_output` 提交经 Schema 校验的 JSON。详见 Spec 06、07 与 `INTER_AGENT_OUTPUT_DEV_DOC.md`。
 
+委派可显式指定 `isolation="worktree"`，复用 `backend/app/services/worktree_service.py`。主 Agent 通过 `read_agent_output(view="diff")` 查看改动，通过 `worktree_cleanup` 回收目录并保留分支。详见 Spec 07、08。
+
 Spec 24 的可视化工作流由 `backend/app/workflow/` 调度。Agent 节点复用 `AgentRunner`、审批和工作区机制，原生会话按工作流节点的 scope 隔离。
 
 ---
