@@ -10,12 +10,13 @@ import { nanoid } from 'nanoid'
 import { create } from 'zustand'
 
 import {
-  persistedStoreSchema, workflowDocumentSchema, type CanvasTool, type WorkflowDocument,
+  persistedStoreSchema, workflowDocumentSchema, workflowProviderOptionsSchema, type CanvasTool, type WorkflowDocument,
   type WorkflowEdge, type WorkflowNode, type WorkflowNodeData, type WorkflowNodeKind,
 } from '@/lib/workflow-model'
 
 import { appendWorkflowLogs, createWorkflow as createRemote, deleteWorkflow as deleteRemote, listWorkflows,
-  WorkflowWsAdapter, type WorkflowSnapshot } from '@/lib/ws/workflow-ws-service'
+  duplicateWorkflow as duplicateRemote, ensureWorkflowAgent, fetchWorkflowProviders, probeWorkflowProvider, setWorkflowDefault,
+  workflowLogPart, WorkflowWsAdapter, type WorkflowExternalAgent, type WorkflowSnapshot } from '@/lib/ws/workflow-ws-service'
 import type { WebSocketState } from '@/lib/ws/websocket-client'
 
 export type { CanvasTool, WorkflowDocument, WorkflowEdge, WorkflowNode, WorkflowNodeData, WorkflowNodeKind } from '@/lib/workflow-model'
@@ -27,6 +28,8 @@ interface HistorySnapshot {
 
 const STORAGE_KEY = 'agenthub:workflows:v1'
 const MAX_HISTORY = 40
+const CLEARED_SELECTION = { selectedNodeId: null, inspectorOpen: false }
+const CLEARED_WORKFLOW_CONTEXT = { ...CLEARED_SELECTION, conversationContextId: null, past: [], future: [] }
 
 export function createDefaultNodeData(kind: WorkflowNodeKind): WorkflowNodeData {
   switch (kind) {
@@ -230,10 +233,22 @@ export function createTemplateWorkflow(id = 'wf-default'): WorkflowDocument {
   }
 }
 
+function createBlankWorkflow(id = 'wf-default', name = '未命名工作流'): WorkflowDocument {
+  return { id, name, description: '', updatedAt: Date.now(), nodes: [], edges: [] }
+}
+
+function clearDocumentSelection(document: WorkflowDocument): WorkflowDocument {
+  return {
+    ...document,
+    nodes: document.nodes.map((node) => node.selected || node.dragging ? { ...node, selected: false, dragging: false } : node),
+    edges: document.edges.map((edge) => edge.selected ? { ...edge, selected: false } : edge),
+  }
+}
+
 function cloneSnapshot(doc: WorkflowDocument): HistorySnapshot {
   return {
-    nodes: structuredClone(doc.nodes),
-    edges: structuredClone(doc.edges),
+    nodes: structuredClone(doc.nodes).map((node) => ({ ...node, selected: false, dragging: false })),
+    edges: structuredClone(doc.edges).map((edge) => ({ ...edge, selected: false })),
   }
 }
 
@@ -253,7 +268,18 @@ function workflowSession(document: WorkflowDocument) {
     workflow: document,
     created: creating.get(document.id),
     onGraph(workflow) {
-      useWorkflowStore.setState((state) => ({ workflows: { ...state.workflows, [workflow.id]: workflow } }))
+      useWorkflowStore.setState((state) => {
+        const local = new Map(state.workflows[workflow.id]?.nodes.map((node) => [node.id, node]))
+        const nodes = workflow.nodes.map((node) => {
+          const old = local.get(node.id)
+          return old ? { ...node, selected: old.selected, dragging: old.dragging,
+            position: old.dragging ? old.position : node.position } : node
+        })
+        const selectionRemoved = state.activeWorkflowId === workflow.id
+          && !nodes.some((node) => node.id === state.selectedNodeId)
+        return { workflows: { ...state.workflows, [workflow.id]: { ...workflow, nodes } },
+          ...(selectionRemoved ? { selectedNodeId: null, inspectorOpen: false } : {}) }
+      })
     },
     onState(syncState) {
       if (mounted === document.id) useWorkflowStore.setState({ syncState })
@@ -264,9 +290,11 @@ function workflowSession(document: WorkflowDocument) {
     onSnapshot(runtime) {
       if (mounted !== document.id) return
       const logs = Object.fromEntries(Object.entries(runtime.logs).map(([node, messages]) => [
-        node, messages.flatMap((message) => message.parts.map((part) => part.content ?? '')).join('').slice(-24_000),
+        node, messages.flatMap((message) => message.parts.map(workflowLogPart)).join('').slice(-24_000),
       ]))
-      useWorkflowStore.setState({ runtime, logs })
+      useWorkflowStore.setState({ runtime, logs,
+        defaultWorkflowId: runtime.defaultWorkflowId === undefined
+          ? useWorkflowStore.getState().defaultWorkflowId : runtime.defaultWorkflowId })
     },
     onNotice(events) {
       if (mounted !== document.id) return
@@ -375,6 +403,9 @@ interface WorkflowStoreState {
   workflows: Record<string, WorkflowDocument>
   activeWorkflowId: string
   selectedNodeId: string | null
+  inspectorOpen: boolean
+  defaultWorkflowId: string | null
+  conversationContextId: string | null
   tool: CanvasTool
   snapEnabled: boolean
   miniMapOpen: boolean
@@ -385,11 +416,18 @@ interface WorkflowStoreState {
   hydrate(): void
   connectWorkflow(id: string): () => void
   workflowCommand(method: string, data: Record<string, unknown>): Promise<unknown>
+  runNode(nodeId: string, inputOverride?: { text: string }): Promise<unknown>
   resolveConflict(keepEdits: boolean): Promise<void>
   selectRun(runId: string): void
   setActiveWorkflow(id: string): void
   createWorkflow(name?: string): string
-  duplicateWorkflow(id: string): string | null
+  duplicateWorkflow(id: string, bindConversationId?: string): Promise<WorkflowDocument>
+  changeDefaultWorkflow(id: string | null): Promise<void>
+  openWorkflow(id: string): Promise<void>
+  openConversationWorkflow(id: string, conversationId: string): Promise<void>
+  addExternalAgent(entry: WorkflowExternalAgent, position: { x: number; y: number }): Promise<void>
+  probeProvider(id: string): Promise<void>
+  refreshProviderCatalog(): Promise<void>
   deleteWorkflow(id: string): void
   renameWorkflow(id: string, name: string): void
   resetActiveWorkflowToTemplate(): void
@@ -399,11 +437,11 @@ interface WorkflowStoreState {
   onNodesChange(changes: NodeChangeset<WorkflowNode>): void
   onEdgesChange(changes: EdgeChangeset<WorkflowEdge>): void
   onConnect(connection: Connection): void
-  addNode(kind: WorkflowNodeKind, position?: { x: number; y: number }): string
+  addNode(kind: WorkflowNodeKind, position?: { x: number; y: number }, data?: Partial<WorkflowNodeData>): string
   duplicateNode(nodeId: string): string | null
   deleteNode(nodeId: string): void
   deleteEdge(edgeId: string): void
-  updateNodeData(nodeId: string, patch: Partial<WorkflowNodeData>): void
+  updateNodeData(nodeId: string, patch: Partial<WorkflowNodeData>, workflowId?: string): void
   autoLayoutActiveWorkflow(): void
 
   pushHistory(): void
@@ -411,13 +449,14 @@ interface WorkflowStoreState {
   redo(): void
 
   setSelectedNodeId(id: string | null): void
+  setInspectorOpen(open: boolean): void
   setTool(tool: CanvasTool): void
   toggleSnap(): void
   toggleMiniMap(): void
   setShortcutHelpOpen(open: boolean): void
 }
 
-const initialWorkflow = createTemplateWorkflow()
+const initialWorkflow = createBlankWorkflow()
 
 export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
   hydrated: false,
@@ -429,6 +468,9 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
   workflows: { [initialWorkflow.id]: initialWorkflow },
   activeWorkflowId: initialWorkflow.id,
   selectedNodeId: null,
+  inspectorOpen: false,
+  defaultWorkflowId: null,
+  conversationContextId: null,
   tool: 'move',
   snapEnabled: true,
   miniMapOpen: false,
@@ -461,12 +503,13 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
         }
         window.localStorage.removeItem(STORAGE_KEY)
       }
-      if (!remote.length) remote.push(await createRemote(createTemplateWorkflow()))
+      if (!remote.length) remote.push(await createRemote(createBlankWorkflow()))
       const workflows = Object.fromEntries(remote.map((document) => [document.id, document]))
       let chosen = local?.activeWorkflowId
       try { chosen = window.sessionStorage.getItem('agenthub:active-workflow') ?? chosen } catch {}
       set({ hydrated: true, workflows, activeWorkflowId: chosen && workflows[chosen] ? chosen : remote[0].id,
-        selectedNodeId: null, past: [], future: [], syncError: null })
+        defaultWorkflowId: remote.find((document) => document.isDefault)?.id ?? null,
+        ...CLEARED_WORKFLOW_CONTEXT, syncError: null })
     })().catch(publishSyncError).finally(() => { hydration = undefined })
   },
 
@@ -489,6 +532,15 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
     return adapter.command(method, data)
   },
 
+  runNode: (nodeId, inputOverride) => {
+    const { conversationContextId, workflowCommand } = get()
+    return workflowCommand('node.run', {
+      nodeId, idempotencyKey: nanoid(),
+      ...(conversationContextId ? { conversationId: conversationContextId } : {}),
+      ...(inputOverride ? { inputOverride } : {}),
+    })
+  },
+
   resolveConflict: async (keepEdits) => {
     await sessions.get(get().activeWorkflowId)?.resolveConflict(keepEdits)
   },
@@ -499,67 +551,111 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
     const state = get()
     if (!state.workflows[id] || state.activeWorkflowId === id) return
     saveToServer(state.workflows, id)
-    set({
-      activeWorkflowId: id,
-      selectedNodeId: null,
-      past: [],
-      future: [],
-    })
+    set({ activeWorkflowId: id, ...CLEARED_WORKFLOW_CONTEXT,
+      workflows: { ...state.workflows, [id]: clearDocumentSelection(state.workflows[id]) } })
   },
 
   createWorkflow: (name) => {
     const state = get()
     const id = `wf-${nanoid(8)}`
     const count = Object.keys(state.workflows).length + 1
-    const doc: WorkflowDocument = {
-      id,
-      name: name?.trim() || `未命名工作流 ${count}`,
-      description: '空白编排画布',
-      updatedAt: Date.now(),
-      nodes: [
-        {
-          id: `node-${nanoid(6)}`,
-          type: 'workflowNode',
-          position: { x: 130, y: 208 },
-          data: createDefaultNodeData('start'),
-        },
-      ],
-      edges: [],
-    }
+    const doc = createBlankWorkflow(id, name?.trim() || `未命名工作流 ${count}`)
     const nextWorkflows = { ...state.workflows, [id]: doc }
     saveToServer(nextWorkflows, id)
     set({
       workflows: nextWorkflows,
       activeWorkflowId: id,
-      selectedNodeId: null,
-      past: [],
-      future: [],
+      ...CLEARED_WORKFLOW_CONTEXT,
     })
     return id
   },
 
-  duplicateWorkflow: (id) => {
+  duplicateWorkflow: async (id, bindConversationId) => {
     const state = get()
     const source = state.workflows[id]
-    if (!source) return null
-    const nextId = `wf-${nanoid(8)}`
-    const copy: WorkflowDocument = {
-      ...structuredClone(source),
-      id: nextId,
-      name: `${source.name} 副本`,
-      revision: 0,
-      updatedAt: Date.now(),
+    if (!source) throw new Error('工作流不存在')
+    if (bindConversationId && (state.activeWorkflowId !== id || state.conversationContextId !== bindConversationId)) {
+      throw new Error('请从关联会话打开工作流后再复制为会话副本')
     }
-    const nextWorkflows = { ...state.workflows, [nextId]: copy }
-    saveToServer(nextWorkflows, nextId)
-    set({
-      workflows: nextWorkflows,
-      activeWorkflowId: nextId,
-      selectedNodeId: null,
-      past: [],
-      future: [],
+    await creating.get(id)
+    await sessions.get(id)?.flushEdits()
+    const name = `${source.name.slice(0, 197).trimEnd()} 副本`
+    const copy = await duplicateRemote(id, name, bindConversationId)
+    set((state) => ({ workflows: { ...state.workflows, [copy.id]: copy } }))
+    if (get().activeWorkflowId === id && (!bindConversationId || get().conversationContextId === bindConversationId)) {
+      get().setActiveWorkflow(copy.id)
+      if (bindConversationId) set({ conversationContextId: bindConversationId })
+    }
+    return copy
+  },
+
+  changeDefaultWorkflow: async (id) => {
+    if (id) await creating.get(id)
+    const defaultWorkflowId = await setWorkflowDefault(id)
+    set((state) => ({ defaultWorkflowId, workflows: Object.fromEntries(Object.values(state.workflows)
+      .map((doc) => [doc.id, { ...doc, isDefault: doc.id === defaultWorkflowId }])) }))
+  },
+
+  openWorkflow: async (id) => {
+    get().hydrate()
+    await hydration
+    if (!get().workflows[id]) {
+      const doc = (await listWorkflows()).find((item) => item.id === id)
+      if (!doc) throw new Error('工作流不存在')
+      set((state) => ({ workflows: { ...state.workflows, [id]: doc } }))
+    }
+    get().setActiveWorkflow(id)
+    set({ conversationContextId: null })
+  },
+
+  openConversationWorkflow: async (id, conversationId) => {
+    await get().openWorkflow(id)
+    set({ conversationContextId: conversationId })
+  },
+
+  addExternalAgent: async (entry, position) => {
+    const workflowId = get().activeWorkflowId
+    let agentId = entry.agentId
+    if (!agentId && entry.providerInstanceId) {
+      const agent = await ensureWorkflowAgent(entry.providerInstanceId)
+      agentId = agent.id
+      set((state) => state.runtime?.workflow.id === workflowId ? { runtime: {
+        ...state.runtime,
+        availableAgents: [...state.runtime.availableAgents.filter((item) => item.id !== agent.id), agent],
+        externalCatalog: state.runtime.externalCatalog.map((item) =>
+          !item.agentId && item.providerInstanceId === entry.providerInstanceId ? { ...item, agentId: agent.id } : item),
+      } } : {})
+    }
+    if (!agentId || get().activeWorkflowId !== workflowId) return
+    const reasoningEffort = typeof entry.providerOptions.reasoningEffort === 'string'
+      ? entry.providerOptions.reasoningEffort.trim() : ''
+    const interactionMode = typeof entry.providerOptions.interactionMode === 'string'
+      ? entry.providerOptions.interactionMode.trim() : ''
+    const acpConfig = workflowProviderOptionsSchema.shape.acpConfig.safeParse(entry.providerOptions.acpConfig)
+    const providerOptions = {
+      ...(reasoningEffort && reasoningEffort.length <= 64 ? { reasoningEffort } : {}),
+      ...(interactionMode && interactionMode.length <= 64 ? { interactionMode } : {}),
+      ...(acpConfig.success && acpConfig.data && Object.keys(acpConfig.data).length ? { acpConfig: acpConfig.data } : {}),
+    }
+    get().addNode('agent', position, { title: entry.name, description: '', prompt: '', agentId,
+      providerInstanceId: entry.providerInstanceId, modelId: entry.modelId && entry.modelId.length <= 200 ? entry.modelId : null,
+      ...(Object.keys(providerOptions).length ? { providerOptions } : {}),
     })
-    return nextId
+  },
+
+  refreshProviderCatalog: async () => {
+    const { instances, externalCatalog } = await fetchWorkflowProviders()
+    set((state) => state.runtime ? { runtime: { ...state.runtime, externalCatalog,
+      providerSnapshots: instances.map((item) => ({ ...item, snapshot: item.lastSnapshot })),
+    } } : {})
+  },
+
+  probeProvider: async (id) => {
+    const snapshot = await probeWorkflowProvider(id)
+    set((state) => state.runtime ? { runtime: { ...state.runtime,
+      providerSnapshots: state.runtime.providerSnapshots.map((item) => item.id === id ? { ...item, snapshot } : item),
+      externalCatalog: state.runtime.externalCatalog.map((item) => item.providerInstanceId === id ? { ...item, snapshot } : item),
+    } } : {})
   },
 
   deleteWorkflow: (id) => {
@@ -574,13 +670,16 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
       sessions.delete(id)
       const entries = Object.entries(state.workflows).filter(([key]) => key !== id)
       if (!entries.length) {
-        const fresh = createTemplateWorkflow(`wf-${nanoid(8)}`)
+        const fresh = createBlankWorkflow(`wf-${nanoid(8)}`)
         entries.push([fresh.id, fresh])
       }
-      const activeWorkflowId = state.activeWorkflowId === id ? entries[0][0] : state.activeWorkflowId
+      const leavingActive = state.activeWorkflowId === id
+      const activeWorkflowId = leavingActive ? entries[0][0] : state.activeWorkflowId
       const workflows = Object.fromEntries(entries)
       saveToServer(workflows, activeWorkflowId)
-      set({ workflows, activeWorkflowId, selectedNodeId: null, past: [], future: [] })
+      if (leavingActive) workflows[activeWorkflowId] = clearDocumentSelection(workflows[activeWorkflowId])
+      set({ workflows, activeWorkflowId, ...(leavingActive ? CLEARED_WORKFLOW_CONTEXT : {}),
+        defaultWorkflowId: state.defaultWorkflowId === id ? null : state.defaultWorkflowId })
     }
     void remove().catch(publishSyncError)
   },
@@ -609,13 +708,14 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
       ...template,
       name: current.name,
       revision: current.revision,
+      isDefault: current.isDefault,
       updatedAt: Date.now(),
     }
     const nextWorkflows = { ...state.workflows, [current.id]: nextDoc }
     saveToServer(nextWorkflows, state.activeWorkflowId)
     set({
       workflows: nextWorkflows,
-      selectedNodeId: null,
+      ...CLEARED_SELECTION,
       past: [...state.past.slice(-(MAX_HISTORY - 1)), snapshot],
       future: [],
     })
@@ -640,6 +740,7 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
         ...(parsed.data as WorkflowDocument),
         id,
         revision: 0,
+        isDefault: false,
         updatedAt: Date.now(),
       }
       const nextWorkflows = { ...state.workflows, [id]: imported }
@@ -647,9 +748,7 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
       set({
         workflows: nextWorkflows,
         activeWorkflowId: id,
-        selectedNodeId: null,
-        past: [],
-        future: [],
+        ...CLEARED_WORKFLOW_CONTEXT,
       })
       return { ok: true, id }
     } catch {
@@ -684,7 +783,7 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
       workflows: nextWorkflows,
       past: state.past.slice(0, -1),
       future: [cloneSnapshot(current), ...state.future.slice(0, MAX_HISTORY - 1)],
-      selectedNodeId: null,
+      ...CLEARED_SELECTION,
     })
   },
 
@@ -705,7 +804,7 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
       workflows: nextWorkflows,
       past: [...state.past.slice(-(MAX_HISTORY - 1)), cloneSnapshot(current)],
       future: state.future.slice(1),
-      selectedNodeId: null,
+      ...CLEARED_SELECTION,
     })
   },
 
@@ -726,11 +825,12 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
     if (shouldPersist) {
       saveToServer(nextWorkflows, state.activeWorkflowId)
     }
-    const removedSelected =
-      state.selectedNodeId !== null && !nextNodes.some((n) => n.id === state.selectedNodeId)
+    const selected = nextNodes.filter((node) => node.selected)
+    const focus = selected.length === 1 ? selected[0] : undefined
     set({
       workflows: nextWorkflows,
-      selectedNodeId: removedSelected ? null : state.selectedNodeId,
+      selectedNodeId: focus?.id ?? null,
+      inspectorOpen: !!focus && (focus.id === state.selectedNodeId ? state.inspectorOpen : focus.data.kind !== 'agent'),
       past: shouldRecordHistory
         ? [...state.past.slice(-(MAX_HISTORY - 1)), cloneSnapshot(current)]
         : state.past,
@@ -814,7 +914,7 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
     })
   },
 
-  addNode: (kind, position) => {
+  addNode: (kind, position, data) => {
     const state = get()
     const current = state.workflows[state.activeWorkflowId]
     if (!current) return ''
@@ -826,11 +926,12 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
       id,
       type: 'workflowNode',
       position: position ?? { x: fallbackX, y: fallbackY },
-      data: createDefaultNodeData(kind),
+      selected: true,
+      data: { ...createDefaultNodeData(kind), ...data, kind },
     }
     const nextDoc: WorkflowDocument = {
       ...current,
-      nodes: [...current.nodes, nextNode],
+      nodes: [...current.nodes.map((node) => node.selected ? { ...node, selected: false } : node), nextNode],
       updatedAt: Date.now(),
     }
     const nextWorkflows = { ...state.workflows, [current.id]: nextDoc }
@@ -838,6 +939,7 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
     set({
       workflows: nextWorkflows,
       selectedNodeId: id,
+      inspectorOpen: kind !== 'agent',
       past: [...state.past.slice(-(MAX_HISTORY - 1)), snapshot],
       future: [],
     })
@@ -854,7 +956,7 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
     const copy: WorkflowNode = {
       ...structuredClone(target),
       id: nextId,
-      selected: false,
+      selected: true,
       position: {
         x: target.position.x + 52,
         y: target.position.y + 52,
@@ -866,7 +968,7 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
     }
     const nextDoc: WorkflowDocument = {
       ...current,
-      nodes: [...current.nodes, copy],
+      nodes: [...current.nodes.map((node) => node.selected ? { ...node, selected: false } : node), copy],
       updatedAt: Date.now(),
     }
     const nextWorkflows = { ...state.workflows, [current.id]: nextDoc }
@@ -874,6 +976,7 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
     set({
       workflows: nextWorkflows,
       selectedNodeId: nextId,
+      inspectorOpen: target.data.kind !== 'agent',
       past: [...state.past.slice(-(MAX_HISTORY - 1)), snapshot],
       future: [],
     })
@@ -895,7 +998,7 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
     saveToServer(nextWorkflows, state.activeWorkflowId)
     set({
       workflows: nextWorkflows,
-      selectedNodeId: state.selectedNodeId === nodeId ? null : state.selectedNodeId,
+      ...(state.selectedNodeId === nodeId ? CLEARED_SELECTION : {}),
       past: [...state.past.slice(-(MAX_HISTORY - 1)), snapshot],
       future: [],
     })
@@ -920,10 +1023,10 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
     })
   },
 
-  updateNodeData: (nodeId, patch) => {
+  updateNodeData: (nodeId, patch, workflowId) => {
     const state = get()
-    const current = state.workflows[state.activeWorkflowId]
-    if (!current) return
+    const current = state.workflows[workflowId ?? state.activeWorkflowId]
+    if (!current?.nodes.some((node) => node.id === nodeId)) return
     const nextNodes = current.nodes.map((node) =>
       node.id === nodeId ? { ...node, data: { ...node.data, ...patch } } : node,
     )
@@ -957,7 +1060,15 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
     })
   },
 
-  setSelectedNodeId: (id) => set({ selectedNodeId: id }),
+  setSelectedNodeId: (id) => set((state) => {
+    const doc = state.workflows[state.activeWorkflowId]
+    if (!doc) return { selectedNodeId: null, inspectorOpen: false }
+    const node = doc.nodes.find((item) => item.id === id)
+    const nodes = doc.nodes.map((item) => !!item.selected === (item.id === id) ? item : { ...item, selected: item.id === id })
+    return { workflows: { ...state.workflows, [doc.id]: { ...doc, nodes } }, selectedNodeId: node?.id ?? null,
+      inspectorOpen: !!node && (node.data.kind !== 'agent' || (id === state.selectedNodeId && state.inspectorOpen)) }
+  }),
+  setInspectorOpen: (open) => set((state) => ({ inspectorOpen: open && state.selectedNodeId !== null })),
   setTool: (tool) => set({ tool }),
   toggleSnap: () => set((s) => ({ snapEnabled: !s.snapEnabled })),
   toggleMiniMap: () => set((s) => ({ miniMapOpen: !s.miniMapOpen })),

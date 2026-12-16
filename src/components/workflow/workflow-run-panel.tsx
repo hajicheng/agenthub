@@ -17,7 +17,7 @@ export const statusLabel: Record<string, string> = {
   failed: '失败', cancelled: '已取消', interrupted: '已中断', pending: '待运行', skipped: '已跳过', stale: '上游已更新',
 }
 
-function ApprovalRequest({ approval }: { approval: WorkflowSnapshot['approvals'][number] }) {
+export function ApprovalRequest({ approval }: { approval: WorkflowSnapshot['approvals'][number] }) {
   const command = useWorkflowStore((s) => s.workflowCommand)
   const [answers, setAnswers] = useState<Record<string, string[]>>({})
   const [notes, setNotes] = useState<Record<string, string>>({})
@@ -91,7 +91,7 @@ function ApprovalRequest({ approval }: { approval: WorkflowSnapshot['approvals']
   </section>
 }
 
-export function WorkflowRunPanel() {
+export function WorkflowRunPanel({ contextConversationId }: { contextConversationId?: string | null }) {
   const runtime = useWorkflowStore((s) => s.runtime)
   const connection = useWorkflowStore((s) => s.syncState)
   const command = useWorkflowStore((s) => s.workflowCommand)
@@ -103,13 +103,15 @@ export function WorkflowRunPanel() {
   const [open, setOpen] = useState(false)
   const [text, setText] = useState('')
   const [inputJson, setInputJson] = useState('')
-  const [conversationId, setConversationId] = useState('')
+  const [conversationId, setConversationId] = useState(contextConversationId ?? '')
   const [workspacePath, setWorkspacePath] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const run = runtime?.activeRun
   const activeWorkflowId = useWorkflowStore((s) => s.activeWorkflowId)
   const workflows = useWorkflowStore((s) => s.workflows)
+  const nodes = workflows[activeWorkflowId]?.nodes
+  const agentOnly = !!nodes?.length && nodes.every((node) => node.data.kind === 'agent')
   const nodeTitles = useMemo(() => Object.fromEntries(
     (workflows[activeWorkflowId]?.nodes ?? []).map((n) => [n.id, n.data.title])), [workflows, activeWorkflowId])
   const running = !!run && ['queued', 'running', 'waiting_approval'].includes(run.status)
@@ -140,16 +142,15 @@ export function WorkflowRunPanel() {
       <DialogHeader><DialogTitle>工作流运行</DialogTitle></DialogHeader>
       <label className="grid gap-1 text-sm">输入<textarea value={text} onChange={(e) => setText(e.target.value)}
         className="min-h-20 rounded border p-2" /></label>
-      <label className="grid gap-1 text-sm">结构化输入<textarea value={inputJson} onChange={(e) => setInputJson(e.target.value)}
-        placeholder="可选 JSON 对象" className="rounded border p-2 font-mono" /></label>
-      <label className="grid gap-1 text-sm">工作空间<select value={conversationId} onChange={(e) => setConversationId(e.target.value)} className="rounded border p-2">
-        <option value="">独立运行</option>
-        {Object.values(conversations).filter((c) => !c.archived).map((c) => <option key={c.id} value={c.id}>{c.title}</option>)}
-      </select></label>
-      {!conversationId && <label className="grid gap-1 text-sm">本地目录<input value={workspacePath} onChange={(e) => setWorkspacePath(e.target.value)}
-        placeholder="留空使用沙箱" className="rounded border p-2" /></label>}
+      {agentOnly && <details>
+        <summary className="cursor-pointer text-sm text-muted-foreground">高级运行选项</summary>
+        <div className="mt-2 grid gap-3">
+          <RunOptions {...{ inputJson, setInputJson, conversationId, setConversationId, conversations, workspacePath, setWorkspacePath }} />
+        </div>
+      </details>}
+      {!agentOnly && <RunOptions {...{ inputJson, setInputJson, conversationId, setConversationId, conversations, workspacePath, setWorkspacePath }} />}
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" disabled={busy} onClick={() => void send('launch')}>新建运行</Button>
+        <Button size="sm" disabled={busy || !nodes?.length} onClick={() => void send('launch')}>{agentOnly ? '运行' : '新建运行'}</Button>
         {running && <Button size="sm" disabled={busy} variant="outline" onClick={() => void send('pause')}>暂停</Button>}
         {canResume && <Button size="sm" disabled={busy} variant="outline" onClick={() => void send('resume')}>恢复</Button>}
         {(running || run?.status === 'paused') && <Button size="sm" disabled={busy} variant="destructive" onClick={() => void send('cancel')}>停止</Button>}
@@ -179,4 +180,26 @@ export function WorkflowRunPanel() {
       {runtime?.approvals.map((approval) => <ApprovalRequest key={approval.id} approval={approval} />)}
     </DialogContent>
   </Dialog>
+}
+
+
+function RunOptions({ inputJson, setInputJson, conversationId, setConversationId, conversations, workspacePath, setWorkspacePath }: {
+  inputJson: string
+  setInputJson: (value: string) => void
+  conversationId: string
+  setConversationId: (value: string) => void
+  conversations: Record<string, { id: string; title: string; archived: boolean }>
+  workspacePath: string
+  setWorkspacePath: (value: string) => void
+}) {
+  return <>
+      <label className="grid gap-1 text-sm">结构化输入<textarea value={inputJson} onChange={(e) => setInputJson(e.target.value)}
+        placeholder="可选 JSON 对象" className="rounded border p-2 font-mono" /></label>
+      <label className="grid gap-1 text-sm">工作空间<select value={conversationId} onChange={(e) => setConversationId(e.target.value)} className="rounded border p-2">
+        <option value="">独立运行</option>
+        {Object.values(conversations).filter((c) => !c.archived).map((c) => <option key={c.id} value={c.id}>{c.title}</option>)}
+      </select></label>
+      {!conversationId && <label className="grid gap-1 text-sm">本地目录<input value={workspacePath} onChange={(e) => setWorkspacePath(e.target.value)}
+        placeholder="留空使用沙箱" className="rounded border p-2" /></label>}
+  </>
 }

@@ -1,68 +1,128 @@
 'use client'
 
 import { Workflow } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import type { ConversationWithMeta } from '@/db/schema'
 import { fetchConversations } from '@/lib/api'
+import { cn } from '@/lib/utils'
 import type { WorkflowDocument } from '@/lib/workflow-model'
 import { launchConversationWorkflow, listWorkflows, workflowRequest } from '@/lib/ws/workflow-ws-service'
 import { useAppStore } from '@/stores/app-store'
+import { useWorkflowStore } from '@/stores/workflow-store'
 
 export function ConversationWorkflow({ conversation }: { conversation: ConversationWithMeta }) {
+  const [open, setOpen] = useState(false)
   const [workflows, setWorkflows] = useState<WorkflowDocument[]>([])
   const [id, setId] = useState('')
   const [input, setInput] = useState('')
   const [status, setStatus] = useState('')
   const [error, setError] = useState('')
+  const [loadError, setLoadError] = useState('')
+  const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
-  const updateConversations = useAppStore((s) => s.setConversations)
-  const active = useAppStore((s) => Object.values(s.workflowRuns).some((run) => run.conversationId === conversation.id
+  const { id: conversationId, workflowId } = conversation
+  const openCanvas = useWorkflowStore((s) => s.openConversationWorkflow)
+  const duplicateWorkflow = useWorkflowStore((s) => s.duplicateWorkflow)
+  const cachedWorkflow = useWorkflowStore((s) => workflowId ? s.workflows[workflowId] : undefined)
+  const active = useAppStore((s) => Object.values(s.workflowRuns).some((run) => run.conversationId === conversationId
     && ['queued', 'running', 'waiting_approval'].includes(run.status)))
+  const reuseCount = useAppStore((s) => workflowId
+    ? Object.values(s.conversations).filter((item) => item.workflowId === workflowId).length : 0)
 
-  async function act(action: 'load' | 'bind' | 'run') {
+  useEffect(() => {
+    if (!workflowId && !open) return
+    let current = true
+    void listWorkflows().then((items) => {
+      if (!current) return
+      setWorkflows(items)
+      setLoadError('')
+    }).catch((cause) => {
+      if (current) setLoadError(cause instanceof Error ? cause.message : String(cause))
+    }).finally(() => {
+      if (current) setLoading(false)
+    })
+    return () => { current = false }
+  }, [open, workflowId])
+
+  const bound = workflows.find((item) => item.id === workflowId)
+  const boundName = bound?.name ?? cachedWorkflow?.name
+  const isDefault = bound?.isDefault ?? cachedWorkflow?.isDefault
+  const editHint = isDefault ? '全局默认编排，修改会影响引用它的会话。'
+    : reuseCount > 1 ? `${reuseCount} 个会话正在复用此编排，修改会同步生效。`
+      : '可复制后为当前会话单独调整。'
+
+  async function act(action: 'bind' | 'run' | 'canvas' | 'copy') {
     setBusy(true)
     setError('')
     setStatus('')
     try {
-      if (action === 'load') {
-        setId(conversation.workflowId ?? '')
-        setWorkflows(await listWorkflows())
-      } else if (action === 'bind') {
-        await workflowRequest(`/api/conversations/${encodeURIComponent(conversation.id)}/workflow`,
+      const store = useAppStore.getState()
+      if (action === 'bind') {
+        await workflowRequest(`/api/conversations/${encodeURIComponent(conversationId)}/workflow`,
           { method: 'PUT', body: JSON.stringify({ workflowId: id || null }) })
-        updateConversations(await fetchConversations())
-        setStatus(id ? '已绑定默认工作流' : '已解除绑定')
-      } else {
-        await launchConversationWorkflow(id, conversation.id, input)
-        setStatus('已启动工作流，进度可在编排画布查看')
+        store.setConversations(await fetchConversations())
+        setStatus(id ? '已绑定工作流' : '已解除绑定')
+      } else if (action === 'run') {
+        await launchConversationWorkflow(id, conversationId, input)
+        setStatus('已启动工作流，进度可在编排画布查看。')
         setInput('')
+      } else if (workflowId) {
+        await openCanvas(workflowId, conversationId)
+        if (action === 'copy') {
+          const copy = await duplicateWorkflow(workflowId, conversationId)
+          const updated = useAppStore.getState().conversations[conversationId]
+          if (updated?.workflowId === workflowId) store.upsertConversation({ ...updated, workflowId: copy.id })
+        }
+        setOpen(false)
+        store.setSidebarMode('orchestration')
       }
-    } catch (error) {
-      setError(error instanceof Error ? error.message : String(error))
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
       setBusy(false)
     }
   }
 
-  return <Dialog onOpenChange={(open) => { if (open) void act('load') }}>
-    <DialogTrigger render={<Button size="icon-sm" variant="ghost" title="运行工作流" aria-label="运行工作流" />}>
-      <Workflow className={active ? 'size-4 text-primary' : 'size-4'} />
+  return <Dialog open={open} onOpenChange={(next) => {
+    setOpen(next)
+    if (next) {
+      setId(workflowId ?? '')
+      setError('')
+      setStatus('')
+      setLoading(true)
+    }
+  }}>
+    <DialogTrigger render={<Button size={workflowId ? 'sm' : 'icon-sm'} variant="ghost"
+      title={boundName ? `运行工作流 · ${boundName}` : '运行工作流'}
+      aria-label={boundName ? `运行工作流 · ${boundName}` : '运行工作流'} />}>
+      <Workflow className={cn('size-4 shrink-0', active && 'text-primary')} />
+      {workflowId && <span className="hidden max-w-32 truncate sm:inline">{boundName ?? '关联编排'}</span>}
     </DialogTrigger>
     <DialogContent>
-      <DialogHeader><DialogTitle>运行工作流</DialogTitle></DialogHeader>
-      <label className="grid gap-1 text-sm">工作流<select className="rounded border p-2" value={id} onChange={(e) => setId(e.target.value)}>
-        <option value="">无默认工作流</option>
+      <DialogHeader>
+        <DialogTitle>{boundName ?? '运行工作流'}</DialogTitle>
+        {workflowId && <DialogDescription>{editHint}</DialogDescription>}
+      </DialogHeader>
+      {workflowId && <div className="flex flex-wrap gap-2">
+        <Button variant="outline" size="sm" disabled={busy} onClick={() => void act('canvas')}>打开画布</Button>
+        <Button variant="outline" size="sm" disabled={busy} onClick={() => void act('copy')}>复制为本会话副本</Button>
+      </div>}
+      <label className="grid gap-1 text-sm">工作流<select className="rounded border bg-background p-2"
+        value={id} disabled={loading || busy} onChange={(e) => setId(e.target.value)}>
+        <option value="">不使用编排</option>
+        {workflowId && !bound && <option value={workflowId}>{boundName ?? '关联编排'}</option>}
         {workflows.map((workflow) => <option key={workflow.id} value={workflow.id}>{workflow.name}</option>)}
       </select></label>
       <label className="grid gap-1 text-sm">输入<textarea className="rounded border p-2" value={input} onChange={(e) => setInput(e.target.value)} /></label>
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         <Button disabled={busy || !id} onClick={() => void act('run')}>开始运行</Button>
-        <Button disabled={busy} variant="outline" onClick={() => void act('bind')}>{id ? '绑定为默认' : '解除绑定'}</Button>
+        <Button disabled={busy || loading || (id || null) === (workflowId ?? null)}
+          variant="outline" onClick={() => void act('bind')}>{id ? '绑定到此会话' : '解除绑定'}</Button>
       </div>
-      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      {(error || loadError) && <p role="alert" className="text-sm text-destructive">{error || loadError}</p>}
       {status && <p role="status" className="text-sm text-muted-foreground">{status}</p>}
     </DialogContent>
   </Dialog>

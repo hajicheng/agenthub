@@ -2,20 +2,49 @@
 
 import { Plus, Trash2, X } from 'lucide-react'
 import { nanoid } from 'nanoid'
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
+import { z } from 'zod'
 
 import { issueWebhookToken, revokeWebhookToken } from '@/lib/ws/workflow-ws-service'
 import { useAppStore } from '@/stores/app-store'
 import { useWorkflowStore } from '@/stores/workflow-store'
 
 import { formatStats, parseNodeStats } from './workflow-stats'
-import { statusLabel } from './workflow-run-panel'
+import { ApprovalRequest, statusLabel } from './workflow-run-panel'
+import { providerConfigOptions, useWorkflowAgentConfig } from './workflow-agent-config'
+import { WorkflowRuntimePills } from './workflow-node-edit-dock'
+
+const worktreeResult = z.object({ branch: z.string(), commit: z.string().optional(),
+  diff: z.string().optional(), diffStat: z.string().optional(), diffTruncated: z.boolean().optional() })
+
+function WorktreeChanges({ output }: { output: string }) {
+  const [status, setStatus] = useState('')
+  let raw: unknown
+  try { raw = JSON.parse(output) } catch { return null }
+  const result = worktreeResult.safeParse(raw)
+  if (!result.success) return null
+  const { branch, commit, diff, diffStat, diffTruncated } = result.data
+  const safeRef = commit && /^[a-f0-9]{7,64}$/i.test(commit) ? commit : null
+  return <details className="rounded border border-white/15 p-2">
+    <summary className="cursor-pointer">Worktree 变更</summary>
+    <p className="my-2 break-all font-mono text-white/60">{branch}</p>
+    {diffStat && <pre className="max-h-28 overflow-auto whitespace-pre-wrap">{diffStat}</pre>}
+    {diff && <pre className="max-h-64 overflow-auto whitespace-pre rounded bg-black/30 p-2">{diff}</pre>}
+    {diffTruncated && <p className="mt-1 text-white/55">差异预览已截断。</p>}
+    {safeRef && <button type="button" className="mt-2 text-sky-300 hover:underline" onClick={() => {
+      void navigator.clipboard.writeText(`git merge ${safeRef}`).then(() => setStatus('已复制合并命令'))
+        .catch((error) => setStatus(String(error)))
+    }}>复制合并命令</button>}
+    {status && <p role="status" className="mt-1 text-white/60">{status}</p>}
+  </details>
+}
 
 export function WorkflowNodeInspector() {
   const workflows = useWorkflowStore((s) => s.workflows)
   const activeWorkflowId = useWorkflowStore((s) => s.activeWorkflowId)
   const selectedNodeId = useWorkflowStore((s) => s.selectedNodeId)
-  const setSelectedNodeId = useWorkflowStore((s) => s.setSelectedNodeId)
+  const closeInspector = useWorkflowStore((s) => s.setInspectorOpen)
+  const runNode = useWorkflowStore((s) => s.runNode)
   const updateNodeData = useWorkflowStore((s) => s.updateNodeData)
   const deleteNode = useWorkflowStore((s) => s.deleteNode)
   const runtime = useWorkflowStore((s) => s.runtime)
@@ -25,11 +54,13 @@ export function WorkflowNodeInspector() {
   const [executionError, setExecutionError] = useState('')
 
   const agentsMap = useAppStore((s) => s.agents)
-  const agents = useMemo(() => Object.values(agentsMap), [agentsMap])
+  const agents = Object.values({ ...agentsMap,
+    ...Object.fromEntries((runtime?.availableAgents ?? []).map((agent) => [agent.id, agent])) })
 
   const activeWorkflow = workflows[activeWorkflowId]
   const node = activeWorkflow?.nodes.find((n) => n.id === selectedNodeId)
-  if (!node) return null
+  const provider = useWorkflowAgentConfig(node?.data ?? { kind: 'agent', title: '', description: '' })
+  if (!node || !activeWorkflow) return null
 
   const { data } = node
   const attempt = runtime?.nodeRuns.find((item) => item.node_id === node.id)
@@ -37,22 +68,30 @@ export function WorkflowNodeInspector() {
   const nodeRunning = attempt?.status === 'running' || attempt?.status === 'waiting_approval' || attempt?.status === 'queued'
   const runActive = !!run && ['queued', 'running', 'waiting_approval'].includes(run.status)
   const nodeStats = parseNodeStats(attempt?.output_json)
+  const approvals = runtime?.approvals.filter((item) => item.runId === attempt?.agent_run_id)
+  const configOptions = providerConfigOptions(provider.snapshot)
+  const interactionOption = configOptions.find((option) => (option.category ?? option.id) === 'mode')
+  const acpOptions = configOptions.filter((option) => !['model', 'mode', 'thought_level', 'reasoning', 'reasoningEffort',
+    'thinking', 'effort', 'reasoning_effort', 'effortLevel', 'thoughtLevel'].includes(option.category ?? option.id))
 
-  function execute(action: string) {
+  const canRerun = run?.status === 'paused' && !!attempt
+
+  function execute(action: 'debug' | 'rerun' | 'steer' | 'cancel') {
     setExecutionError('')
-    const args = action === 'debug' ? { nodeId: node?.id, runId: run?.runId, idempotencyKey: nanoid(),
-      ...(instruction ? { inputOverride: { text: instruction } } : {}) }
-      : { nodeId: node?.id, runId: run?.runId, action, text: instruction }
-    void command(action === 'debug' ? 'node.run' : 'run.control', args)
-      .catch((error) => setExecutionError(error instanceof Error ? error.message : String(error)))
+    if (!node || (action !== 'debug' && !run)) return
+    const inputOverride = instruction ? { text: instruction } : undefined
+    const result = action === 'debug' ? runNode(node.id, inputOverride)
+      : action === 'rerun' ? command('node.run', {
+        nodeId: node.id, runId: run?.runId, idempotencyKey: nanoid(), inputOverride,
+      }) : command('run.control', { nodeId: node.id, runId: run?.runId, action, text: instruction })
+    void result.catch((error) => setExecutionError(error instanceof Error ? error.message : String(error)))
   }
 
   return (
-    <aside className="nodrag nopan pointer-events-auto absolute top-16 right-5 bottom-20 z-30 flex w-80 flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#141418]/92 text-white shadow-[0_16px_48px_rgba(0,0,0,0.65)] backdrop-blur-2xl">
+    <aside onPointerDown={(event) => event.stopPropagation()} className="nodrag nopan nowheel pointer-events-auto absolute top-24 right-5 bottom-20 z-40 flex w-80 flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#141418]/92 text-white shadow-[0_16px_48px_rgba(0,0,0,0.65)] backdrop-blur-2xl">
       <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
         <div>
-          <div className="text-xs font-semibold text-white">节点配置</div>
-          <div className="text-[11px] text-white/45">{node.id}</div>
+          <div className="text-xs font-semibold text-white">{data.kind === 'agent' ? '高级设置与日志' : '节点配置'}</div>
         </div>
         <div className="flex items-center gap-1">
           <button
@@ -65,7 +104,7 @@ export function WorkflowNodeInspector() {
           </button>
           <button
             type="button"
-            onClick={() => setSelectedNodeId(null)}
+            onClick={() => closeInspector(false)}
             title="关闭配置面板"
             className="rounded-lg p-1.5 text-white/55 transition hover:bg-white/10 hover:text-white"
           >
@@ -143,11 +182,12 @@ export function WorkflowNodeInspector() {
             <Field label="绑定 Agent">
               <select
                 value={data.agentId ?? ''}
-                onChange={(e) =>
-                  updateNodeData(node.id, {
-                    agentId: e.target.value ? e.target.value : null,
-                  })
-                }
+                onChange={(e) => {
+                  const nextAgent = agents.find((item) => item.id === e.target.value)
+                  updateNodeData(node.id, { agentId: nextAgent?.id ?? null,
+                    providerInstanceId: nextAgent?.providerInstanceId ?? null,
+                    modelId: null, providerOptions: null, threadMode: 'isolated', reuseFromNodeId: null })
+                }}
                 className="w-full rounded-xl border border-white/10 bg-[#1c1c22] px-3 py-2 text-xs text-white outline-none focus:border-fuchsia-400/60"
               >
                 <option value="">请选择 Agent</option>
@@ -159,15 +199,29 @@ export function WorkflowNodeInspector() {
               </select>
             </Field>
 
-            <Field label="任务指令 / Prompt">
-              <textarea
-                rows={5}
-                value={data.prompt ?? ''}
-                onChange={(e) => updateNodeData(node.id, { prompt: e.target.value })}
-                placeholder="描述该 Agent 节点需要完成的子任务…"
-                className="w-full resize-none rounded-xl border border-white/10 bg-white/[0.05] px-3 py-2 text-xs text-white outline-none focus:border-fuchsia-400/60"
-              />
-            </Field>
+            <div className="flex flex-wrap gap-1.5"><WorkflowRuntimePills node={node} /></div>
+            {interactionOption && <Field label={interactionOption.name ?? 'ACP 交互模式'}>
+              <select aria-label="ACP 交互模式" className="w-full rounded border border-white/15 bg-[#1c1c22] p-2"
+                value={data.providerOptions?.interactionMode ?? ''} onChange={(event) => updateNodeData(node.id, {
+                  providerOptions: { ...data.providerOptions, interactionMode: event.target.value || null },
+                })}>
+                <option value="">继承默认值</option>
+                {interactionOption.choices.filter(({ value }) => value.length <= 64).map(({ value, name }) =>
+                  <option key={value} value={value}>{name ?? value}</option>)}
+              </select>
+            </Field>}
+            {acpOptions.map((option) => <Field key={option.id} label={option.name ?? option.id}>
+              <select aria-label={option.name ?? option.id} className="w-full rounded border border-white/15 bg-[#1c1c22] p-2"
+                value={data.providerOptions?.acpConfig?.[option.id] ?? ''} onChange={(event) => {
+                  const acpConfig = { ...data.providerOptions?.acpConfig }
+                  if (event.target.value) acpConfig[option.id] = event.target.value
+                  else delete acpConfig[option.id]
+                  if (Object.keys(acpConfig).length <= 16) updateNodeData(node.id, { providerOptions: { ...data.providerOptions, acpConfig } })
+                }}>
+                <option value="">继承默认值</option>
+                {option.choices.map(({ value, name }) => <option key={value} value={value}>{name ?? value}</option>)}
+              </select>
+            </Field>)}
 
             <label className="flex cursor-pointer items-center justify-between rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2.5">
               <span className="text-white/80">允许调用 Workspace 工具</span>
@@ -192,6 +246,12 @@ export function WorkflowNodeInspector() {
                   .map((item) => <option key={item.id} value={item.id}>{item.data.title}</option>)}
               </select>
             </Field>}
+            {data.threadMode === 'reuse' && data.reuseFromNodeId && (() => {
+              const upstream = activeWorkflow.nodes.find((item) => item.id === data.reuseFromNodeId)?.data
+              return upstream && ((upstream.modelId ?? null) !== (data.modelId ?? null)
+                || (upstream.providerOptions?.reasoningEffort ?? null) !== (data.providerOptions?.reasoningEffort ?? null))
+                ? <p className="text-[11px] text-white/55">切换模型或推理程度可能开启新的原生会话。</p> : null
+            })()}
             <Field label="执行超时（秒）"><input type="number" min={1} max={86400} className="w-full rounded border border-white/15 p-2"
               value={data.timeoutSeconds ?? 600} onChange={(e) => {
                 const timeoutSeconds = e.target.valueAsNumber
@@ -421,11 +481,15 @@ export function WorkflowNodeInspector() {
           <input value={instruction} onChange={(e) => setInstruction(e.target.value)} placeholder={nodeRunning ? '插入指令' : '调试输入'}
             className="rounded border border-white/15 p-2" />
           <div className="flex gap-3">
-            <button className="text-sky-300 disabled:text-white/35" type="button" disabled={runActive} onClick={() => execute('debug')}>单节点运行</button>
+            <button className="text-sky-300 disabled:text-white/35" type="button" disabled={runActive} onClick={() => execute('debug')}>用当前配置单节点运行</button>
+            {canRerun && <button className="text-sky-300" type="button" title="使用本次运行的快照和上游结果"
+              onClick={() => execute('rerun')}>在本次运行中重跑</button>}
             {nodeRunning && <button className="text-sky-300" type="button" disabled={!instruction.trim()} onClick={() => execute('steer')}>插话</button>}
             {nodeRunning && <button className="text-red-300" type="button" onClick={() => execute('cancel')}>停止节点</button>}
           </div>
           {(executionError || attempt?.error) && <p role="alert" className="text-red-300">{executionError || attempt?.error}</p>}
+          {approvals?.map((approval) => <ApprovalRequest key={approval.id} approval={approval} />)}
+          {attempt?.output_json && <WorktreeChanges output={attempt.output_json} />}
           {(log || attempt?.output_json) && <pre aria-label="节点实时日志" className="max-h-64 overflow-auto whitespace-pre-wrap rounded bg-black/30 p-2 font-mono">
             {log || attempt?.output_json}
           </pre>}

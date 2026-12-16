@@ -74,7 +74,7 @@ const SLASH_COMMANDS: SlashCommandItem[] = [
     id: 'workflow',
     command: '/workflow',
     label: '触发工作流',
-    description: '通过 /workflow <名称或ID> [输入] 触发编排（无参触发默认绑定工作流）',
+    description: '已绑定会话可用 /workflow <任务>。也可用 /workflow <名称或 ID> -- <任务> 指定编排。',
     icon: Workflow,
   },
   {

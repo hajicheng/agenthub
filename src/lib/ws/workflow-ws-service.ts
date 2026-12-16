@@ -16,14 +16,46 @@ const approvalSchema = z.looseObject({ id: z.string(), runId: z.string(), toolNa
   kind: z.string().optional(), title: z.string().optional(), gateMode: z.string().optional(),
   prompt: z.string().optional(), contextPreview: z.string().optional(), multiSelect: z.boolean().optional(),
   questions: z.array(z.object({ question: z.string(), multiSelect: z.boolean().optional(), options: z.array(z.object({ label: z.string() })) })).optional() })
-const messagesSchema = z.record(z.string(), z.array(z.object({ parts: z.array(z.looseObject({ type: z.string(), content: z.string().optional() })) })))
+const logPartSchema = z.looseObject({ type: z.string(), content: z.string().optional(), toolName: z.string().optional() })
+const messagesSchema = z.record(z.string(), z.array(z.object({ parts: z.array(logPartSchema) })))
+const providerProbeSchema = z.object({
+  status: z.string().optional(),
+  statusMessage: z.string().nullish(),
+  models: z.array(z.object({
+    id: z.string(), name: z.string(), isDefault: z.boolean().optional(),
+    effortLevels: z.array(z.string()).optional(), defaultReasoningEffort: z.string().nullish(),
+  })).default([]),
+  effortLevels: z.array(z.string()).optional(),
+  configOptions: z.array(z.record(z.string(), z.unknown())).optional(),
+})
+const availableAgentSchema = z.object({
+  id: z.string(), name: z.string(), avatar: z.string().nullish(), modelId: z.string().nullish(),
+  isBuiltin: z.boolean().optional(), providerInstanceId: z.string().nullish(), adapterName: z.string().optional(),
+  providerOptions: z.record(z.string(), z.unknown()).default({}),
+})
+const externalAgentSchema = z.object({
+  agentId: z.string().nullable(), providerInstanceId: z.string().nullable(), driverKind: z.string(),
+  name: z.string(), displayName: z.string(), accentColor: z.string().nullish(), acpAgentId: z.string().nullish(),
+  avatar: z.string().nullish(), modelId: z.string().nullish(), providerOptions: z.record(z.string(), z.unknown()).default({}),
+  snapshot: providerProbeSchema.nullable(),
+})
 const snapshotSchema = z.object({ workflow: workflowDocumentSchema, revision: z.number(), eventId: z.string(), activeRun: runSchema.nullable(),
   runs: z.array(runSchema), nodeRuns: z.array(nodeRunSchema), approvals: z.array(approvalSchema), logs: messagesSchema,
-  availableAgents: z.array(z.object({ id: z.string(), name: z.string() })) })
+  availableAgents: z.array(availableAgentSchema),
+  providerSnapshots: z.array(z.object({
+    id: z.string(), driverKind: z.string().optional(), displayName: z.string().optional(),
+    accentColor: z.string().nullish(), enabled: z.boolean().optional(), snapshot: providerProbeSchema.nullable(),
+  })).default([]),
+  externalCatalog: z.array(externalAgentSchema).default([]),
+  defaultWorkflowId: z.string().nullable().optional(),
+})
 const noticeSchema = z.looseObject({ kind: z.string(), nodeId: z.string(), runId: z.string(), payload: z.unknown(), eventId: z.string().optional() })
 const frameBatchSchema = z.object({ kind: z.literal('batch'), payload: z.array(noticeSchema) })
 const deltaSchema = z.looseObject({ chunk: z.string().optional(), delta: z.object({ text: z.string() }).optional() })
 
+export type WorkflowExternalAgent = z.infer<typeof externalAgentSchema>
+export type WorkflowAvailableAgent = z.infer<typeof availableAgentSchema>
+export type WorkflowProviderProbe = z.infer<typeof providerProbeSchema>
 export type WorkflowSnapshot = z.infer<typeof snapshotSchema>
 export type WorkflowRun = z.infer<typeof runSchema>
 export type WorkflowRunStats = z.infer<typeof statsSchema>
@@ -65,6 +97,44 @@ export async function fetchActiveWorkflowRuns(): Promise<StreamEvent[]> {
 
 export async function createWorkflow(document: WorkflowDocument): Promise<WorkflowDocument> {
   const data = await workflowRequest('/api/workflows', { method: 'POST', body: JSON.stringify(workflowDocumentSchema.parse(document)) })
+  return z.object({ workflow: workflowDocumentSchema }).parse(data).workflow
+}
+
+const providersSchema = z.object({
+  instances: z.array(z.object({ id: z.string(), driverKind: z.string(), displayName: z.string(), enabled: z.boolean(),
+    accentColor: z.string().nullish(), hasApiKey: z.boolean().optional(),
+    config: z.looseObject({ homeMode: z.enum(['isolated', 'inherit_user']).optional() }).optional(),
+    lastSnapshot: providerProbeSchema.nullable() })),
+  externalCatalog: z.array(externalAgentSchema),
+  detectedDrivers: z.array(z.object({
+    driverKind: z.string(), displayName: z.string(), binaryPath: z.string(),
+  })).default([]),
+})
+
+export async function fetchWorkflowProviders() {
+  return providersSchema.parse(await workflowRequest('/api/providers'))
+}
+
+export async function ensureWorkflowAgent(instanceId: string): Promise<WorkflowAvailableAgent> {
+  const data = await workflowRequest(`/api/providers/${encodeURIComponent(instanceId)}/ensure-agent`, { method: 'POST' })
+  return z.object({ agent: availableAgentSchema }).parse(data).agent
+}
+
+export async function probeWorkflowProvider(instanceId: string): Promise<WorkflowProviderProbe> {
+  const data = await workflowRequest(`/api/providers/instances/${encodeURIComponent(instanceId)}/probe`, { method: 'POST' })
+  return z.object({ snapshot: providerProbeSchema }).parse(data).snapshot
+}
+
+export async function setWorkflowDefault(id: string | null): Promise<string | null> {
+  const data = await workflowRequest(id === null ? '/api/workflows/default' : `${path(id)}/default`,
+    { method: id === null ? 'DELETE' : 'PUT' })
+  return z.object({ defaultWorkflowId: z.string().nullable() }).parse(data).defaultWorkflowId
+}
+
+export async function duplicateWorkflow(id: string, name: string, bindConversationId?: string): Promise<WorkflowDocument> {
+  const data = await workflowRequest(`${path(id)}/duplicate`, {
+    method: 'POST', body: JSON.stringify({ name, bindConversationId }),
+  })
   return z.object({ workflow: workflowDocumentSchema }).parse(data).workflow
 }
 
@@ -128,10 +198,19 @@ function applyOps(document: WorkflowDocument, ops: CanvasOp[]): WorkflowDocument
   return { ...document, nodes: [...nodes.values()], edges: [...edges.values()].filter((edge) => nodes.has(edge.source) && nodes.has(edge.target)) }
 }
 
+export function workflowLogPart(part: z.infer<typeof logPartSchema>): string {
+  return part.content ?? (part.toolName ? `
+调用 ${part.toolName}
+` : '')
+}
+
 export function appendWorkflowLogs(logs: Record<string, string>, event: WorkflowNotice): Record<string, string> {
   const payload = deltaSchema.safeParse(event.payload)
   if (!payload.success) return logs
-  const chunk = payload.data.chunk ?? payload.data.delta?.text
+  const tool = event.kind === 'tool.call' ? z.object({ toolName: z.string() }).safeParse(event.payload) : undefined
+  const chunk = payload.data.chunk ?? payload.data.delta?.text ?? (tool?.success ? `
+调用 ${tool.data.toolName}
+` : undefined)
   if (!chunk) return logs
   return { ...logs, [event.nodeId]: ((logs[event.nodeId] ?? '') + chunk).slice(-24_000) }
 }
@@ -215,7 +294,13 @@ export class WorkflowWsAdapter {
           }
           else {
             const event = noticeSchema.safeParse(data)
-            if (event.success && event.data.kind !== 'part.delta' && event.data.kind !== 'tool.output.delta') this.refreshSoon()
+            if (event.success && event.data.kind !== 'part.delta' && event.data.kind !== 'tool.output.delta') {
+              if (event.data.kind === 'tool.call' && this.isNewNotice(event.data, this.logCursor)) {
+                this.logJournal.push(event.data)
+                options.onNotice([event.data])
+              }
+              this.refreshSoon()
+            }
           }
         }
       },
@@ -238,12 +323,16 @@ export class WorkflowWsAdapter {
     this.schedule()
   }
 
-  async command(method: string, data: Record<string, unknown>) {
-    while (this.sending || this.pending.length || this.pushing || this.pendingName !== undefined) {
+  async flushEdits() {
+    while (this.sending || this.pending.length || this.pushing || this.pendingName !== undefined || this.pushingName) {
       if (this.conflict || this.state !== 'ready') throw new Error('请先完成工作流保存')
       if (this.sending) await this.sending
       else await this.flush()
     }
+  }
+
+  async command(method: string, data: Record<string, unknown>) {
+    await this.flushEdits()
     const result = await this.socket.request(method, data)
     const run = z.object({ runId: z.string() }).safeParse(result)
     if (run.success) this.selectRun(run.data.runId)

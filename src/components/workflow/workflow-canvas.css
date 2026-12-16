@@ -50,3 +50,26 @@
 .workflow-edge-pulse {
   animation: workflow-edge-flow 2.4s linear infinite;
 }
+
+@keyframes workflow-agent-breathe {
+  50% { box-shadow: 0 0 24px rgba(167, 139, 250, 0.34); }
+}
+
+.workflow-agent-running {
+  border-color: rgba(167, 139, 250, 0.68);
+  animation: workflow-agent-breathe 2s ease-in-out infinite;
+}
+
+.workflow-agent-waiting {
+  border-color: rgba(251, 191, 36, 0.55);
+  box-shadow: 0 0 18px rgba(251, 191, 36, 0.18);
+}
+
+.workflow-agent-stale {
+  background-image: repeating-linear-gradient(135deg, transparent 0 8px, rgba(255,255,255,0.025) 8px 16px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workflow-agent-running,
+  .workflow-edge-pulse { animation: none; }
+}

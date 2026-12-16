@@ -18,6 +18,14 @@ export interface GateOption {
   description?: string
 }
 
+export const workflowApprovalModeSchema = z.enum(['ask', 'auto', 'full'])
+export const workflowProviderOptionsSchema = z.strictObject({
+  reasoningEffort: z.string().max(64).nullish(),
+  interactionMode: z.string().max(64).nullish(),
+  acpConfig: z.record(z.string().max(128), z.string().max(128))
+    .refine((values) => Object.keys(values).length <= 16, '最多允许 16 项 ACP 配置').optional(),
+})
+
 export interface WorkflowNodeData extends Record<string, unknown> {
   kind: WorkflowNodeKind
   title: string
@@ -26,6 +34,10 @@ export interface WorkflowNodeData extends Record<string, unknown> {
   cronExpression?: string | null
   inputPrompt?: string
   agentId?: string | null
+  providerInstanceId?: string | null
+  modelId?: string | null
+  providerOptions?: z.infer<typeof workflowProviderOptionsSchema> | null
+  approvalMode?: z.infer<typeof workflowApprovalModeSchema> | null
   prompt?: string
   allowTools?: boolean
   threadMode?: 'isolated' | 'reuse'
@@ -65,6 +77,7 @@ export interface WorkflowDocument {
   edges: WorkflowEdge[]
   updatedAt: number
   revision?: number
+  isDefault?: boolean
   webhookToken?: string | null
   lastScheduledAt?: number | null
 }
@@ -82,6 +95,10 @@ const workflowNodeDataSchema = z.object({
   cronExpression: z.string().nullable().optional(),
   inputPrompt: z.string().optional(),
   agentId: z.string().nullable().optional(),
+  providerInstanceId: z.string().max(128).nullish(),
+  modelId: z.string().max(200).nullish(),
+  providerOptions: workflowProviderOptionsSchema.nullish(),
+  approvalMode: workflowApprovalModeSchema.nullish(),
   prompt: z.string().optional(),
   allowTools: z.boolean().optional(),
   threadMode: z.enum(['isolated', 'reuse']).optional(),
@@ -130,6 +147,7 @@ export const workflowDocumentSchema = z.object({
   edges: z.array(workflowEdgeSchema),
   updatedAt: z.number(),
   revision: z.number().int().optional(),
+  isDefault: z.boolean().optional(),
   webhookToken: z.string().nullable().optional(),
   lastScheduledAt: z.number().nullable().optional(),
 })

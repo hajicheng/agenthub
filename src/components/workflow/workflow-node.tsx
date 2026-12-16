@@ -1,17 +1,19 @@
 'use client'
 
 import { Handle, Position, type NodeProps } from '@xyflow/react'
-import { Bot, Copy, GitBranch, Play, Repeat, ShieldCheck, Sparkles, Terminal, Trash2, Workflow } from 'lucide-react'
+import { Bot, Copy, GitBranch, Play, Repeat, Settings2, ShieldCheck, Sparkles, Terminal, Trash2, Workflow } from 'lucide-react'
+import { nanoid } from 'nanoid'
 import { memo, useState } from 'react'
 
-import { AgentAvatar } from '@/components/agent-avatar'
 import { cn } from '@/lib/utils'
-import { useAppStore } from '@/stores/app-store'
 import {
   useWorkflowStore,
   type WorkflowNode,
   type WorkflowNodeKind,
 } from '@/stores/workflow-store'
+import { ProviderLogo, supportsProviderLogo } from './provider-logo'
+import { useWorkflowAgentConfig } from './workflow-agent-config'
+import { formatDuration, parseNodeStats, totalTokens } from './workflow-stats'
 import { statusLabel } from './workflow-run-panel'
 
 const KIND_META: Record<
@@ -96,11 +98,19 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent({
   data,
   selected,
 }: NodeProps<WorkflowNode>) {
-  const agents = useAppStore((s) => s.agents)
+  const { agent, catalog, provider, snapshot, modelId, effort } = useWorkflowAgentConfig(data)
+  const selectNode = useWorkflowStore((s) => s.setSelectedNodeId)
+  const openInspector = useWorkflowStore((s) => s.setInspectorOpen)
+  const command = useWorkflowStore((s) => s.workflowCommand)
+  const log = useWorkflowStore((s) => s.logs[id])
+  const approvals = useWorkflowStore((s) => s.runtime?.approvals)
+  const [approvalBusy, setApprovalBusy] = useState(false)
+  const [approvalError, setApprovalError] = useState('')
   const updateNodeData = useWorkflowStore((s) => s.updateNodeData)
   const duplicateNode = useWorkflowStore((s) => s.duplicateNode)
   const deleteNode = useWorkflowStore((s) => s.deleteNode)
-  const status = useWorkflowStore((s) => s.runtime?.nodeRuns.find((node) => node.node_id === id)?.status)
+  const attempt = useWorkflowStore((s) => s.runtime?.nodeRuns.find((node) => node.node_id === id))
+  const status = attempt?.status
   const workflows = useWorkflowStore((s) => s.workflows)
 
   const [editingTitle, setEditingTitle] = useState(false)
@@ -108,7 +118,27 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent({
 
   const meta = KIND_META[data.kind]
   const Icon = meta.Icon
-  const boundAgent = data.agentId ? agents[data.agentId] : null
+  const isAgent = data.kind === 'agent'
+  const driverKind = catalog?.driverKind ?? provider?.driverKind ?? agent?.adapterName
+  const agentStatus = ['unauthenticated', 'not_installed'].includes(snapshot?.status ?? '')
+  const stats = parseNodeStats(attempt?.output_json)
+  const tokens = stats ? totalTokens(stats.usage) : 0
+  const approval = status === 'waiting_approval' && attempt?.agent_run_id
+    ? approvals?.find((item) => item.runId === attempt.agent_run_id) : undefined
+
+  function showInspector() {
+    selectNode(id)
+    openInspector(true)
+  }
+
+  async function respond(decision: 'approve' | 'reject') {
+    if (!approval) return
+    setApprovalBusy(true)
+    setApprovalError('')
+    try { await command('approval.respond', { approvalId: approval.id, decision, idempotencyKey: nanoid() }) }
+    catch (cause) { setApprovalError(cause instanceof Error ? cause.message : String(cause)) }
+    finally { setApprovalBusy(false) }
+  }
 
   const commitTitle = () => {
     setEditingTitle(false)
@@ -127,6 +157,10 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent({
         selected
           ? `border-white/35 ring-2 ${meta.glowRing}`
           : 'border-white/10 hover:border-white/22',
+        isAgent && status === 'running' && 'workflow-agent-running',
+        isAgent && status === 'waiting_approval' && 'workflow-agent-waiting',
+        isAgent && status === 'failed' && '!border-red-400/70',
+        isAgent && status === 'stale' && 'workflow-agent-stale',
       )}
     >
       {/* 悬浮快捷操作条 */}
@@ -136,6 +170,11 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent({
           selected ? 'opacity-100' : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100',
         )}
       >
+        {isAgent && <button type="button" title="高级设置与日志" aria-label="高级设置与日志"
+          className="flex size-6 items-center justify-center rounded-lg text-white/70 hover:bg-white/10 hover:text-white"
+          onClick={(event) => { event.stopPropagation(); showInspector() }}>
+          <Settings2 className="size-3.5" />
+        </button>}
         <button
           type="button"
           onClick={(e) => {
@@ -162,7 +201,10 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent({
 
       {/* 节点头部 */}
       <div className="flex items-center gap-2.5 border-b border-white/[0.07] px-3.5 py-2.5">
-        <div
+        {isAgent ? (catalog || provider || supportsProviderLogo(driverKind) ? <ProviderLogo
+          driverKind={driverKind}
+          acpAgentId={catalog?.acpAgentId} accentColor={catalog?.accentColor ?? provider?.accentColor} size={22} />
+          : agent?.avatar ? <span className="text-lg">{agent.avatar}</span> : <Bot className="size-5 text-white/55" />) : <div
           className={cn(
             'flex size-7 shrink-0 items-center justify-center rounded-lg border',
             meta.accentBg,
@@ -171,7 +213,7 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent({
           )}
         >
           <Icon className="size-3.5" />
-        </div>
+        </div>}
 
         <div className="min-w-0 flex-1">
           {editingTitle ? (
@@ -184,6 +226,8 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent({
               onKeyDown={(e) => {
                 if (e.key === 'Enter') commitTitle()
                 if (e.key === 'Escape') {
+                  e.preventDefault()
+                  e.stopPropagation()
                   setDraftTitle(data.title)
                   setEditingTitle(false)
                 }
@@ -203,34 +247,51 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent({
               {data.title}
             </div>
           )}
-          <div className={cn('text-[10px] font-medium uppercase tracking-wider', meta.accentText)}>
+          {!isAgent && <div className={cn('text-[10px] font-medium uppercase tracking-wider', meta.accentText)}>
             {meta.label}
             {status && <span className="ml-2 normal-case" data-node-status={status}>● {statusLabel[status] ?? status}</span>}
-          </div>
+          </div>}
         </div>
+        {isAgent && agentStatus && <span className="size-1.5 rounded-full bg-amber-400"
+          title={snapshot?.status === 'not_installed' ? 'Provider 未安装' : 'Provider 待认证'} />}
       </div>
 
       {/* 节点主体预览 */}
       <div className="space-y-2 px-3.5 py-3 text-xs text-white/65">
-        {data.description && <p className="line-clamp-2 leading-relaxed">{data.description}</p>}
+        {!isAgent && data.description && <p className="line-clamp-2 leading-relaxed">{data.description}</p>}
 
-        {data.kind === 'agent' && (
-          <div className="flex items-center gap-2 rounded-xl border border-white/[0.07] bg-white/[0.04] px-2.5 py-1.5">
-            {boundAgent ? (
-              <>
-                <AgentAvatar agent={boundAgent} size="sm" />
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-[11px] font-medium text-white/90">
-                    {boundAgent.name}
-                  </div>
-                  <div className="truncate text-[10px] text-white/45">{boundAgent.modelId}</div>
-                </div>
-              </>
-            ) : (
-              <span className="text-[11px] text-white/45">未绑定 Agent（点击右侧配置）</span>
-            )}
+        {isAgent && <>
+          {status === 'running' && log
+            ? <p aria-label="节点运行输出" className="line-clamp-3 break-words whitespace-pre-wrap leading-relaxed">{log.slice(-420)}</p>
+            : <p className={cn('line-clamp-3 min-h-8 break-words whitespace-pre-wrap leading-relaxed', !data.prompt?.trim() && 'text-white/40')}>
+                {data.prompt?.trim() || '点击配置任务与模型…'}
+              </p>}
+          {status === 'failed' && attempt?.error && <p title={attempt.error} className="truncate text-red-300">{attempt.error}</p>}
+          {status === 'stale' && <p className="text-white/55">上游已重跑</p>}
+          {approval && <div className="nodrag nopan rounded-lg bg-amber-400/10 p-2 text-[11px] text-amber-200"
+            onPointerDown={(event) => event.stopPropagation()}>
+            <div className="truncate" title={String(approval.label ?? approval.toolName ?? approval.title ?? '')}>
+              等待审批 · {String(approval.label ?? approval.toolName ?? approval.title ?? '人工输入')}
+            </div>
+            {approval.questions && <button type="button" className="mt-1 hover:underline"
+              onClick={(event) => { event.stopPropagation(); showInspector() }}>去回答</button>}
+            {!approval.questions && approval.toolName && <div className="mt-1 flex gap-3">
+              <button type="button" disabled={approvalBusy} className="hover:underline" onClick={() => void respond('reject')}>拒绝</button>
+              <button type="button" disabled={approvalBusy} className="hover:underline" onClick={() => void respond('approve')}>批准继续</button>
+            </div>}
+            {approvalError && <p role="alert" className="mt-1 text-red-300">{approvalError}</p>}
+          </div>}
+          <div className="flex items-center justify-between gap-2 border-t border-white/[0.07] pt-2 text-[10px] text-white/50">
+            <span className="min-w-0 truncate" title={[modelId, effort].filter(Boolean).join(' · ')}>
+              {modelId ?? '默认模型'}{effort ? ` · ${effort}` : ''}
+            </span>
+            {status && <span data-node-status={status} className="shrink-0 text-white/70">
+              {statusLabel[status] ?? status}
+              {stats ? ` ${formatDuration(stats.durationMs)}` : ''}
+              {tokens ? ` · ${tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : tokens}` : ''}
+            </span>}
           </div>
-        )}
+        </>}
 
         {data.kind === 'condition' && (
           <div className="rounded-xl border border-amber-400/20 bg-amber-500/10 px-2.5 py-1.5 font-mono text-[11px] text-amber-200">

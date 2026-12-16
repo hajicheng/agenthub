@@ -16,6 +16,7 @@ export const WorkflowEdgeComponent = memo(function WorkflowEdgeComponent({
   id,
   sourceX,
   sourceY,
+  target,
   targetX,
   targetY,
   sourcePosition,
@@ -25,6 +26,8 @@ export const WorkflowEdgeComponent = memo(function WorkflowEdgeComponent({
 }: EdgeProps<WorkflowEdge>) {
   const { zoom } = useViewport()
   const deleteEdge = useWorkflowStore((s) => s.deleteEdge)
+  const targetRunning = useWorkflowStore((s) =>
+    s.runtime?.nodeRuns.some((item) => item.node_id === target && item.status === 'running'))
   const [hovered, setHovered] = useState(false)
 
   const [edgePath, labelX, labelY] = getBezierPath({
@@ -53,14 +56,14 @@ export const WorkflowEdgeComponent = memo(function WorkflowEdgeComponent({
         id={id}
         path={edgePath}
         style={{
-          stroke: active ? '#c084fc' : '#5b5b66',
+          stroke: targetRunning ? '#c084fc' : active ? '#c084fc' : '#5b5b66',
           strokeWidth: active ? strokeWidth * 1.35 : strokeWidth,
           transition: 'stroke 150ms ease, stroke-width 150ms ease',
         }}
       />
 
       {/* 流光虚线脉冲（呼应 mvland-web 的 FlowTrailPath 能量流视觉） */}
-      <path
+      {targetRunning && <path
         d={edgePath}
         fill="none"
         stroke={active ? '#f0abfc' : '#a855f7'}
@@ -69,7 +72,7 @@ export const WorkflowEdgeComponent = memo(function WorkflowEdgeComponent({
         strokeDasharray="6 18"
         strokeLinecap="round"
         className="workflow-edge-pulse pointer-events-none"
-      />
+      />}
 
       <EdgeLabelRenderer>
         {(label || active) && (

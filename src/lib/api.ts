@@ -129,12 +129,13 @@ export async function fetchConversations(): Promise<ConversationWithMeta[]> {
   return conversations
 }
 
-export interface CreateConversationBody {
+export type CreateConversationBody = {
   title?: string
-  mode: 'single' | 'group'
-  agentIds: string[]
   boundPath?: string
-}
+} & (
+  | { mode: 'single' | 'group'; agentIds: string[]; workflowId?: string | null }
+  | { workflowId: string; mode?: never; agentIds?: never }
+)
 
 export async function createConversation(body: CreateConversationBody): Promise<ConversationWithMeta> {
   const { conversation } = await json<{ conversation: ConversationWithMeta }>(
@@ -875,6 +876,7 @@ export async function fetchAppSettings(): Promise<AppSettingsRow> {
 }
 
 export interface AppSettingsPatchBody {
+  defaultWorkflowId?: string | null
   workflowAgentLimit?: number
   guardrailsConfig?: GuardrailsConfig | null
   anthropicApiKey?: string | null

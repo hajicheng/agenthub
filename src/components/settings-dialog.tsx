@@ -34,6 +34,7 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
+import { WorkflowProviderSettings } from '@/components/workflow/workflow-provider-settings'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import type { GuardrailsConfig } from '@/shared/types'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
@@ -87,9 +88,11 @@ const defaultGuardrails: GuardrailsConfig = {
 export function SettingsDialog({
   open,
   onOpenChange,
+  initialTab = 'keys',
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
+  initialTab?: 'keys' | 'providers'
 }) {
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -99,7 +102,7 @@ export function SettingsDialog({
   const [saveError, setSaveError] = useState('')
   const [connectionHints, setConnectionHints] = useState<ConnectionHint[]>([])
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null)
-  const [tab, setTab] = useState('keys')
+  const [tab, setTab] = useState<string>(initialTab)
   const [form, setForm] = useState<SettingsForm>({
     anthropicApiKey: '',
     anthropicBaseUrl: '',
@@ -300,6 +303,7 @@ export function SettingsDialog({
                   发布
                 </TabsTrigger>
                 <TabsTrigger value="runtime">运行护栏</TabsTrigger>
+                <TabsTrigger value="providers">本机 Agent</TabsTrigger>
               </TabsList>
               {tab === 'keys' && (
                 <TooltipProvider>
@@ -397,6 +401,7 @@ export function SettingsDialog({
                   }
                 />
               </TabsContent>
+              <TabsContent value="providers" className="mt-0 py-1"><WorkflowProviderSettings /></TabsContent>
               <TabsContent value="runtime" className="mt-0 py-1">
                 <label className="mb-4 flex items-center justify-between gap-3 text-sm">
                   工作流 Agent 并发数

@@ -8,22 +8,29 @@ import {
   type EdgeTypes,
   type NodeTypes,
 } from '@xyflow/react'
-import { Download, RotateCcw, Workflow } from 'lucide-react'
+import { Download, RotateCcw, Star, Workflow } from 'lucide-react'
+import dynamic from 'next/dynamic'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
+import { fetchConversations } from '@/lib/api'
+import { useAppStore } from '@/stores/app-store'
 import { cn } from '@/lib/utils'
 import { useWorkflowStore } from '@/stores/workflow-store'
 
 import { DotMatrixCanvas } from './dot-matrix-canvas'
 import { WorkflowConnectionLine } from './workflow-connection-line'
-import { WorkflowContextMenu, type CanvasContextMenuState } from './workflow-context-menu'
+import { ExternalAgentChoices, WorkflowContextMenu, type CanvasContextMenuState } from './workflow-context-menu'
 import { WorkflowControls } from './workflow-controls'
 import { WorkflowEdgeComponent } from './workflow-edge'
 import { WorkflowNodeComponent } from './workflow-node'
+import { WorkflowNodeEditDock } from './workflow-node-edit-dock'
 import { WorkflowNodeInspector } from './workflow-node-inspector'
 import { WorkflowRunPanel } from './workflow-run-panel'
 import { WorkflowToolbelt } from './workflow-toolbelt'
 import './workflow-canvas.css'
+
+const SettingsDialog = dynamic(() => import('@/components/settings-dialog').then((m) => m.SettingsDialog),
+  { ssr: false })
 
 const SNAP_GRID: [number, number] = [26, 26]
 const PRO_OPTIONS = { hideAttribution: true }
@@ -37,7 +44,7 @@ const EDGE_TYPES: EdgeTypes = {
 }
 
 function WorkflowEditorInner() {
-  const { fitView } = useReactFlow()
+  const { fitView, screenToFlowPosition } = useReactFlow()
   const containerRef = useRef<HTMLDivElement>(null)
 
   const workflows = useWorkflowStore((s) => s.workflows)
@@ -63,6 +70,14 @@ function WorkflowEditorInner() {
   const setTool = useWorkflowStore((s) => s.setTool)
   const snapEnabled = useWorkflowStore((s) => s.snapEnabled)
   const setSelectedNodeId = useWorkflowStore((s) => s.setSelectedNodeId)
+  const selectedNodeId = useWorkflowStore((s) => s.selectedNodeId)
+  const inspectorOpen = useWorkflowStore((s) => s.inspectorOpen)
+  const setInspectorOpen = useWorkflowStore((s) => s.setInspectorOpen)
+  const defaultWorkflowId = useWorkflowStore((s) => s.defaultWorkflowId)
+  const changeDefault = useWorkflowStore((s) => s.changeDefaultWorkflow)
+  const conversationId = useWorkflowStore((s) => s.conversationContextId)
+  const addExternalAgent = useWorkflowStore((s) => s.addExternalAgent)
+  const refreshCatalog = useWorkflowStore((s) => s.refreshProviderCatalog)
   const renameWorkflow = useWorkflowStore((s) => s.renameWorkflow)
   const resetActiveWorkflowToTemplate = useWorkflowStore((s) => s.resetActiveWorkflowToTemplate)
   const exportActiveWorkflowJson = useWorkflowStore((s) => s.exportActiveWorkflowJson)
@@ -72,6 +87,9 @@ function WorkflowEditorInner() {
   const [editingName, setEditingName] = useState(false)
   const [draftName, setDraftName] = useState('')
   const [libraryError, setLibraryError] = useState('')
+  const [libraryBusy, setLibraryBusy] = useState(false)
+  const [providerSettings, setProviderSettings] = useState(false)
+  const closeContextMenu = useCallback(() => setContextMenu(null), [])
 
   useEffect(() => {
     hydrate()
@@ -85,6 +103,10 @@ function WorkflowEditorInner() {
   const nodes = useMemo(() => activeWorkflow?.nodes ?? [], [activeWorkflow])
   const edges = useMemo(() => activeWorkflow?.edges ?? [], [activeWorkflow])
 
+  const selected = nodes.find((node) => node.id === selectedNodeId)
+  const showDock = selected?.data.kind === 'agent' && nodes.filter((node) => node.selected).length === 1
+  const dragging = nodes.some((node) => node.dragging)
+  const isDefault = defaultWorkflowId === activeWorkflowId
   const isHandMode = tool === 'hand' || spacePressed
 
   const prevWorkflowIdRef = useRef(activeWorkflowId)
@@ -108,7 +130,16 @@ function WorkflowEditorInner() {
     }
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (isEditable(e.target)) return
+      if (e.defaultPrevented) return
+      if (e.key === 'Escape') {
+        if (e.target instanceof Element && e.target.closest(
+          '[role="dialog"],[data-slot="popover-content"],[data-slot="popover-trigger"][aria-expanded="true"]',
+        )) return
+        closeContextMenu()
+        setSelectedNodeId(null)
+        return
+      }
+      if (isEditable(e.target) || (e.target instanceof HTMLElement && e.target.closest('button,[role="dialog"],summary'))) return
 
       if (e.code === 'Space' && !e.repeat) {
         e.preventDefault()
@@ -155,7 +186,7 @@ function WorkflowEditorInner() {
       window.removeEventListener('keyup', handleKeyUp)
       window.removeEventListener('blur', handleBlur)
     }
-  }, [redo, setTool, undo])
+  }, [closeContextMenu, redo, setSelectedNodeId, setTool, undo])
 
   const handlePaneContextMenu = useCallback((event: MouseEvent | React.MouseEvent) => {
     event.preventDefault()
@@ -164,10 +195,27 @@ function WorkflowEditorInner() {
     setContextMenu({
       clientX: event.clientX,
       clientY: event.clientY,
-      localX: Math.min(event.clientX - rect.left, rect.width - 208),
-      localY: Math.min(event.clientY - rect.top, rect.height - 260),
+      localX: Math.max(6, Math.min(event.clientX - rect.left, rect.width - 246)),
+      localY: Math.max(6, Math.min(event.clientY - rect.top, rect.height - 6)),
+      height: rect.height,
     })
   }, [])
+
+  async function libraryAction(action: 'default' | 'duplicate' | 'conversationCopy') {
+    setLibraryBusy(true)
+    setLibraryError('')
+    try {
+      if (action === 'default') await changeDefault(isDefault ? null : activeWorkflowId)
+      else {
+        await duplicateWorkflow(activeWorkflowId, action === 'conversationCopy' ? conversationId ?? undefined : undefined)
+        if (action === 'conversationCopy') useAppStore.getState().setConversations(await fetchConversations())
+      }
+    } catch (error) {
+      setLibraryError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setLibraryBusy(false)
+    }
+  }
 
   const handleExport = () => {
     const json = exportActiveWorkflowJson()
@@ -210,7 +258,11 @@ function WorkflowEditorInner() {
               onBlur={commitName}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') commitName()
-                if (e.key === 'Escape') setEditingName(false)
+                if (e.key === 'Escape') {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  setEditingName(false)
+                }
               }}
               className="w-48 rounded-md bg-white/10 px-2 py-0.5 text-sm font-medium text-white outline-none ring-1 ring-white/30"
             />
@@ -238,11 +290,11 @@ function WorkflowEditorInner() {
             <div className="absolute right-0 z-20 mt-2 grid w-64 gap-2 rounded-xl border border-white/15 bg-[#17171c] p-3 shadow-xl">
               <select aria-label="选择工作流" value={activeWorkflowId} onChange={(e) => setActiveWorkflow(e.target.value)}
                 className="rounded border border-white/15 bg-[#17171c] p-2 text-white">
-                {Object.values(workflows).map((workflow) => <option value={workflow.id} key={workflow.id}>{workflow.name}</option>)}
+                {Object.values(workflows).map((workflow) => <option value={workflow.id} key={workflow.id}>{workflow.id === defaultWorkflowId ? '★ ' : ''}{workflow.name}</option>)}
               </select>
               <div className="flex gap-3">
                 <button type="button" onClick={() => createWorkflow()}>新建</button>
-                <button type="button" onClick={() => duplicateWorkflow(activeWorkflowId)}>复制</button>
+                <button type="button" disabled={libraryBusy || !hydrated} onClick={() => void libraryAction('duplicate')}>复制</button>
                 <button type="button" onClick={() => {
                   if (window.confirm(`删除「${activeWorkflow?.name}」？`)) deleteWorkflow(activeWorkflowId)
                 }}>删除</button>
@@ -257,7 +309,12 @@ function WorkflowEditorInner() {
               }} /></label>
             </div>
           </details>
-          <WorkflowRunPanel />
+          <button type="button" aria-label="全局默认工作流" aria-pressed={isDefault} title={isDefault ? '取消全局默认' : '设为全局默认'}
+            disabled={libraryBusy || !hydrated} onClick={() => void libraryAction('default')}
+            className={cn('grid size-7 place-items-center rounded-lg hover:bg-white/10 disabled:opacity-40', isDefault ? 'text-amber-300' : 'text-white/60')}>
+            <Star className={cn('size-4', isDefault && 'fill-current')} />
+          </button>
+          <WorkflowRunPanel key={activeWorkflowId} contextConversationId={conversationId} />
           <button
             type="button"
             onClick={resetActiveWorkflowToTemplate}
@@ -279,6 +336,15 @@ function WorkflowEditorInner() {
         </div>
       </div>
 
+      {providerSettings && <SettingsDialog open onOpenChange={(open) => {
+        setProviderSettings(open)
+        if (!open) void refreshCatalog().catch((error) => setLibraryError(String(error)))
+      }} initialTab="providers" />}
+      {conversationId && <div className="absolute top-14 right-5 z-30 flex items-center gap-3 rounded-lg border border-white/10 bg-[#17171c] px-3 py-2 text-xs text-white/65">
+        <span>会话关联编排</span>
+        <button type="button" disabled={libraryBusy} className="text-white hover:underline"
+          onClick={() => void libraryAction('conversationCopy')}>复制为本会话副本</button>
+      </div>}
       {(syncError || libraryError) && <div className="absolute top-14 left-5 z-40 flex max-w-lg flex-wrap gap-2 rounded-lg bg-red-950 p-2.5 text-xs text-red-100" role="alert">
         <span>{syncError || libraryError}</span>
         {syncConflict && <>
@@ -298,8 +364,8 @@ function WorkflowEditorInner() {
         onConnect={onConnect}
         onNodeDragStart={pushHistory}
         onNodeClick={(_, node) => {
-          setContextMenu(null)
-          setSelectedNodeId(node.id)
+          closeContextMenu()
+          if (node.data.kind !== 'agent' && useWorkflowStore.getState().selectedNodeId === node.id) setInspectorOpen(true)
         }}
         onPaneClick={() => {
           setContextMenu(null)
@@ -324,8 +390,25 @@ function WorkflowEditorInner() {
         <DotMatrixCanvas gridStep={SNAP_GRID[0]} />
         <WorkflowToolbelt />
         <WorkflowControls />
-        <WorkflowContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />
-        <WorkflowNodeInspector />
+        {hydrated && nodes.length === 0 && <div className="pointer-events-none absolute inset-0 z-[5] grid place-items-center px-6">
+          <div className="max-w-md text-center">
+            <p className="pb-3 text-sm text-white/55">右键画布选择本机 Agent 开始编排</p>
+            <div className="nodrag nopan pointer-events-auto">
+              <ExternalAgentChoices compact onConfigure={() => setProviderSettings(true)} onPick={async (entry) => {
+                const rect = containerRef.current?.getBoundingClientRect()
+                if (!rect) return
+                await addExternalAgent(entry, screenToFlowPosition({
+                  x: rect.left + rect.width / 2 - 132, y: rect.top + rect.height / 2 - 55,
+                }, { snapToGrid: snapEnabled }))
+              }} />
+            </div>
+          </div>
+        </div>}
+        {contextMenu && <WorkflowContextMenu key={`${contextMenu.clientX}:${contextMenu.clientY}`}
+          menu={contextMenu} onClose={closeContextMenu} onConfigure={() => setProviderSettings(true)} />}
+        {showDock && selected && <WorkflowNodeEditDock key={`dock:${activeWorkflowId}:${selected.id}`}
+          node={selected} workflowId={activeWorkflowId} hidden={dragging} />}
+        {inspectorOpen && selected && <WorkflowNodeInspector key={`inspector:${activeWorkflowId}:${selected.id}`} />}
       </ReactFlow>
     </div>
   )

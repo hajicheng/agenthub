@@ -24,11 +24,13 @@ export function TargetIcon({
   icon,
   avatar,
   detected = true,
+  forceDark = false,
   className,
 }: {
   icon: string
   avatar?: string | null
   detected?: boolean
+  forceDark?: boolean
   className?: string
 }) {
   if (avatar) {
@@ -78,7 +80,7 @@ export function TargetIcon({
           draggable={false}
           className={cn(
             'size-5 object-contain',
-            asset.invertInDark && 'dark:invert',
+            asset.invertInDark && (forceDark ? 'invert' : 'dark:invert'),
           )}
         />
       </span>
