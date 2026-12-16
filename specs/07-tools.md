@@ -74,6 +74,9 @@ export const toolRegistry = buildRegistry()
 | `read_artifact` | 读已有产物的完整内容 | 读 DB | 跨任务复用产物的 agent（Orchestrator 派的子 agent 常用） |
 | `read_attachment` | 读用户上传附件 | 读文件系统 | 处理用户文档 / 文本附件的 agent |
 | `ask_user` | 向用户发起结构化选择题 | 等待用户回答（in-memory pending） | 需要澄清范围 / 风格 / 平台 / 风险选择的 agent |
+| `list_agent_runs` / `read_agent_output` / `wait_agent_run` | 发现、读取、事件等待 | 免审批，父 Run 读取完整摘要时确认投递 | 内置、MCP |
+| `task_status` / `task_cancel` | 查询并确认 / 取消委派 | 仅所属父 Run 及其后续轮次 | 主 Agent |
+| `submit_output` | 提交 JSON | 仅当前有 Schema 的 Run | 内置、MCP |
 | `delegate_task` | 申请并执行单项委派 | 经审批启动子 Run | **仅主 Agent** |
 | `report_task_result` | 子任务上报最终语义结果 | 无（输出端工具） | Orchestrator 派发的子 agent（AgentRunner 自动注入） |
 | `fs_read` | 读 workspace 内文本文件 | 读文件系统 | 需要看用户项目代码的 agent |
@@ -228,7 +231,15 @@ write_artifact({
 
 参数为 `agentId`、`task` 和可选的 `artifactIds`。成员须在当前会话的可用子 Agent 中，产物须属于本会话。审批通过后运行子 Agent，随后把状态、摘要、错误和产物 ID 作为工具结果返回给主 Agent。
 
-每个模型响应处理一次委派调用。AgentRunner 只在有可用子 Agent 的主 Run 上提供执行回调。工作流详见 Spec 06。
+默认 `mode=sync`，显式 `async` 可多次并行委派。可传 `timeoutMs` 和 `outputSchema`，见 Spec 06。
+
+### 跨 Agent 输出
+
+`list_agent_runs` 以 `started_at,rowid` 降序分页。默认可只读访问同库现存会话，`PATCH /api/settings` 设置 `allowCrossConversationRead=false` 限制为本会话。跨会话读取只返回脱敏结果和产物元数据，原有产物、附件和文件权限不变。
+
+`read_agent_output` 指定 runId 或 conversationId，默认 summary 返回最后一条助手文本，失败时前置错误。messages 和 activity 返回 messages 数组与 nextCursor，默认倒序，afterCursor=start 正序。每项默认 500 字符（摘要 4000），以同视图 messageId 和 textOffset 续读。查询按创建时间及行号分批读取，过滤掉的消息不占可见条目配额。脱敏时精确匹配活跃本地 MCP 令牌，环境变量值至少 12 个字符才进行全文替换。显式凭据赋值、Bearer 和 API Key 形态仍按规则过滤。UTF-8 JSON 最多 30000 字节。超预算 JSON 以 structuredOutputMessageId 作为 messageId 在 summary 中分段读取序列化文本。
+
+`wait_agent_run` 先订阅再查库，终态、超时、中止均清理订阅，拒绝自等与环路。支持 untilOutput。当前 Run 通过 `submit_output({output})` 提交最多 200000 字节的 JSON，通过 Draft 2020-12 校验后发布 run.output_submitted。工作流优先读取提交值，保留禁用工具时的文本 JSON 与纠错流程。
 
 ### report_task_result
 

@@ -238,6 +238,9 @@ interface AgentRun {
 
   parentRunId?: string          // Orchestrator 调度的子 run 通过此字段链回
                                 // 没有外键约束，逻辑保证
+  hasStructuredOutput?: boolean // 运行快照仅暴露提交标记，JSON 通过受控工具读取
+  outputSchema?: Record<string, unknown> // 持久化的输出约束
+  structuredOutput?: unknown // 已通过校验的 JSON，允许 null
   workflowNodeRunId?: string | null // 工作流节点尝试的关联 ID
 
   startedAt: number

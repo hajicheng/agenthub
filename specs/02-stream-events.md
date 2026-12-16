@@ -26,6 +26,7 @@ type StreamEvent = BaseEvent & (
   // —— Run 生命周期 ——
   | { type: 'run.start',    runId: string, agentId: string, triggerMessageId: string, parentRunId?: string }
   | { type: 'run.end',      runId: string, status: 'complete' | 'failed' | 'aborted' | 'interrupted', stopReason?: RunStopReason, error?: string }
+  | { type: 'run.output_submitted', runId: string } // 事务提交后通知等待者，事件不携带输出正文
   | { type: 'run.state', runId: string, state: RunState, phase?: 'model' | 'tool', wakeAt?: number, restartCount?: number, canRollback?: boolean }
   | { type: 'run.guardrail', runId: string, kind: 'loop_warn' | 'loop_capped' | 'budget_warn' | 'budget_capped' | 'dangling_repaired', detail: string }
   | { type: 'run.queue.updated', runId: string, items: QueuedRunInput[] }

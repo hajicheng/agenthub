@@ -200,6 +200,8 @@ agent_runs {
   restart_count       int NOT NULL default 0
   wake_at             int
   override_prompt     text
+  output_schema_json text JSON          // 可选的 Draft 2020-12 Schema
+  structured_output_json text JSON      // 已校验的提交值，SQL NULL 表示未提交
   parent_queue_run_id text
   waiting_signal_key  text              // 当前挂起步骤的信号键
   error               text              // failed 时存错误概要
@@ -212,6 +214,8 @@ INDEX idx_runs_parent ON (parent_run_id)
 ```
 
 **索引说明**：`idx_runs_parent` 用于 DispatchPlanCard 聚合子 run 状态（按 parent_run_id 拿子 run 列表）。
+
+**异步委派**：`delegated_tasks` 以任务 id 为主键。conversation_id、parent_run_id、唯一 child_run_id 级联删除。target_agent_id、task_prompt、mode、status、result_summary、created_at、finished_at 保存任务信息。delivery_status 从 pending 进入 queued、acknowledged 或 disposed，按父 Run 与投递状态索引。wake_item_id 关联共享的 run_message_queue 通知。
 
 **持久化执行**：`run_steps` 保存模型与工具步骤并按 `(run_id, step_id)` 去重。`run_signals` 以 `(run_id, signal_key)` 去重信号，支持到期时间。`run_message_queue` 保存输入、附件 ID 与顺序，并用 `(conversation_id, request_id)` 去重。`tool_approvals` 关联待审批信号，`tool_approval_grants` 按会话、工具及精确作用域唯一。`app_settings.guardrails_config` 保存全局运行策略。表结构与状态详见 Spec 18 §11。
 
@@ -253,6 +257,7 @@ app_settings {
   openai_api_key      text                // OpenAI provider
   deepseek_api_key    text                // DeepSeek provider
   ark_api_key         text                // 火山方舟 provider
+  allow_cross_conversation_read int NOT NULL default 1
   companion_mode      text NOT NULL       // 'off' | 'lan' | 'tailnet'，默认 'off'
   mobile_device_token text                // 移动端 P0 设备 token；后续替换为 device_sessions
   deployment_publish_enabled int NOT NULL // boolean，默认 false
