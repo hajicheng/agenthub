@@ -432,6 +432,7 @@ class PiDriver:
                 "name": str(m.get("name") or slug),
                 "contextWindow": m.get("contextWindow"),
                 "supportsReasoning": bool(m.get("reasoning")),
+                **({"effortLevels": ["off", "minimal", "low", "medium", "high", "xhigh"]} if m.get("reasoning") else {}),
             })
         commands: list[dict[str, Any]] = []
         with suppress(RpcError, TimeoutError):

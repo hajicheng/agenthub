@@ -20,6 +20,8 @@ COMMANDS = {"antigravity": ("agy", "acp"), "fx": ("fx", "acp"),
             "kiro": ("kiro-cli", "acp", "--agent-engine=v3", "--auth-method=cli"),
             "deepseek-harness": ("dsh", "--profile", "acp")}
 AUTH_REQUIRED = -32000
+EFFORT_OPTIONS = {"thought_level", "thoughtLevel", "thinking", "effort", "reasoning",
+                  "reasoning_effort", "reasoningEffort", "effortLevel"}
 
 
 class AcpClient(StdioClient):
@@ -77,16 +79,22 @@ class AcpDriver:
         command, defaults = self.command(instance)
         if self.kind == "antigravity":
             command.extend(["--gemini-dir", env["GEMINI_HOME"], "--app-data-dir", "antigravity-acp"])
+        elif self.kind == "deepseek-harness" and not instance.config.binaryPath:
+            from app.services.provider_instances import find_local_binary
+            if resolved := find_local_binary("deepseek-harness", command[0]):
+                command[0] = resolved
         return command, defaults
 
     async def open(self, instance: NewInstance, cwd: str, env: dict[str, str]) -> AcpClient:
-        from app.adapters.external.drivers import launcher
+        from app.adapters.external.drivers import launcher_with_env
 
         (binary, *args), defaults = self.runtime_command(instance, env)
-        command = [*launcher(binary), *args]
-        client = await AcpClient.start(command, cwd, build_sandbox_env(defaults, env))
-        client.runtime_secrets = tuple(v for v in (*defaults.values(), *instance.env.values()) if v)
-        client.binary_path = command[-len(args)-1]
+        launch_argv, launch_env = launcher_with_env(binary)
+        command = [*launch_argv, *args]
+        merged_defaults = {**defaults, **launch_env}
+        client = await AcpClient.start(command, cwd, build_sandbox_env(merged_defaults, env))
+        client.runtime_secrets = tuple(v for v in (*merged_defaults.values(), *instance.env.values()) if v)
+        client.binary_path = launch_argv[0]
         client.profile = Path(env["HOME"]) if env.get("HOME") else None
         client.kimi_home = Path(env.get("KIMI_CODE_HOME") or client.profile / ".kimi-code") if client.profile else None
         try:
@@ -121,11 +129,23 @@ class AcpDriver:
         catalog = state.get("models") or {}
         models = [{"id": m["modelId"], "name": m.get("name", m["modelId"])}
                   for m in catalog.get("availableModels", [])]
+        config_options = select_options(state.get("configOptions") or [])
         if not models:
-            for option in select_options(state.get("configOptions", [])):
+            for option in config_options:
                 if option.get("category") == "model":
-                    models.extend({"id": o["value"], "name": o.get("name", o["value"])}
-                                  for o in option.get("options", []) if "value" in o)
+                    current_model = option.get("currentValue")
+                    models.extend({
+                        "id": o["value"],
+                        "name": o.get("name", o["value"]),
+                        **({"isDefault": True} if current_model and o["value"] == current_model else {}),
+                    } for o in config_choices(option) if "value" in o)
+        effort_levels = next((
+            [choice["value"] for choice in config_choices(option) if isinstance(choice.get("value"), str)]
+            for option in config_options if option_category(option) == "thought_level"
+        ), [])
+        if effort_levels:
+            for model in models:
+                model["effortLevels"] = effort_levels
         slash = runtime.commands()
         skills = [{"name": command["name"], "description": command.get("description"), "source": "workspace"}
                   for command in slash if command.get("_meta", {}).get("skill")]
@@ -145,11 +165,26 @@ class AcpDriver:
         return {"auth": {"authenticated": authenticated, "authMethods": methods}, "models": models,
                 "binaryPath": client.binary_path, "installedVersion": (client.info.get("agentInfo") or {}).get("version"),
                 "capabilities": runtime.capability_snapshot(), "configOptions": state.get("configOptions", []),
-                "slashCommands": slash, "skills": skills}
+                "slashCommands": slash, "skills": skills,
+                **({"effortLevels": effort_levels} if effort_levels and not models else {})}
 
 
 def select_options(options: list[dict]) -> list[dict]:
     return [{**opt, **(opt.get("select") or {})} for opt in options if isinstance(opt, dict)]
+
+
+def option_category(option: dict) -> str | None:
+    category = option.get("category") or option.get("id")
+    return "thought_level" if category in EFFORT_OPTIONS or option.get("id") in EFFORT_OPTIONS else category
+
+
+def config_choices(option: dict):
+    for choice in option.get("options") or []:
+        if isinstance(choice, dict):
+            if "value" in choice:
+                yield choice
+            else:
+                yield from (item for item in choice.get("options") or [] if isinstance(item, dict))
 
 
 class AcpSessionRuntime:
@@ -211,14 +246,20 @@ class AcpSessionRuntime:
         requested = {"model": model, "thought_level": options.get("reasoningEffort"),
                      "mode": options.get("acpMode") or options.get("interactionMode"),
                      "agent": options.get("agent"), "autopilot": options.get("autopilot")}
+        extra = options.get("acpConfig")
+        extra = extra if isinstance(extra, dict) else {}
         for opt in select_options(state.get("configOptions") or []):
-            category = opt.get("category") or opt.get("id")
-            if category in ("thinking", "effort", "reasoning_effort", "effortLevel", "thoughtLevel"):
-                category = "thought_level"
-            value = requested.pop(category, None)
+            config_id = opt.get("id")
+            if not isinstance(config_id, str):
+                continue
+            value = requested.pop(option_category(opt), None)
+            if value is None and isinstance(custom_value := extra.get(config_id), str):
+                choices = list(config_choices(opt))
+                if not choices or any(choice.get("value") == custom_value for choice in choices):
+                    value = custom_value
             if value is not None and value != opt.get("currentValue"):
                 await self.client.call("session/set_config_option", {"sessionId": self.thread,
-                                       "configId": opt["id"], "value": value})
+                                       "configId": config_id, "value": value})
         if (mode := requested.get("mode")) and state.get("modes"):
             await self.client.call("session/set_mode", {"sessionId": self.thread, "modeId": mode})
         if (model := requested.get("model")) and state.get("models"):

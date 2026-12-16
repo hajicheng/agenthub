@@ -96,7 +96,13 @@ async function dispatch(method, p) {
         const [account, models, commands] = await Promise.all([q.accountInfo(), q.supportedModels(), q.supportedCommands()]);
         return { auth: { authenticated: [account.email, account.apiKeySource, account.tokenSource].some(v => v && v !== "none"),
           accountLabel: account.email, authMethods: [{ id: "cli", kind: "cli_login", label: "Claude login" }] },
-          models: models.map(m => ({ id: m.value, name: m.displayName })), slashCommands: commands };
+          models: models.map((m) => {
+            const supportsEffort = m.supportsEffort ?? m.supportsAdaptiveThinking;
+            const effortLevels = m.supportedEffortLevels ??
+              (supportsEffort ? ["low", "medium", "high", "max"] : undefined);
+            return { id: m.value, name: m.displayName, supportsReasoning: Boolean(supportsEffort || effortLevels?.length),
+              effortLevels };
+          }), slashCommands: commands };
       } finally { q.close(); source.destroy(); }
     }
     case "driver.usage": return limits;

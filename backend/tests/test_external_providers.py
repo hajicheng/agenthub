@@ -11,7 +11,7 @@ import httpx
 import pytest
 
 from app.adapters.external.adapter import ExternalProviderAdapter
-from app.adapters.external.drivers import CodexDriver, codex_policy, launcher
+from app.adapters.external.drivers import CodexDriver, codex_policy, launcher, launcher_with_env
 from app.adapters.external.rpc import RpcError, StdioClient
 from app.adapters.types import AdapterInput
 from app.db.bootstrap import DDL, bootstrap_database
@@ -45,6 +45,31 @@ async def test_codex_unauthenticated_probe_skips_catalogs():
     result = await CodexDriver().probe(Unauthenticated(), ".", instance)
     assert result["auth"]["authenticated"] is False
     assert result["auth"]["authMethods"] and result["models"] == result["skills"] == []
+
+
+async def test_codex_probe_effort_levels_follow_advertised_support():
+    class Replay:
+        user_agent = "codex/fixture"
+
+        async def call(self, method, params=None):
+            return {
+                "account/read": {"account": {"type": "chatgpt"}},
+                "model/list": {"data": [
+                    {"id": "explicit", "supportedReasoningEfforts": [{"reasoningEffort": "high"}],
+                     "defaultReasoningEffort": "high"},
+                    {"id": "gpt-5"},
+                    {"id": "gpt-5-chat", "supportedReasoningEfforts": []},
+                    {"id": "older-model"},
+                ]},
+                "skills/list": {},
+            }[method]
+
+    instance = NewInstance(driverKind="codex", displayName="Fixture", config={"binaryPath": sys.executable})
+    models = (await CodexDriver().probe(Replay(), ".", instance))["models"]
+    assert models[0]["effortLevels"] == ["high"]
+    assert models[0]["defaultReasoningEffort"] == "high"
+    assert models[1]["effortLevels"] == ["low", "medium", "high", "xhigh"]
+    assert all("effortLevels" not in model for model in models[2:])
 
 
 def test_claude_approval_gate_deduplicates_hooks_and_callback():
@@ -213,11 +238,90 @@ async def test_runtime_requests_preserve_vendor_approval_and_answer_shape(tmp_pa
             "answers": {"confirm": {"answers": ["Yes"]}}}
 
 
+async def test_codex_probe_paginates_model_list():
+    class Paginated:
+        user_agent = "codex/fixture"
+
+        async def call(self, method, params=None):
+            if method == "account/read":
+                return {"account": {"type": "chatgpt"}}
+            if method == "model/list":
+                if params and params.get("cursor") == "page-2":
+                    return {"data": [{"id": "id-2", "model": "gpt-6.2-sol", "displayName": "GPT-6.2 Sol"}]}
+                return {"data": [{"id": "id-1", "model": "gpt-5.4", "displayName": "GPT-5.4"}], "nextCursor": "page-2"}
+            return {}
+
+    instance = NewInstance(driverKind="codex", displayName="Fixture", config={"binaryPath": sys.executable})
+    models = (await CodexDriver().probe(Paginated(), ".", instance))["models"]
+    assert [m["id"] for m in models] == ["gpt-5.4", "gpt-6.2-sol"]
+
+
+def test_codex_default_inherit_user_copies_only_auth_json(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTHUB_DATA_DIR", str(tmp_path / "data"))
+    fake_codex_home = tmp_path / "user-codex"
+    fake_codex_home.mkdir()
+    (fake_codex_home / "auth.json").write_text('{"auth_mode":"chatgpt"}', encoding="utf-8")
+    (fake_codex_home / "config.toml").write_text('model_provider = "cc-switch"', encoding="utf-8")
+
+    instance = NewInstance(driverKind="codex", displayName="Codex", config={"homePath": str(fake_codex_home)})
+    assert instance.config.homeMode == "inherit_user"
+    env = runtime_env("pi_shadow", instance)
+    shadow = Path(env["CODEX_HOME"])
+    assert shadow.name == "shadow" and shadow.is_relative_to(tmp_path / "data")
+    assert (shadow / "auth.json").read_text(encoding="utf-8") == '{"auth_mode":"chatgpt"}'
+    assert not (shadow / "config.toml").exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows shim fixture")
+def test_windows_electron_cmd_shim_preserves_env_flags_and_asar_entry(tmp_path):
+    app_root = tmp_path / "DeepSeek Harness"
+    exe = app_root / "DeepSeek Harness.exe"
+    asar = app_root / "resources" / "app.asar"
+    shim = app_root / "resources" / "runtime" / "cli" / "bin" / "dsh.cmd"
+    exe.parent.mkdir(parents=True)
+    asar.parent.mkdir(parents=True)
+    shim.parent.mkdir(parents=True)
+    exe.touch()
+    asar.touch()
+    shim.write_text(
+        '@echo off\nset "ELECTRON_RUN_AS_NODE=1"\n'
+        '"%~dp0..\\..\\..\\..\\DeepSeek Harness.exe" --expose-internals '
+        '"%~dp0..\\..\\..\\app.asar\\dsh\\node_modules\\@deepseek-ai\\dsh-desktop-host\\lib\\cli.js" %*\n',
+        encoding="utf-8",
+    )
+    argv, env = launcher_with_env(str(shim))
+    assert argv[0] == str(exe.resolve())
+    assert argv[1] == "--expose-internals"
+    assert argv[2].endswith("cli.js")
+    assert env == {"ELECTRON_RUN_AS_NODE": "1"}
+
+
+def test_detect_local_drivers_filters_to_installed_binaries(tmp_path, monkeypatch):
+    from app.services.provider_instances import detect_local_drivers
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "empty-local"))
+    monkeypatch.setenv("ProgramFiles", str(tmp_path / "empty-pf"))
+    installed = {"codex": "/usr/local/bin/codex", "claude": "/usr/local/bin/claude"}
+    monkeypatch.setattr(shutil, "which", lambda name: installed.get(name))
+    detected = detect_local_drivers()
+    assert detected == [
+        {"driverKind": "codex", "displayName": "Codex", "binaryPath": "/usr/local/bin/codex"},
+        {"driverKind": "claude-code-cli", "displayName": "Claude Code", "binaryPath": "/usr/local/bin/claude"},
+    ]
+
+    if sys.platform == "win32":
+        dsh_cmd = tmp_path / "empty-local" / "Programs" / "DeepSeek Harness" / "resources" / "runtime" / "cli" / "bin" / "dsh.cmd"
+        dsh_cmd.parent.mkdir(parents=True)
+        dsh_cmd.touch()
+        detected_with_dsh = detect_local_drivers()
+        assert any(item["driverKind"] == "deepseek-harness" and item["binaryPath"] == str(dsh_cmd) for item in detected_with_dsh)
+
+
 def test_provider_identity_and_environment(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENTHUB_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("UNRELATED_API_KEY", "never-forward")
     instance = NewInstance(driverKind="codex", displayName="Codex", apiKey="instance-key")
     env = runtime_env("pi_test", instance)
     assert env["OPENAI_API_KEY"] == "instance-key" and "UNRELATED_API_KEY" not in env
-    assert Path(env["CODEX_HOME"]).is_relative_to(tmp_path)
+    assert Path(env["CODEX_HOME"]).name == "isolated" and Path(env["CODEX_HOME"]).is_relative_to(tmp_path)
     assert continuation_key(instance, ".", {}) != continuation_key(instance.model_copy(update={"apiKey": "new"}), ".", {})

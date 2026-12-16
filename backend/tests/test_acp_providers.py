@@ -10,12 +10,55 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.adapters.external.acp import AcpSessionRuntime
+from app.adapters.external.acp import AcpDriver, AcpSessionRuntime
 from app.adapters.external.acp_stream import Projection, antigravity_children
 from app.adapters.external.rpc import RpcError
 from app.services.acp_registry import AcpRegistryManager, extract_archive
 from app.services.acp_forms import answer_form
 from app.services.provider_instances import NewInstance
+
+
+async def test_acp_probe_effort_and_declared_config_forwarding():
+    state = {
+        "sessionId": "thread",
+        "models": {"availableModels": [{"modelId": "current"}]},
+        "configOptions": [
+            {"id": "thinking", "category": "reasoning", "select": {"options": [{"value": "low"}, {"value": "high"}]}},
+            {"id": "style", "options": [{"options": [{"value": "precise"}]}]},
+            {"id": "unchanged", "currentValue": "same"},
+        ],
+    }
+    calls = []
+
+    class Replay:
+        info = {}
+        capabilities = {}
+        profile = None
+        binary_path = "fake-acp"
+
+        async def call(self, method, params, **kwargs):
+            if method == "session/new":
+                return state
+            calls.append((method, params))
+            return {}
+
+        def drain_notifications(self):
+            return []
+
+    instance = NewInstance(driverKind="deepseek-harness", displayName="Replay")
+    client = Replay()
+    snapshot = await AcpDriver("deepseek-harness").probe(client, ".", instance)
+    assert snapshot["models"][0]["effortLevels"] == ["low", "high"]
+    runtime = AcpSessionRuntime(client, instance, ".")
+    await runtime.open(None)
+    await runtime.configure(state, {
+        "reasoningEffort": "high",
+        "acpConfig": {"style": "precise", "unknown": "ignore", "unchanged": "same", "thinking": "low"},
+    }, None)
+    assert calls == [
+        ("session/set_config_option", {"sessionId": "thread", "configId": "thinking", "value": "high"}),
+        ("session/set_config_option", {"sessionId": "thread", "configId": "style", "value": "precise"}),
+    ]
 
 
 def make_zip(name, data=b"fixture"):
@@ -132,10 +175,10 @@ async def test_antigravity_usage_uses_scoped_copy_of_acp_profile(tmp_path, monke
     import asyncio
     from pathlib import Path
     from app.services import antigravity_installation
-    from app.services.provider_instances import runtime_env
+    from app.services.provider_instances import ProviderConfig, runtime_env
 
     monkeypatch.setenv("AGENTHUB_DATA_DIR", str(tmp_path))
-    instance = NewInstance(driverKind="antigravity", displayName="Fixture")
+    instance = NewInstance(driverKind="antigravity", displayName="Fixture", config=ProviderConfig(homeMode="isolated"))
     env = runtime_env("agy-test", instance)
     source = Path(env["GEMINI_HOME"]) / "antigravity-acp" / "antigravity-oauth-token"
     source.parent.mkdir(parents=True)

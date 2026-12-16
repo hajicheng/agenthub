@@ -106,18 +106,19 @@ class ExternalProviderAdapter:
             return
 
         kind_name = session.instance.driverKind
+        policy_workspace_mode = "sandbox" if inp.sandbox_required else inp.workspace_mode
         mcp_servers = {"agenthub": {"type": "http", "url": inp.mcp_url,
                                     "headers": {"Authorization": "Bearer " + inp.mcp_server.token}}}
         options = {"cwd": inp.workspace_path}
         if codex:
-            options.update(**codex_policy(inp.approval_mode, inp.workspace_mode, codex_config(inp)),
+            options.update(**codex_policy(inp.approval_mode, policy_workspace_mode, codex_config(inp)),
                            baseInstructions=with_current_time(inp.system_prompt))
             if inp.model_id:
                 options["model"] = inp.model_id
         elif kind_name in ("cursor", "muse"):
             options.update(
                 model=inp.model_id,
-                sandbox=inp.workspace_mode == "sandbox",
+                sandbox=policy_workspace_mode == "sandbox",
                 approvalMode=inp.approval_mode,
                 launchArgs=session.instance.config.launchArgs,
                 binaryPath=session.instance.config.binaryPath,
@@ -148,8 +149,8 @@ class ExternalProviderAdapter:
             sandbox_policy = {"type": "readOnly"}
             if options["sandbox"] == "workspace-write":
                 sandbox_policy = {"type": "workspaceWrite", "networkAccess": False,
-                    "excludeTmpdirEnvVar": inp.workspace_mode == "sandbox",
-                    "excludeSlashTmp": inp.workspace_mode == "sandbox"}
+                    "excludeTmpdirEnvVar": policy_workspace_mode == "sandbox",
+                    "excludeSlashTmp": policy_workspace_mode == "sandbox"}
             params = {"threadId": thread, "input": [{"type": "text", "text": prompt}, *images],
                       "approvalPolicy": options["approvalPolicy"], "sandboxPolicy": sandbox_policy}
             if effort := inp.provider_options.get("reasoningEffort"):
@@ -164,7 +165,7 @@ class ExternalProviderAdapter:
                 "prompt": prompt, "instructions": with_current_time(inp.system_prompt), "model": inp.model_id,
                 "images": [{"path": a.abs_path, "mimeType": a.mime_type} for a in inp.attachments
                            if a.kind == "image" and inp.supports_vision],
-                "sandbox": inp.workspace_mode == "sandbox",
+                "sandbox": policy_workspace_mode == "sandbox",
                 "approvalMode": inp.approval_mode, "launchArgs": session.instance.config.launchArgs,
                 "effort": inp.provider_options.get("reasoningEffort"),
                 "binaryPath": binary,

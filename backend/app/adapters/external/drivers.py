@@ -30,7 +30,34 @@ def codex_policy(approval_mode: str, workspace_mode: str, config: dict | None = 
     return policy
 
 
-def launcher(name: str) -> list[str]:
+def _asar_or_file_exists(target: Path) -> bool:
+    if target.is_file():
+        return True
+    for parent in target.parents:
+        if parent.suffix.lower() == ".asar" and parent.is_file():
+            return True
+    return False
+
+
+def _parse_electron_cmd_shim(shim: Path, script: str) -> tuple[list[str], dict[str, str]] | None:
+    if not re.search(r'(?im)^\s*set\s+"?ELECTRON_RUN_AS_NODE=1"?\s*$', script):
+        return None
+    match = re.search(
+        r'"(?:%dp0%|%~dp0)[\\/]*([^"%\r\n]+\.exe)"((?:\s+--[A-Za-z0-9_-]+)*)\s+"(?:%dp0%|%~dp0)[\\/]*([^"%\r\n]+\.(?:c?m?js))"',
+        script,
+        re.I,
+    )
+    if not match:
+        return None
+    exe = (shim.parent / match.group(1)).resolve()
+    flags = match.group(2).split()
+    entry = (shim.parent / match.group(3)).resolve()
+    if not exe.is_file() or not _asar_or_file_exists(entry):
+        return None
+    return [str(exe), *flags, str(entry)], {"ELECTRON_RUN_AS_NODE": "1"}
+
+
+def launcher_with_env(name: str) -> tuple[list[str], dict[str, str]]:
     path = shutil.which(name)
     if not path:
         raise FileNotFoundError(f"Install {name} or configure binaryPath")
@@ -39,22 +66,28 @@ def launcher(name: str) -> list[str]:
             vendor = Path(path).parent / "node_modules/@openai/codex"
             binary = next(vendor.glob("node_modules/@openai/codex-win32-*/vendor/*/bin/codex.exe"), None)
             if binary:
-                return [str(binary)]
+                return [str(binary)], {}
         shim = Path(path)
         with shim.open(encoding="utf-8-sig", errors="replace") as handle:
             script = handle.read(65536)
+        if electron := _parse_electron_cmd_shim(shim, script):
+            return electron
         for relative in re.findall(r'"(?:%dp0%|%~dp0)[\\/]*([^"%\r\n]+\.(?:exe|c?m?js))"', script, re.I):
             target = (shim.parent / relative).resolve()
             if not target.is_file() or target.name.lower() == "node.exe":
                 continue
             if target.suffix.lower() == ".exe":
-                return [str(target)]
+                return [str(target)], {}
             node = shim.parent / "node.exe"
-            return [str(node) if node.is_file() else executable("node"), str(target)]
+            return [str(node) if node.is_file() else executable("node"), str(target)], {}
         raise ValueError("Unrecognized Windows provider launcher. Configure binaryPath to its executable or Node entry point")
     if Path(path).suffix.lower() in (".js", ".cjs", ".mjs"):
-        return [executable("node"), path]
-    return [path]
+        return [executable("node"), path], {}
+    return [path], {}
+
+
+def launcher(name: str) -> list[str]:
+    return launcher_with_env(name)[0]
 
 
 def executable(name: str) -> str:
@@ -82,6 +115,28 @@ class CodexAppServerClient(StdioClient):
         return False
 
 
+def _codex_model(model: dict) -> dict:
+    model_id = model.get("model") or model["id"]
+    default_effort = model.get("defaultReasoningEffort")
+    advertised = model.get("supportedReasoningEfforts")
+    levels = []
+    if isinstance(advertised, list):
+        for item in advertised:
+            level = item.get("reasoningEffort") if isinstance(item, dict) else item
+            if isinstance(level, str) and level:
+                levels.append(level)
+    reasoning_model = model.get("supportsReasoning")
+    if reasoning_model is None:
+        reasoning_model = model_id.startswith(("gpt-5", "gpt-6", "o1", "o3", "o4")) and "-chat" not in model_id
+    if advertised is None and (default_effort or reasoning_model):
+        levels = ["low", "medium", "high", "xhigh"]
+    return {
+        "id": model_id, "name": model.get("displayName", model_id), "isDefault": model.get("isDefault", False),
+        **({"effortLevels": levels} if levels else {}),
+        **({"defaultReasoningEffort": default_effort} if default_effort else {}),
+    }
+
+
 class CodexDriver:
     kind = "codex"
 
@@ -105,14 +160,26 @@ class CodexDriver:
             except (RpcError, TimeoutError):
                 return {}
 
-        models = await optional_catalog("model/list") if authenticated else {}
+        raw_models = []
+        if authenticated:
+            cursor = None
+            seen_ids: set[str] = set()
+            for _ in range(20):
+                page = await optional_catalog("model/list", {"cursor": cursor} if cursor else None)
+                for item in page.get("data", []):
+                    mid = item.get("model") or item.get("id")
+                    if mid and mid not in seen_ids:
+                        seen_ids.add(mid)
+                        raw_models.append(item)
+                cursor = page.get("nextCursor")
+                if not cursor:
+                    break
         skills = await optional_catalog("skills/list", {"cwds": [cwd]}) if authenticated else {}
         return {"binaryPath": executable(instance.config.binaryPath or "codex"),
                 "installedVersion": client.user_agent.split(" ")[0].split("/")[-1],
                 "auth": {"authenticated": authenticated,
                          "authMethods": [{"id": "chatgpt", "label": "ChatGPT", "kind": "oauth"}]},
-                "models": [{"id": m["id"], "name": m.get("displayName", m["id"]), "isDefault": m.get("isDefault", False)}
-                           for m in models.get("data", [])],
+                "models": [_codex_model(model) for model in raw_models],
                 "skills": [{"name": s["name"], "description": s.get("description"), "source": "workspace"}
                            for group in skills.get("data", []) for s in group.get("skills", [])]}
 

@@ -51,6 +51,7 @@ class AdapterInput:
     next_steer: Any = None
     finish_steer: Any = None
     on_provider_thread: Any = None
+    sandbox_required: bool = False
 
 
 class AgentPlatformAdapter(Protocol):

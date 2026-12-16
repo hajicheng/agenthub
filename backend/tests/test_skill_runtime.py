@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from app.db.client import close_db, init_db
-from app.services import skill_service
+from app.services import skill_service, skill_targets
 from app.services.skill_runtime import (
     build_available_skills_prompt_block,
     read_enabled_skill,
@@ -17,6 +17,7 @@ from app.tools.types import ToolContext
 @pytest.fixture()
 def isolated_runtime_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("AGENTHUB_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(skill_targets, "_builtin_cli_specs", lambda: [])
     close_db()
     init_db()
     yield tmp_path

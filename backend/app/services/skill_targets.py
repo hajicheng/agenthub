@@ -165,7 +165,7 @@ def list_targets(enabled_counts: dict[str, int] | None = None) -> list[SkillTarg
             cfg = json.loads(row["config_json"] or "{}")
         except Exception:
             cfg = {}
-        if cfg.get("homeMode", "isolated") != "isolated":
+        if cfg.get("homeMode", "inherit_user") != "isolated":
             continue
         tid = f"provider:{row['id']}"
         skills_dir = _provider_isolated_skills_dir(row["id"], row["driver_kind"])

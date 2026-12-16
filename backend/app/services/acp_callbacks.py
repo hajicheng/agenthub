@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from app.sandbox.local import LocalSandbox
 from app.services.acp_forms import answer_form
-from app.services.fs_service import get_workspace_for_conversation
+from app.services.fs_service import get_workspace_for_conversation, workspace_for_worktree
 from app.services.provider_mcp import AgentHubLocalMcpServer
 from app.services.workspace_utils import assert_path_within_workspace, get_effective_cwd
 from app.tools.command_scope import CommandProcess, MAX_TAIL_BYTES
@@ -60,13 +60,15 @@ class AcpCallbacks:
         scoped = session == self.session_id if "sessionId" in params else method in SESSION_OPTIONAL
         if self.mcp.ctx.abort_event.is_set() or not scoped or not self.session_id:
             raise ValueError("ACP callback is outside the active session")
-        workspace = get_workspace_for_conversation(self.mcp.ctx.conversation_id)
+        ctx = self.mcp.ctx
+        workspace = get_workspace_for_conversation(ctx.conversation_id)
         if not workspace:
             raise ValueError("ACP workspace unavailable")
-        if method == "session/request_permission":
-            return await self.permission(workspace, params)
         if method in ("elicitation/create", "session/request_input", "_session/request_input"):
             return await self.elicitation(params)
+        workspace = workspace_for_worktree(workspace, ctx.conversation_id, ctx.run_id, cwd=ctx.workspace_path)
+        if method == "session/request_permission":
+            return await self.permission(workspace, params)
         if method == "fs/read_text_file":
             line, limit = params.get("line"), params.get("limit")
             if line is not None and (not isinstance(line, int) or line < 1):

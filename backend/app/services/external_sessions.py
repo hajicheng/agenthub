@@ -78,7 +78,7 @@ class ExternalSessionManager:
         if not is_path_safe(cwd):
             raise ValueError("Unsafe provider workspace")
         identity = continuation_key(instance, cwd, {
-            "options": agent.get("providerOptions"), "model": inp.model_id,
+            "options": inp.provider_options, "model": inp.model_id,
             "account": inherited_account_identity(instance),
         })
         key = (inp.conversation_id, inp.agent_id, instance_id, identity, inp.session_scope_key)

@@ -73,7 +73,8 @@ def test_opencode_server_ledger_tracks_and_cleans_orphans(tmp_path):
 
 
 @pytest.mark.parametrize("prefix", ["/api", ""])
-async def test_opencode_probe_and_stream_replay(prefix):
+@pytest.mark.parametrize("effort,expected_variant", [("high", "high"), ("unknown", None)])
+async def test_opencode_probe_and_stream_replay(prefix, effort, expected_variant):
     state = {
         "permissions": [],
         "questions": [],
@@ -92,7 +93,7 @@ async def test_opencode_probe_and_stream_replay(prefix):
     async def providers():
         return {
             "connected": ["anthropic"],
-            "all": [{"id": "anthropic", "models": {"claude-sonnet": {"id": "claude-sonnet", "name": "Claude Sonnet", "reasoning": True}}}],
+            "all": [{"id": "anthropic", "models": {"claude-sonnet": {"id": "claude-sonnet", "name": "Claude Sonnet", "reasoning": True, "variants": {"high": {}}}}}],
         }
 
     @app.get(f"{prefix}/command")
@@ -127,7 +128,8 @@ async def test_opencode_probe_and_stream_replay(prefix):
         return {"ok": True}
 
     @app.post(f"{prefix}/session/oc_sess_1/prompt_async")
-    async def prompt_async():
+    async def prompt_async(request: Request):
+        state["prompt"] = await request.json()
         return JSONResponse({}, status_code=204)
 
     @app.post(f"{prefix}/permission/perm_1/reply")
@@ -173,6 +175,7 @@ async def test_opencode_probe_and_stream_replay(prefix):
         assert snap["installedVersion"] == "2.1.0"
         assert snap["auth"]["authenticated"] is True
         assert snap["models"][0]["id"] == "anthropic/claude-sonnet"
+        assert snap["models"][0]["effortLevels"] == ["high"]
         assert snap["slashCommands"][0]["name"] == "review"
         assert await client.usage_limits() == {"window": {"usedPercent": 12}}
         assert await client.fork_session("oc_sess_1") == "oc_sess_fork"
@@ -188,6 +191,7 @@ async def test_opencode_probe_and_stream_replay(prefix):
 
         client.handler = fake_handler
         inp = AdapterInput("ag", "conv", "run", "hi", ".", "sys", None, None, "anthropic/claude-sonnet", [])
+        inp.provider_options = {"reasoningEffort": effort}
         inp.external_session = SimpleNamespace(client=client, instance=instance, native_thread=None, instance_id="pi_oc")
         inp.provider_events = asyncio.Queue()
         inp.mcp_server = SimpleNamespace(token="tok")
@@ -203,6 +207,7 @@ async def test_opencode_probe_and_stream_replay(prefix):
         assert "provider.plan.updated" in types
         assert "run.usage" in types
         assert types[-1] == "message.end"
+        assert state["prompt"].get("variant") == expected_variant
         assert state["permissions"] == [{"reply": "once"}]
         assert state["questions"] == [{"answers": [["Yes"]]}]
         assert state["mcp"] and state["mcp"][0]["name"] == "agenthub"
@@ -371,6 +376,37 @@ async def test_cursor_and_muse_bridge_replay(kind, resume):
     assert usage_records == [{"tier": "pro"}]
     assert "turn_9" in turns
     assert ("prior-context" in json.dumps(client.calls[-1][1])) == (not resume)
+
+
+def test_cursor_model_selection_uses_sdk_shape_and_caches_efforts():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js required")
+    check = """
+import assert from 'node:assert/strict';
+import { selectedModel } from './scripts/provider-bridge/cursor-worker.mjs';
+
+let calls = 0;
+const cursor = {
+  async listModels() {
+    calls++;
+    return { models: [{
+      id: 'reasoner', aliases: ['reasoner-alias'],
+      parameters: [{ id: 'reasoning_effort', values: [{ value: 'high' }] }],
+    }] };
+  },
+};
+assert.equal(await selectedModel(cursor, {}), undefined);
+assert.deepEqual(await selectedModel(cursor, { model: 'reasoner' }), { id: 'reasoner' });
+assert.equal(calls, 0);
+assert.deepEqual(await selectedModel(cursor, { model: 'reasoner-alias', effort: 'high' }), {
+  id: 'reasoner-alias', params: [{ id: 'reasoning_effort', value: 'high' }],
+});
+assert.deepEqual(await selectedModel(cursor, { model: 'reasoner', effort: 'low' }), { id: 'reasoner' });
+assert.equal(calls, 1);
+process.exit(0);
+"""
+    subprocess.run([node, "--input-type=module", "-e", check], cwd=REPO_ROOT, check=True, timeout=10)
 
 
 def test_cursor_rate_limit_classifier():

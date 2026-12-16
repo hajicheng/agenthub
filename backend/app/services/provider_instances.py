@@ -7,16 +7,17 @@ import shutil
 import sqlite3
 import tempfile
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 from urllib.parse import urlsplit
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.config import get_data_dir
-from app.db.client import db_read, db_tx
+from app.db.client import db_read, db_tx, row_to_agent
 from app.runner.run_queue import now_ms
 from app.services.acp_registry import SEGMENT
+from app.services.agent_service import create_custom_agent, list_agents_ordered
 from app.services.env_policy import build_sandbox_env
 
 DriverKind = Literal[
@@ -29,7 +30,7 @@ class ProviderConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     binaryPath: str | None = None
     launchArgs: list[str] = Field(default_factory=list)
-    homeMode: Literal["isolated", "inherit_user"] = "isolated"
+    homeMode: Literal["isolated", "inherit_user"] = "inherit_user"
     homePath: str | None = None
     apiBaseUrl: str | None = None
     acpAgentId: str | None = None
@@ -78,17 +79,128 @@ def public_instance(row: sqlite3.Row) -> dict:
             "lastProbedAt": row["last_probed_at"], "updatedAt": row["updated_at"], "createdAt": row["created_at"]}
 
 
+EXTERNAL_DRIVER_KINDS = get_args(DriverKind)
+NON_EXTERNAL_ADAPTERS = {"custom", "mock", "claude-code"}
+
+LOCAL_CLI_SPECS: tuple[tuple[DriverKind, str, str], ...] = (
+    ("codex", "codex", "Codex"),
+    ("claude-code-cli", "claude", "Claude Code"),
+    ("opencode", "opencode", "OpenCode"),
+    ("cursor", "cursor-agent", "Cursor"),
+    ("pi", "pi", "Pi"),
+    ("muse", "muse", "Muse"),
+    ("antigravity", "agy", "Antigravity"),
+    ("fx", "fx", "Fx"),
+    ("kiro", "kiro-cli", "Kiro"),
+    ("deepseek-harness", "dsh", "DeepSeek Harness"),
+)
+
+
+def find_local_binary(driver_kind: str, binary: str) -> str | None:
+    if found := shutil.which(binary):
+        return found
+    if driver_kind == "deepseek-harness":
+        candidates: list[Path] = []
+        if os.name == "nt":
+            local_app_data = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+            candidates.append(local_app_data / "Programs" / "DeepSeek Harness" / "resources" / "runtime" / "cli" / "bin" / "dsh.cmd")
+            if program_files := os.environ.get("ProgramFiles"):
+                candidates.append(Path(program_files) / "DeepSeek Harness" / "resources" / "runtime" / "cli" / "bin" / "dsh.cmd")
+        else:
+            candidates.extend([
+                Path("/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"),
+                Path.home() / "Applications" / "DeepSeek Harness.app" / "Contents" / "Resources" / "runtime" / "cli" / "bin" / "dsh",
+            ])
+        for candidate in candidates:
+            if candidate.is_file():
+                return str(candidate)
+    return None
+
+
+def detect_local_drivers() -> list[dict]:
+    detected = []
+    for driver_kind, binary, display_name in LOCAL_CLI_SPECS:
+        found = find_local_binary(driver_kind, binary)
+        if found:
+            detected.append({
+                "driverKind": driver_kind,
+                "displayName": display_name,
+                "binaryPath": found,
+            })
+    return detected
+
+
+def _is_external_agent(agent: dict) -> bool:
+    adapter = agent["adapterName"]
+    return (not agent["isBuiltin"] and adapter not in NON_EXTERNAL_ADAPTERS
+            and (agent["providerInstanceId"] is not None or adapter in EXTERNAL_DRIVER_KINDS))
+
+
+def external_catalog(instances: list[dict], agents: list[dict] | None = None) -> list[dict]:
+    eligible = [agent for agent in (list_agents_ordered() if agents is None else agents) if _is_external_agent(agent)]
+    entries = []
+    for instance in instances:
+        if not instance["enabled"]:
+            continue
+        bound = [agent for agent in eligible if agent["providerInstanceId"] == instance["id"]]
+        for agent in bound or [None]:
+            entries.append({
+                "agentId": agent["id"] if agent else None,
+                "providerInstanceId": instance["id"],
+                "driverKind": instance["driverKind"],
+                "name": agent["name"] if agent else instance["displayName"],
+                "displayName": instance["displayName"],
+                "accentColor": instance["accentColor"],
+                "acpAgentId": instance["config"].get("acpAgentId"),
+                "avatar": agent["avatar"] if agent else None,
+                "modelId": agent["modelId"] if agent else None,
+                "providerOptions": agent["providerOptions"] if agent else {},
+                "snapshot": instance["lastSnapshot"],
+            })
+    for agent in eligible:
+        if agent["providerInstanceId"] is None:
+            entries.append({
+                "agentId": agent["id"], "providerInstanceId": None, "driverKind": agent["adapterName"],
+                "name": agent["name"], "displayName": agent["name"], "accentColor": None, "acpAgentId": None,
+                "avatar": agent["avatar"], "modelId": agent["modelId"], "providerOptions": agent["providerOptions"],
+                "snapshot": None,
+            })
+    return entries
+
+
 class ProviderInstanceManager:
     def list(self) -> list[dict]:
         with db_read() as db:
             return [public_instance(row) for row in db.execute("SELECT * FROM provider_instances ORDER BY created_at,id")]
 
-    def row(self, instance_id: str) -> sqlite3.Row:
-        with db_read() as db:
-            row = db.execute("SELECT * FROM provider_instances WHERE id=?", (instance_id,)).fetchone()
+    @staticmethod
+    def _read_row(db: sqlite3.Connection, instance_id: str) -> sqlite3.Row:
+        row = db.execute("SELECT * FROM provider_instances WHERE id=?", (instance_id,)).fetchone()
         if row is None:
             raise LookupError("Provider instance not found")
         return row
+
+    def row(self, instance_id: str) -> sqlite3.Row:
+        with db_read() as db:
+            return self._read_row(db, instance_id)
+
+    def ensure_agent(self, instance_id: str) -> dict:
+        with db_tx() as db:
+            db.execute("BEGIN IMMEDIATE")
+            instance = self._read_row(db, instance_id)
+            if not instance["enabled"]:
+                raise ValueError("Provider instance is disabled")
+            for row in db.execute(
+                "SELECT * FROM agents WHERE provider_instance_id=? ORDER BY created_at,id", (instance_id,),
+            ):
+                agent = row_to_agent(row)
+                if _is_external_agent(agent):
+                    return agent
+            name = instance["display_name"]
+            return create_custom_agent({
+                "name": name, "description": name, "systemPrompt": "", "adapterName": "external",
+                "providerInstanceId": instance_id,
+            }, transaction=db)
 
     def save(self, instance: NewInstance) -> dict:
         validate_instance(instance)
@@ -138,7 +250,8 @@ def runtime_env(instance_id: str, instance: NewInstance) -> dict[str, str]:
     required = {"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "PATHEXT", "LANG",
                 "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "HOME", "USERPROFILE"}
     env = build_sandbox_env({k: v for k, v in os.environ.items() if k.upper() in required}, instance.env)
-    inherit = instance.config.homeMode == "inherit_user"
+    # Instances with an explicit API key stay isolated so they do not mix with local CLI OAuth credentials.
+    inherit = instance.config.homeMode == "inherit_user" and not instance.apiKey
     if not inherit:
         env.update(HOME=str(home), USERPROFILE=str(home))
     if instance.driverKind == "codex":
@@ -224,7 +337,7 @@ def continuation_key(instance: NewInstance, cwd: str, options: dict) -> str:
 
 
 def inherited_account_identity(instance: NewInstance) -> str | None:
-    if instance.config.homeMode != "inherit_user" or instance.driverKind not in ("codex", "claude-code-cli"):
+    if instance.config.homeMode != "inherit_user" or instance.apiKey or instance.driverKind not in ("codex", "claude-code-cli"):
         return None
     codex = instance.driverKind == "codex"
     directory = Path(instance.config.homePath or Path.home() / (".codex" if codex else ".claude"))

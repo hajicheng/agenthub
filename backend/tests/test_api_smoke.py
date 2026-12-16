@@ -228,7 +228,7 @@ def test_acp_agent_streams_writes_and_resumes(client):
     provider = client.post("/api/providers/instances", json={"driverKind": "acp-registry",
                            "displayName": "Fixture ACP", "config": config}).json()["instance"]
     snapshot = client.post(f"/api/providers/instances/{provider['id']}/probe").json()["snapshot"]
-    assert snapshot["status"] == "ready" and snapshot["models"] == [{"id": "fixture", "name": "Fixture"}]
+    assert snapshot["status"] == "ready" and snapshot["models"] == [{"id": "fixture", "name": "Fixture", "isDefault": True}]
     endpoint = f"/api/providers/instances/{provider['id']}/auth"
     start = client.post(endpoint + "/start", json={"method": "fixture-auth"})
     assert start.status_code == 200 and start.json()["status"] == "pending"

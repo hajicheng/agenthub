@@ -19,7 +19,7 @@ from app.services.acp_registry import acp_registry
 from app.services import antigravity_installation
 from app.runner.run_queue import now_ms
 from app.services.event_bus import event_bus
-from app.services.provider_instances import NewInstance, provider_instances, runtime_env, unpack
+from app.services.provider_instances import NewInstance, detect_local_drivers, external_catalog, provider_instances, runtime_env, unpack
 from app.services.workspace_utils import is_path_safe
 
 def local_management(request: Request):
@@ -107,9 +107,26 @@ def drivers():
                         for kind in DRIVERS]}
 
 
+@router.get("")
 @router.get("/instances")
 def instances():
-    return {"instances": provider_instances.list()}
+    providers = provider_instances.list()
+    return {
+        "instances": providers,
+        "externalCatalog": external_catalog(providers),
+        "detectedDrivers": detect_local_drivers(),
+    }
+
+
+@router.post("/{instance_id}/ensure-agent")
+def ensure_agent(instance_id: str):
+    try:
+        agent = provider_instances.ensure_agent(instance_id)
+        return {"agent": {key: value for key, value in agent.items() if key != "apiKey"}}
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.post("/instances", status_code=201)

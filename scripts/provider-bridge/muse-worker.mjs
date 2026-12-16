@@ -218,7 +218,9 @@ async function dispatch(method, p) {
           models = (res?.models || []).map((m) => ({
             id: m.id,
             name: m.displayName || m.name || m.id,
-            supportsReasoning: Boolean(m.supportsReasoning),
+            supportsReasoning: Boolean(m.supportsReasoning || m.effortLevels?.length),
+            effortLevels: Array.isArray(m.effortLevels) ? m.effortLevels :
+              (m.supportsReasoning ? ["low", "medium", "high"] : undefined),
           }));
         } catch {
           models = [];

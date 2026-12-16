@@ -274,8 +274,8 @@ class OpenCodeClient:
             return None
         return resp.json()
 
-    async def list_providers(self) -> dict[str, Any]:
-        data = await self._request("GET", "/provider")
+    async def list_providers(self, cwd: str | None = None) -> dict[str, Any]:
+        data = await self._request("GET", "/provider", params={"directory": cwd} if cwd else None)
         return data if isinstance(data, dict) else {"all": [], "connected": []}
 
     async def list_commands(self) -> list[dict[str, Any]]:
@@ -339,12 +339,15 @@ class OpenCodeClient:
         model: dict[str, str] | None = None,
         system: str | None = None,
         cwd: str | None = None,
+        variant: str | None = None,
     ) -> None:
         body: dict[str, Any] = {"parts": parts}
         if model:
             body["model"] = model
         if system:
             body["system"] = system
+        if variant:
+            body["variant"] = variant
         params = {"directory": cwd} if cwd else None
         await self._request("POST", f"/session/{session_id}/prompt_async", json=body, params=params)
 
@@ -424,6 +427,44 @@ def _split_opencode_model(model_id: str | None) -> dict[str, str] | None:
     return {"providerID": provider_id, "modelID": model}
 
 
+def _opencode_models(catalog: dict) -> list[dict]:
+    connected = set(catalog.get("connected") or [])
+    models = []
+    for provider in catalog.get("all") or catalog.get("providers") or []:
+        if not isinstance(provider, dict):
+            continue
+        provider_id = provider.get("id") or ""
+        if connected and provider_id not in connected:
+            continue
+        entries = provider.get("models") or {}
+        for model in entries.values() if isinstance(entries, dict) else entries:
+            if not isinstance(model, dict) or not (model_id := model.get("id")):
+                continue
+            full_id = f"{provider_id}/{model_id}" if provider_id else model_id
+            variants = model.get("variants") or {}
+            levels = []
+            if isinstance(variants, dict):
+                levels = [key for key, config in variants.items()
+                          if isinstance(key, str) and not (isinstance(config, dict) and config.get("disabled"))]
+            elif isinstance(variants, list):
+                levels = [item["id"] for item in variants
+                          if isinstance(item, dict) and isinstance(item.get("id"), str) and not item.get("disabled")]
+            capabilities = model.get("capabilities") or {}
+            reasoning = capabilities.get("reasoning", model.get("reasoning"))
+            controls = reasoning.get("effort") if isinstance(reasoning, dict) and reasoning.get("supported") else None
+            controls = controls or model.get("reasoningEffort")
+            if not levels and isinstance(controls, list):
+                levels = [value for value in controls if isinstance(value, str) and value != "default"]
+            limit = model.get("limit") or {}
+            models.append({
+                "id": full_id, "name": model.get("name") or full_id,
+                "contextWindow": limit.get("context") if isinstance(limit, dict) else None,
+                "supportsReasoning": bool(levels or (reasoning.get("supported") if isinstance(reasoning, dict) else reasoning)),
+                **({"effortLevels": levels} if levels else {}),
+            })
+    return models
+
+
 class OpenCodeDriver:
     kind = "opencode"
 
@@ -438,33 +479,10 @@ class OpenCodeDriver:
     async def probe(self, client: OpenCodeClient, cwd: str, instance: "NewInstance") -> dict:
         from app.adapters.external.drivers import executable
 
-        providers = await client.list_providers()
+        providers = await client.list_providers(cwd)
         commands = await client.list_commands()
-        connected = set(providers.get("connected") or [])
-        all_providers = providers.get("all") or providers.get("providers") or []
-        models: list[dict[str, Any]] = []
-        for prov in all_providers:
-            if not isinstance(prov, dict):
-                continue
-            pid = str(prov.get("id") or "")
-            if connected and pid not in connected:
-                continue
-            prov_models = prov.get("models") or {}
-            items = prov_models.values() if isinstance(prov_models, dict) else prov_models
-            for m in items:
-                if not isinstance(m, dict):
-                    continue
-                mid = str(m.get("id") or "")
-                if not mid:
-                    continue
-                full_id = f"{pid}/{mid}" if pid else mid
-                limit = m.get("limit") or {}
-                models.append({
-                    "id": full_id,
-                    "name": str(m.get("name") or full_id),
-                    "contextWindow": limit.get("context") if isinstance(limit, dict) else None,
-                    "supportsReasoning": bool(m.get("reasoning")),
-                })
+        models = _opencode_models(providers)
+        connected = providers.get("connected")
         authenticated = bool(connected or models or instance.apiKey)
         return {
             "binaryPath": None if instance.config.apiBaseUrl else executable(instance.config.binaryPath or "opencode"),
@@ -530,6 +548,15 @@ async def stream_opencode(inp: AdapterInput, abort: asyncio.Event, event: Callab
         else:
             prompt_parts[0]["text"] += "\nAttachment: " + att.abs_path
 
+    model = _split_opencode_model(inp.model_id)
+    variant = None
+    if model and (effort := inp.provider_options.get("reasoningEffort") or inp.provider_options.get("variant")):
+        with suppress(RpcError, httpx.HTTPError, TimeoutError):
+            catalog = await client.list_providers(inp.workspace_path)
+            if any(entry["id"] == inp.model_id and effort in entry.get("effortLevels", [])
+                   for entry in _opencode_models(catalog)):
+                variant = effort
+
     queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=512)
     sse_ready = asyncio.Event()
     sse_error: list[str] = []
@@ -554,7 +581,8 @@ async def stream_opencode(inp: AdapterInput, abort: asyncio.Event, event: Callab
     await client.prompt_async(
         thread,
         prompt_parts,
-        model=_split_opencode_model(inp.model_id),
+        model=model,
+        variant=variant,
         system=with_current_time(inp.system_prompt),
         cwd=inp.workspace_path,
     )

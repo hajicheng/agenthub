@@ -261,6 +261,7 @@ export interface ProviderModelDescriptor {
   supportsVision?: boolean
   supportsReasoning?: boolean
   effortLevels?: string[]
+  defaultReasoningEffort?: string
   isDefault?: boolean
 }
 
@@ -291,6 +292,7 @@ export interface ProviderSnapshot {
     authMethods: ProviderAuthMethod[]
   }
   models: ProviderModelDescriptor[]
+  effortLevels?: string[]
   skills?: ProviderSkillDescriptor[]
   slashCommands?: ProviderSlashCommandDescriptor[]
   configOptions?: Array<Record<string, unknown>>

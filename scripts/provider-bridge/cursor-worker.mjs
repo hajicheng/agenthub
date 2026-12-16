@@ -136,8 +136,46 @@ export async function buildCursorMessage(p) {
   return { role: "user", content };
 }
 
+let cachedModels = [];
+let modelCatalogExpiresAt = 0;
+
+async function modelCatalog(cursor, { refresh = false } = {}) {
+  if (!refresh && modelCatalogExpiresAt > Date.now()) return cachedModels;
+  try {
+    const list = await cursor.listModels?.();
+    const models = list?.models ?? list;
+    cachedModels = Array.isArray(models) ? models : [];
+    modelCatalogExpiresAt = Date.now() + 60_000;
+    return cachedModels;
+  } catch {
+    return [];
+  }
+}
+
+function effortParameter(model) {
+  return model?.parameters?.find(({ id }) =>
+    /^(?:reasoning(?:[_-]?effort)?|effort|thinking(?:[_-]?level)?)$/i.test(id));
+}
+
+function effortLevels(model) {
+  if (Array.isArray(model.effortLevels)) return model.effortLevels;
+  return effortParameter(model)?.values?.map((option) => option.value);
+}
+
+export async function selectedModel(cursor, p) {
+  if (!p.model) return undefined;
+  const selection = { id: p.model };
+  if (!p.effort) return selection;
+  const model = (await modelCatalog(cursor)).find((item) => item.id === p.model || item.aliases?.includes(p.model));
+  if (model && effortLevels(model)?.includes(p.effort)) {
+    selection.params = [{ id: effortParameter(model)?.id || "reasoningEffort", value: p.effort }];
+  }
+  return selection;
+}
+
 async function runTurn(p) {
   const cursor = makeClient(p);
+  const model = await selectedModel(cursor, p);
   let agent = agents.get(p.threadId);
   if (!agent) {
     if (p.resume && typeof cursor.getAgent === "function") {
@@ -147,14 +185,14 @@ async function runTurn(p) {
     }
     if (!agent) {
       agent = await cursor.createAgent({
-        model: p.model || undefined,
+        model,
         local: { cwd: p.cwd, sandboxOptions: { enabled: Boolean(p.sandbox) } },
       });
     }
     agents.set(p.threadId, agent);
   }
   const sendOpts = {
-    model: p.model || undefined,
+    model,
     mcpServers: p.mcpServers || undefined,
     local: { force: p.approvalMode === "full" && !p.sandbox },
     onDelta: emitDelta,
@@ -210,19 +248,12 @@ async function dispatch(method, p) {
       } catch {
         auth.authenticated = Boolean(process.env.CURSOR_API_KEY);
       }
-      let models = [];
-      try {
-        if (typeof cursor.listModels === "function") {
-          const list = await cursor.listModels();
-          models = (list?.models || list || []).map((m) => ({
-            id: m.id || m.name,
-            name: m.displayName || m.name || m.id,
-            isDefault: Boolean(m.isDefault),
-          }));
-        }
-      } catch {
-        models = [];
-      }
+      const models = (await modelCatalog(cursor, { refresh: true })).map((m) => ({
+        id: m.id || m.name,
+        name: m.displayName || m.name || m.id,
+        isDefault: Boolean(m.isDefault),
+        effortLevels: effortLevels(m),
+      }));
       const skills = p.cwd ? await discoverSkills(p.cwd) : [];
       return { auth, models, skills };
     }
@@ -231,7 +262,7 @@ async function dispatch(method, p) {
     case "thread.ensure": {
       const cursor = makeClient(p);
       const agent = await cursor.createAgent({
-        model: p.model || undefined,
+        model: await selectedModel(cursor, { model: p.model }),
         local: { cwd: p.cwd, sandboxOptions: { enabled: Boolean(p.sandbox) } },
       });
       const id = String(agent.id || randomUUID());
