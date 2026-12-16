@@ -14,7 +14,8 @@ from app.runner.run_queue import now_ms
 from app.services.agent_service import list_agents_ordered
 from app.services.event_bus import event_bus
 from app.services.hitl_approval import DecisionRequest, answer_question, pending_approvals, pending_signals, resolve_approval
-from app.services.provider_instances import provider_instances
+from app.services.provider_instances import external_catalog, provider_instances
+from app.services.settings_service import get_app_settings
 from app.tools.command_scope import command_scopes, read_log
 from app.workflow import repository as repo
 from app.workflow.workflow_engine import workflow_engine
@@ -178,8 +179,9 @@ def _handle(workflow_id: str, client_id: str, request: RequestFrame) -> dict:
 
 
 def snapshot(workflow_id: str, selected_run: str | None = None) -> dict:
-    workflow = repo.get_workflow(workflow_id)
     with db_read() as db:
+        workflow = repo.get_workflow(workflow_id, transaction=db)
+        default_workflow_id = get_app_settings()["defaultWorkflowId"]
         rows = db.execute('SELECT * FROM workflow_runs WHERE workflow_id=? ORDER BY created_at DESC, rowid DESC',
                           (workflow_id,)).fetchall()
         active = next((row for row in rows if row['status'] in ('queued', 'running', 'waiting_approval', 'paused')), None)
@@ -224,13 +226,18 @@ def snapshot(workflow_id: str, selected_run: str | None = None) -> dict:
             tails.extend(tail for command in scope.processes.values() for tail in command.tails.values() if tail)
         if tails:
             logs.setdefault(attempt['node_id'], []).append({'parts': [{'type': 'text', 'content': '\n'.join(tails)}]})
+    agents = list_agents_ordered()
+    providers = provider_instances.list()
     return {'workflow': workflow, 'revision': workflow['revision'], 'eventId': event_bus.last_event_id(),
             'activeRun': run_view(run, with_stats=True) if run else None,
             'runs': [run_view(row) for row in rows], 'nodeRuns': attempts, 'logs': logs, 'approvals': approvals,
-            'availableAgents': [{key: agent[key] for key in ('id', 'name', 'adapterName', 'providerInstanceId')}
-                                for agent in list_agents_ordered()],
-            'providerSnapshots': [{'id': provider['id'], 'snapshot': provider['lastSnapshot']}
-                                  for provider in provider_instances.list()]}
+            'availableAgents': [{key: agent[key] for key in (
+                'id', 'name', 'adapterName', 'providerInstanceId', 'avatar', 'modelId', 'providerOptions', 'isBuiltin',
+            )} for agent in agents],
+            'providerSnapshots': [{**{key: provider[key] for key in ('id', 'driverKind', 'displayName', 'accentColor', 'enabled')},
+                                   'snapshot': provider['lastSnapshot']} for provider in providers],
+            'defaultWorkflowId': default_workflow_id,
+            'externalCatalog': external_catalog(providers, agents)}
 
 
 def run_view(row, *, with_stats: bool = False) -> dict:

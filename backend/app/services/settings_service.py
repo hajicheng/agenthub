@@ -26,6 +26,7 @@ EMPTY_SETTINGS: dict[str, Any] = {
     "guardrailsConfig": None,
     "allowCrossConversationRead": True,
     "workflowAgentLimit": 3,
+    "defaultWorkflowId": None,
     "updatedAt": 0,
 }
 
@@ -34,10 +35,14 @@ def new_mobile_device_token() -> str:
     return secrets.token_urlsafe(24)
 
 
+def _read_app_settings(conn) -> dict[str, Any]:
+    row = conn.execute("SELECT * FROM app_settings WHERE id = ?", (SINGLETON_ID,)).fetchone()
+    return row_to_settings(row) if row else dict(EMPTY_SETTINGS)
+
+
 def get_app_settings() -> dict[str, Any]:
     with db_read() as conn:
-        row = conn.execute("SELECT * FROM app_settings WHERE id = ?", (SINGLETON_ID,)).fetchone()
-        return row_to_settings(row) if row else dict(EMPTY_SETTINGS)
+        return _read_app_settings(conn)
 
 
 def _normalize(val: Any) -> Any:
@@ -49,31 +54,41 @@ def _normalize(val: Any) -> Any:
     return val
 
 
+class InvalidDefaultWorkflow(ValueError):
+    pass
+
+
 def update_app_settings(patch: dict[str, Any]) -> dict[str, Any]:
-    current = get_app_settings()
-    nxt = dict(current)
-    for k, v in patch.items():
-        if k in EMPTY_SETTINGS and k != "id":
-            nxt[k] = _normalize(v)
-    nxt["id"] = SINGLETON_ID
-    nxt["updatedAt"] = int(time.time() * 1000)
-    if not isinstance(nxt["allowCrossConversationRead"], bool):
-        raise ValueError("allowCrossConversationRead must be a boolean")
-    limit = nxt["workflowAgentLimit"]
-    if type(limit) is not int or not 1 <= limit <= 16:
-        raise ValueError("Workflow agent limit must be an integer between 1 and 16")
-
-    if nxt["companionMode"] != "off" and not nxt["mobileDeviceToken"]:
-        nxt["mobileDeviceToken"] = new_mobile_device_token()
-
     with db_tx() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        nxt = _read_app_settings(conn)
+        for k, v in patch.items():
+            if k in EMPTY_SETTINGS and k != "id":
+                nxt[k] = _normalize(v)
+        nxt["id"] = SINGLETON_ID
+        nxt["updatedAt"] = int(time.time() * 1000)
+        if not isinstance(nxt["allowCrossConversationRead"], bool):
+            raise ValueError("allowCrossConversationRead must be a boolean")
+        limit = nxt["workflowAgentLimit"]
+        if type(limit) is not int or not 1 <= limit <= 16:
+            raise ValueError("Workflow agent limit must be an integer between 1 and 16")
+
+        if nxt["companionMode"] != "off" and not nxt["mobileDeviceToken"]:
+            nxt["mobileDeviceToken"] = new_mobile_device_token()
+
+        default_workflow = nxt["defaultWorkflowId"]
+        if "defaultWorkflowId" in patch and patch["defaultWorkflowId"] is not None:
+            if not isinstance(default_workflow, str) or not conn.execute(
+                "SELECT 1 FROM workflows WHERE id = ?", (default_workflow,)
+            ).fetchone():
+                raise InvalidDefaultWorkflow("Default workflow not found")
         conn.execute(
             """INSERT INTO app_settings (
                 id, anthropic_api_key, anthropic_base_url, openai_api_key,
                 deepseek_api_key, ark_api_key, companion_mode, mobile_device_token,
                 deployment_publish_enabled, deployment_publish_dir,
-                deployment_public_base_url, guardrails_config, workflow_agent_limit, allow_cross_conversation_read, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                deployment_public_base_url, guardrails_config, workflow_agent_limit, default_workflow_id, allow_cross_conversation_read, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 anthropic_api_key = excluded.anthropic_api_key,
                 anthropic_base_url = excluded.anthropic_base_url,
@@ -87,6 +102,7 @@ def update_app_settings(patch: dict[str, Any]) -> dict[str, Any]:
                 deployment_public_base_url = excluded.deployment_public_base_url,
                 guardrails_config = excluded.guardrails_config,
                 workflow_agent_limit = excluded.workflow_agent_limit,
+                default_workflow_id = excluded.default_workflow_id,
                 allow_cross_conversation_read = excluded.allow_cross_conversation_read,
                 updated_at = excluded.updated_at""",
             (
@@ -103,6 +119,7 @@ def update_app_settings(patch: dict[str, Any]) -> dict[str, Any]:
                 nxt["deploymentPublicBaseUrl"],
                 json.dumps(nxt["guardrailsConfig"]) if nxt["guardrailsConfig"] is not None else None,
                 limit,
+                default_workflow,
                 nxt["allowCrossConversationRead"],
                 nxt["updatedAt"],
             ),

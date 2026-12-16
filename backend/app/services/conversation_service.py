@@ -51,6 +51,19 @@ def _with_workspace_meta(conn, conv_row) -> dict[str, Any]:
     )
 
 
+def workflow_conversation_roster(
+    conn: sqlite3.Connection, agent_ids: list[str],
+) -> tuple[str, list[str]]:
+    roster = list(dict.fromkeys(agent_ids)) or ["ag_orchestrator"]
+    if len(roster) == 1:
+        return "single", roster
+    placeholders = ",".join("?" for _ in roster)
+    lead = conn.execute(
+        f"SELECT 1 FROM agents WHERE is_orchestrator=1 AND id IN ({placeholders}) LIMIT 1", roster,
+    ).fetchone()
+    return "group", roster if lead else ["ag_orchestrator", *roster]
+
+
 def create_conversation(
     *,
     mode: str,
@@ -68,7 +81,7 @@ def create_conversation(
         raise ValueError("Group conversation requires at least two agents")
 
     placeholders = ",".join("?" for _ in agent_ids)
-    with db_read() as conn:
+    with (db_read() if transaction is None else nullcontext(transaction)) as conn:
         agent_rows = conn.execute(
             f"SELECT * FROM agents WHERE id IN ({placeholders})", agent_ids
         ).fetchall()
@@ -467,7 +480,7 @@ async def send_message(
     from app.workflow.triggers import handle_workflow_command, parse_workflow_command
 
     workflow_intent = (
-        parse_workflow_command(content)
+        parse_workflow_command(content, bound_workflow_id=conv["workflowId"])
         if deploy_intent is None and len(parts) == 1 and not parent_message_id and not attachment_ids
         else None
     )

@@ -2,9 +2,10 @@ import json
 from contextlib import contextmanager
 
 from fastapi import APIRouter, Header, HTTPException, Request, WebSocket
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
 from app.db.client import db_read
+from app.services.settings_service import InvalidDefaultWorkflow, update_app_settings
 from app.workflow import repository as repo, triggers, ws_hub
 from app.workflow.workflow_engine import workflow_engine
 from app.runner.run_queue import publish
@@ -47,6 +48,41 @@ async def active_runs() -> dict:
 async def create_workflow(definition: repo.Definition) -> dict:
     with workflow_errors():
         return {'workflow': repo.save_new(definition)}
+
+
+@router.put('/workflows/{workflow_id}/default')
+async def set_default(workflow_id: str) -> dict:
+    try:
+        settings = update_app_settings({'defaultWorkflowId': workflow_id})
+    except InvalidDefaultWorkflow as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return {'defaultWorkflowId': settings['defaultWorkflowId']}
+
+
+@router.delete('/workflows/default')
+async def clear_default() -> dict:
+    settings = update_app_settings({'defaultWorkflowId': None})
+    return {'defaultWorkflowId': settings['defaultWorkflowId']}
+
+
+class Duplicate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    bindConversationId: str | None = Field(default=None, min_length=1, max_length=128)
+
+    @field_validator('name', mode='before')
+    @classmethod
+    def strip_name(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+
+@router.post('/workflows/{workflow_id}/duplicate', status_code=201)
+async def duplicate(workflow_id: str, body: Duplicate | None = None) -> dict:
+    body = body or Duplicate()
+    with workflow_errors():
+        workflow = repo.duplicate_workflow(workflow_id, body.name, body.bindConversationId)
+        if body.bindConversationId:
+            publish(body.bindConversationId, 'conversation.updated', workflowId=workflow['id'])
+        return {'workflow': workflow}
 
 
 @router.delete('/workflows/{workflow_id}', status_code=204)

@@ -44,6 +44,26 @@ class _NotRegularFile(ValueError):
     pass
 
 
+def workspace_for_worktree(
+    workspace: dict | None, conversation_id: str, run_id: str | None, *, cwd: str | None = None,
+) -> dict | None:
+    if workspace is None or run_id is None:
+        return workspace
+    if cwd is not None and os.path.normcase(cwd) == os.path.normcase(get_effective_cwd(workspace)):
+        return workspace
+    with db_read() as conn:
+        row = conn.execute(
+            """SELECT n.worktree_path FROM workflow_node_runs n
+               JOIN workflow_runs r ON r.id=n.workflow_run_id
+               WHERE n.agent_run_id=? AND r.conversation_id=?""",
+            (run_id, conversation_id),
+        ).fetchone()
+    if row and row["worktree_path"]:
+        path = row["worktree_path"]
+        return {**workspace, "rootPath": path, "boundPath": path}
+    return workspace
+
+
 def read_if_exists(workspace: dict[str, Any], target: str) -> str | None:
     abs_path = assert_path_within_workspace(workspace, target)
     try:

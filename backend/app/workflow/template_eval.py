@@ -113,7 +113,11 @@ def render_prompt(template: str, values: dict, upstream: list[dict], input_data:
     if _TEMPLATE.search(template):
         return render(template, values)
     context = '\n\n'.join(output['text'] for output in upstream if output.get('text'))
-    return '\n\n'.join(part for part in (template, context, str(input_data.get('text', ''))) if part)
+    artifacts = list(dict.fromkeys(artifact for output in upstream for artifact in output.get('artifactIds', ())))
+    if artifacts:
+        context = '\n\n'.join(part for part in (context, 'Upstream artifact IDs: ' + ', '.join(artifacts)) if part)
+    body = context if upstream else str(input_data.get('text', ''))
+    return '\n\n'.join(part for part in (template, body) if part)
 
 
 def evaluate(expression: str, values: dict) -> bool:

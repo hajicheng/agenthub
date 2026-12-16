@@ -1,9 +1,9 @@
 from collections import defaultdict
-from typing import Any, Callable, Literal
+from typing import Annotated, Any, Callable, Literal
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.workflow.cron import validate_cron
 
@@ -15,11 +15,26 @@ class GateOption(BaseModel):
     description: str = Field(default='', max_length=500)
 
 
+AcpConfigString = Annotated[str, Field(max_length=128)]
+
+
+class NodeProviderOptions(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
+    reasoningEffort: str | None = Field(default=None, max_length=64)
+    interactionMode: str | None = Field(default=None, max_length=64)
+    acpConfig: dict[AcpConfigString, AcpConfigString] = Field(default_factory=dict, max_length=16)
+
+
 class NodeData(BaseModel):
     kind: NodeKind
     title: str = Field(min_length=1)
     description: str = ''
     agentId: str | None = None
+    providerInstanceId: str | None = Field(default=None, max_length=128)
+    modelId: str | None = Field(default=None, max_length=200)
+    providerOptions: NodeProviderOptions | None = None
+    approvalMode: Literal['ask', 'auto', 'full'] | None = None
     prompt: str | None = None
     expression: str | None = None
     allowTools: bool = True
@@ -161,8 +176,8 @@ class Plan:
         if single_node is not None and single_node not in self.nodes:
             raise ValueError('Selected node does not exist')
         starts = {n.id for n in graph.nodes if n.data.kind == 'start'}
-        if single_node is None and (not starts or not any(n.data.kind == 'output' for n in graph.nodes)):
-            raise ValueError('Workflow requires start and output nodes')
+        if single_node is None and not self.nodes:
+            raise ValueError('Workflow graph has no nodes')
         if single_node is None and any(self.incoming[key] for key in starts):
             raise ValueError('Start nodes cannot have predecessors')
 
@@ -175,13 +190,16 @@ class Plan:
         for key in self.ancestors:
             node = self.nodes[key]
             active_for_run = single_node is None or key == single_node
-            if single_node is None and key not in starts and not starts.intersection(self.ancestors[key]):
+            if single_node is None and starts and key not in starts and not starts.intersection(self.ancestors[key]):
                 raise ValueError(f'Node {key} is unreachable from a start node')
             kind = node.data.kind
             if kind == 'start' and node.data.triggerType == 'schedule' and active_for_run:
                 if node.data.cronExpression:
                     validate_cron(node.data.cronExpression)
             if kind != 'agent':
+                if any(value is not None for value in (node.data.modelId, node.data.providerOptions,
+                                                       node.data.approvalMode, node.data.providerInstanceId)):
+                    raise ValueError(f'Node {key} only supports provider overrides on Agent nodes')
                 if node.data.fallbackAgentId or node.data.outputSchema or node.data.workspaceStrategy != 'shared':
                     raise ValueError(f'Node {key} only supports Phase 2 options on Agent nodes')
                 if active_for_run:

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import nullcontext
 import time
 from typing import Any
 from urllib.parse import urlparse
@@ -35,7 +37,9 @@ def get_agent(agent_id: str) -> dict[str, Any] | None:
         return row_to_agent(row) if row else None
 
 
-def create_custom_agent(args: dict[str, Any]) -> dict[str, Any]:
+def create_custom_agent(
+    args: dict[str, Any], *, transaction: sqlite3.Connection | None = None,
+) -> dict[str, Any]:
     adapter_name = args.get("adapterName") or "custom"
     options = args.get("providerOptions", {})
     if not isinstance(options, dict):
@@ -71,7 +75,7 @@ def create_custom_agent(args: dict[str, Any]) -> dict[str, Any]:
         "createdAt": int(time.time() * 1000),
     }
 
-    with db_tx() as conn:
+    with (db_tx() if transaction is None else nullcontext(transaction)) as conn:
         conn.execute(
             """INSERT INTO agents (
                 id, name, avatar, description, capabilities, system_prompt,

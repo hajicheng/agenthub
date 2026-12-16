@@ -133,7 +133,7 @@ def trigger_webhook(workflow_id: str, supplied_token: str | None, payload: dict[
     return workflow_engine.start(workflow_id, req_id, input_data, trigger_type='webhook')
 
 
-def parse_workflow_command(content: str) -> dict[str, str] | None:
+def parse_workflow_command(content: str, *, bound_workflow_id: str | None = None) -> dict[str, str] | None:
     match = _WORKFLOW_CMD_RE.match((content or '').strip())
     if not match:
         return None
@@ -144,21 +144,35 @@ def parse_workflow_command(content: str) -> dict[str, str] | None:
         quote = rest[0]
         end = rest.find(quote, 1)
         if end != -1:
-            return {'target': rest[1:end].strip(), 'inputText': rest[end + 1:].strip()}
+            target = rest[1:end].strip()
+            input_text = rest[end + 1:].strip()
+            if input_text.startswith('-- '):
+                return {'target': target, 'inputText': input_text[3:].strip()}
+            if not bound_workflow_id:
+                return {'target': target, 'inputText': input_text}
+            for workflow in repo.list_workflows():
+                if target.lower() in (workflow['id'].lower(), workflow['name'].lower()):
+                    return {'target': workflow['id'], 'inputText': input_text}
+            return {'target': bound_workflow_id, 'inputText': rest}
     if ' -- ' in rest:
         target, input_text = rest.split(' -- ', 1)
         return {'target': target.strip(), 'inputText': input_text.strip()}
+    if bound_workflow_id:
+        return {'target': bound_workflow_id, 'inputText': rest}
     if '\n' in rest:
         first, remainder = rest.split('\n', 1)
         return {'target': first.strip(), 'inputText': remainder.strip()}
     # Match longest workflow name or id prefix if multiple words are given without quotes
     workflows = repo.list_workflows()
     lowered = rest.lower()
-    for wf in sorted(workflows, key=lambda item: len(item['name']), reverse=True):
-        for candidate in (wf['id'], wf['name']):
-            cand_low = candidate.lower()
-            if lowered == cand_low or lowered.startswith(cand_low + ' '):
-                return {'target': candidate, 'inputText': rest[len(candidate):].strip()}
+    candidates = sorted(
+        (value for workflow in workflows for value in (workflow['id'], workflow['name'])),
+        key=len, reverse=True,
+    )
+    for candidate in candidates:
+        tail = rest[len(candidate):]
+        if lowered.startswith(candidate.lower()) and (not tail or tail[0].isspace()):
+            return {'target': candidate, 'inputText': tail.strip()}
     parts = rest.split(None, 1)
     return {'target': parts[0].strip(), 'inputText': (parts[1] if len(parts) > 1 else '').strip()}
 

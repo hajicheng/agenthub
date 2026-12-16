@@ -18,7 +18,7 @@ from app.observability import anthropic_usage, openai_usage, trace_step
 from app.runner.durable_runtime import DurableRuntime
 from app.runner.guardrails import fingerprint
 from app.runner.run_queue import now_ms, publish
-from app.services.fs_service import get_workspace_for_conversation, read_if_exists
+from app.services.fs_service import get_workspace_for_conversation, read_if_exists, workspace_for_worktree
 from app.services.security import find_banned_pattern, sandbox_command_error
 from app.services.settings_service import get_effective_anthropic_base_url, get_effective_api_key
 from app.services.workspace_utils import assert_path_within_workspace, get_effective_cwd, is_path_within
@@ -111,8 +111,19 @@ class QuestionAnswer(BaseModel):
     freeformNote: str | None = Field(default=None, max_length=4000)
 
 
-def baseline(conversation_id: str, name: str, args: dict) -> tuple[str, str, bool, dict]:
+def workflow_approval_mode(mode: str, workspace_mode: str | None, worktree: bool) -> str:
+    return "auto" if mode == "full" and workspace_mode == "sandbox" and worktree else mode
+
+
+def _approval_workspace(conversation_id: str, run_id: str | None) -> dict | None:
     workspace = get_workspace_for_conversation(conversation_id)
+    return workspace_for_worktree(workspace, conversation_id, run_id)
+
+
+def baseline(
+    conversation_id: str, name: str, args: dict, *, run_id: str | None = None,
+) -> tuple[str, str, bool, dict]:
+    workspace = _approval_workspace(conversation_id, run_id)
     if not workspace:
         raise ValueError("Workspace not found")
     cwd = os.path.normcase(os.path.realpath(get_effective_cwd(workspace)))
@@ -248,15 +259,22 @@ async def authorize_tool(name: str, args: Any, ctx: ToolContext, runtime: Durabl
         return args
 
     with db_read() as conn:
-        conversation = conn.execute("SELECT approval_mode FROM conversations WHERE id = ?", (ctx.conversation_id,)).fetchone()
+        conversation = conn.execute(
+            """SELECT c.approval_mode, n.input_snapshot_json, n.worktree_path, w.mode AS workspace_mode
+               FROM conversations c LEFT JOIN workflow_node_runs n ON n.agent_run_id = ?
+               LEFT JOIN workspaces w ON w.conversation_id = c.id WHERE c.id = ?""",
+            (ctx.run_id, ctx.conversation_id),
+        ).fetchone()
         if not conversation:
             return ToolResult(False, error="Conversation not found")
-        mode = conversation[0]
+        override = parse_json(conversation["input_snapshot_json"], {}).get("approvalMode")
+        mode = override if override in ("ask", "auto", "full") else conversation["approval_mode"]
+        mode = workflow_approval_mode(mode, conversation["workspace_mode"], bool(conversation["worktree_path"]))
         existing = conn.execute(
             "SELECT 1 FROM run_signals WHERE run_id = ? AND signal_key = ?", (ctx.run_id, f"tool_approval:{step_id}"),
         ).fetchone()
     try:
-        scope, label, mandatory, preview = baseline(ctx.conversation_id, name, args)
+        scope, label, mandatory, preview = baseline(ctx.conversation_id, name, args, run_id=ctx.run_id)
     except (ValueError, OSError) as exc:
         _approval_trace(mode, name, "blocked_baseline")
         return ToolResult(False, error=str(exc))
@@ -277,7 +295,7 @@ async def authorize_tool(name: str, args: Any, ctx: ToolContext, runtime: Durabl
             review = await review_tool(runtime, name, args, intent, preview["workspaceMode"])
             if review and (review.decision, review.risk) == ("allow", "low"):
                 try:
-                    _, _, required_after_review, _ = baseline(ctx.conversation_id, name, args)
+                    _, _, required_after_review, _ = baseline(ctx.conversation_id, name, args, run_id=ctx.run_id)
                 except (ValueError, OSError) as exc:
                     _approval_trace(mode, name, "blocked_baseline")
                     return ToolResult(False, error=str(exc))
@@ -297,7 +315,7 @@ async def authorize_tool(name: str, args: Any, ctx: ToolContext, runtime: Durabl
         edited = answer.get("editedArgs")
         approved = args if edited is None else edited
         try:
-            baseline(ctx.conversation_id, name, approved)
+            baseline(ctx.conversation_id, name, approved, run_id=ctx.run_id)
         except (ValueError, OSError) as exc:
             _approval_trace(mode, name, "blocked_baseline")
             return ToolResult(False, error=str(exc))
@@ -324,7 +342,7 @@ def legacy_pending(approval: dict) -> tuple[str, dict] | None:
     common = {key: approval[key] for key in ("id", "conversationId", "agentId", "runId", "createdAt")}
     common["unified"] = True
     if approval["toolName"] == "fs_write":
-        workspace = get_workspace_for_conversation(approval["conversationId"])
+        workspace = _approval_workspace(approval["conversationId"], approval["runId"])
         path = approval["preview"]["path"]
         return "fs_write.pending", {"pendingWrite": {
             **common, "path": path,
@@ -332,7 +350,7 @@ def legacy_pending(approval: dict) -> tuple[str, dict] | None:
             "oldContent": approval["preview"]["oldContent"], "newContent": approval["args"]["content"],
         }}
     if approval["toolName"] == "bash" and approval["mandatory"]:
-        workspace = get_workspace_for_conversation(approval["conversationId"])
+        workspace = _approval_workspace(approval["conversationId"], approval["runId"])
         return "bash_command.pending", {"pendingCommand": {
             **common, "command": approval["args"]["command"],
             "cwd": get_effective_cwd(workspace) if workspace else "",
@@ -514,6 +532,7 @@ def resolve_approval(conversation_id: str, approval_id: str, decision: DecisionR
             raise ValueError("Codex cannot replace the pending operation. Approve the original or reject and request a revised operation.")
         scope, label, mandatory, _ = baseline(
             conversation_id, row["tool_name"], payload["args"] if decision.editedArgs is None else decision.editedArgs,
+            run_id=payload["runId"],
         )
         if decision.rememberScope == "exact" and not mandatory and not payload["mandatory"]:
             grant = (row["tool_name"], scope, label)

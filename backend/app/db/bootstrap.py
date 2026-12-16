@@ -436,6 +436,7 @@ def bootstrap_database(conn: sqlite3.Connection) -> None:
     _safe_alter(conn, "ALTER TABLE app_settings ADD COLUMN deployment_public_base_url TEXT")
     _safe_alter(conn, "ALTER TABLE app_settings ADD COLUMN guardrails_config TEXT")
     _safe_alter(conn, "ALTER TABLE app_settings ADD COLUMN workflow_agent_limit INTEGER NOT NULL DEFAULT 3")
+    _safe_alter(conn, "ALTER TABLE app_settings ADD COLUMN default_workflow_id TEXT REFERENCES workflows(id) ON DELETE SET NULL")
     if "approval_mode" not in {row[1] for row in conn.execute("PRAGMA table_info(conversations)")}:
         conn.execute("ALTER TABLE conversations ADD COLUMN approval_mode TEXT NOT NULL DEFAULT 'ask'")
         conn.execute("UPDATE conversations SET approval_mode = 'full' WHERE fs_write_approval_mode = 'auto'")

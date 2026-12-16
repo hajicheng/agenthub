@@ -19,6 +19,7 @@ from app.services.search_service import search_messages
 from app.services.settings_service import (
     get_app_settings,
     regenerate_mobile_device_token,
+    InvalidDefaultWorkflow,
     update_app_settings,
 )
 
@@ -83,6 +84,8 @@ async def patch_settings(request: Request) -> JSONResponse:
             return JSONResponse({"error": str(exc)}, status_code=400)
     try:
         return JSONResponse({"settings": update_app_settings(body)})
+    except InvalidDefaultWorkflow as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=422)
 

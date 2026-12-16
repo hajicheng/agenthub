@@ -180,6 +180,7 @@ export interface AppSettingsRow {
   guardrailsConfig?: GuardrailsConfig | null
   allowCrossConversationRead?: boolean
   workflowAgentLimit?: number
+  defaultWorkflowId?: string | null
   updatedAt: number
 }
 export type AppSettingsInsert = AppSettingsRow

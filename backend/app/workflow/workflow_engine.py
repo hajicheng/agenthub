@@ -11,7 +11,7 @@ from app.config import get_workspaces_root
 from app.db.client import db_read, db_tx, parse_json
 from app.runner.agent_runner import agent_runner
 from app.runner.run_queue import now_ms, publish
-from app.services.conversation_service import create_conversation
+from app.services.conversation_service import create_conversation, workflow_conversation_roster
 from app.services.event_bus import event_bus
 from app.services.fs_service import get_workspace_for_conversation
 from app.services.settings_service import get_app_settings
@@ -81,24 +81,6 @@ class WorkflowEngine:
         return Plan(Graph.model_validate(workflow), agents, single_node=node_id,
                     workflow_id=workflow.get('id'), workflow_loader=repo.get_workflow, call_stack=call_stack)
 
-    def _collect_agents(self, workflow: dict, node_id: str | None, seen: set[str] | None = None) -> list[str]:
-        seen = seen or set()
-        wf_id = workflow.get('id')
-        if wf_id:
-            seen.add(wf_id)
-        found: list[str] = []
-        for raw in workflow.get('nodes', ()):
-            if node_id is not None and raw.get('id') != node_id:
-                continue
-            data = raw.get('data') or {}
-            for key in ('agentId', 'fallbackAgentId'):
-                if data.get(key):
-                    found.append(data[key])
-            sub_id = data.get('subWorkflowId') if data.get('kind') == 'sub_workflow' else None
-            if sub_id and sub_id not in seen:
-                found.extend(self._collect_agents(repo.get_workflow(sub_id), None, seen))
-        return list(dict.fromkeys(found))
-
     def start(self, workflow_id: str, token: str, data: dict, *, conversation_id: str | None = None,
               workspace_path: str | None = None, node_id: str | None = None,
               trigger_type: str | None = None, parent_run_id: str | None = None,
@@ -119,16 +101,15 @@ class WorkflowEngine:
                     return prior['id']
 
                 json.dumps(data, allow_nan=False)
-                workflow = repo.get_workflow(workflow_id)
+                workflow = repo.get_workflow(workflow_id, transaction=db)
                 plan = self._plan(workflow, node_id, call_stack=call_stack) if call_stack else self._plan(workflow, node_id)
                 if conversation_id and workspace_path:
                     raise ValueError('A conversation run inherits its workspace')
                 if not conversation_id:
-                    agents = self._collect_agents(workflow, node_id) or ['ag_orchestrator']
-                    if len(agents) > 1 and 'ag_orchestrator' not in agents:
-                        agents.insert(0, 'ag_orchestrator')
+                    agents = repo.collect_agents(workflow, node_id, transaction=db)
+                    mode, agents = workflow_conversation_roster(db, agents)
                     conversation = create_conversation(
-                        mode='group' if len(agents) > 1 else 'single', agent_ids=agents,
+                        mode=mode, agent_ids=agents,
                         title=workflow['name'], bound_path=workspace_path, transaction=db, workflow_id=workflow_id,
                     )
                     conversation_id = conversation['id']
@@ -417,6 +398,16 @@ class WorkflowEngine:
                     raise ValueError('Conversation workspace changed after the workflow started')
                 prompt = render_prompt(node.data.prompt or '', values, upstream, input_data)
                 snapshot['prompt'] = prompt
+                if model_id := (node.data.modelId or '').strip():
+                    snapshot['modelId'] = model_id
+                if node.data.providerOptions is not None:
+                    options = node.data.providerOptions.model_dump(exclude_none=True, exclude_unset=True)
+                    options = {key: value.strip() if isinstance(value, str) else value
+                               for key, value in options.items()}
+                    if options := {key: value for key, value in options.items() if value}:
+                        snapshot['providerOptions'] = options
+                if node.data.approvalMode:
+                    snapshot['approvalMode'] = node.data.approvalMode
                 lock_key = os.path.normcase(os.path.realpath(run['workspace_path']))
                 tree = None
                 if node.data.workspaceStrategy == 'worktree':
@@ -588,6 +579,12 @@ class WorkflowEngine:
         child_snap = parse_json(child['graph_snapshot_json'], {})
         child_ctx = parse_json(child['context_json'], {})
         out_ids = [n['id'] for n in child_snap.get('nodes', ()) if (n.get('data') or {}).get('kind') == 'output']
+        if not out_ids:
+            child_nodes = child_snap.get('nodes', ())
+            loops = {n['id'] for n in child_nodes if n['data']['kind'] == 'loop'}
+            sources = {edge['source'] for edge in child_snap.get('edges', ())
+                       if edge['source'] not in loops or edge.get('sourceHandle') != 'repeat'}
+            out_ids = [n['id'] for n in child_nodes if n['id'] not in sources]
         out_results = [child_ctx[nid] for nid in out_ids if nid in child_ctx]
         text = '\n\n'.join(o.get('text', '') for o in out_results if o.get('text'))
         artifacts = list(dict.fromkeys(a for o in out_results for a in o.get('artifactIds', ())))

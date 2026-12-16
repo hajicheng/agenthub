@@ -267,5 +267,6 @@ def row_to_settings(row: sqlite3.Row) -> dict[str, Any]:
         "guardrailsConfig": parse_json(row["guardrails_config"], None),
         "allowCrossConversationRead": bool(row["allow_cross_conversation_read"]),
         "workflowAgentLimit": row["workflow_agent_limit"],
+        "defaultWorkflowId": row["default_workflow_id"],
         "updatedAt": row["updated_at"],
     }

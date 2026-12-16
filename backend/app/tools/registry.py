@@ -19,6 +19,7 @@ from app.services.deployment_service import (
 from app.sandbox import get_sandbox_for_workspace
 from app.services.fs_service import (
     get_workspace_for_conversation,
+    workspace_for_worktree,
     read_if_exists,
 )
 from app.services.pending_stores import pending_questions, pending_writes
@@ -27,6 +28,11 @@ from app.services.security import find_banned_pattern, sandbox_command_error
 from app.services.workspace_utils import assert_path_within_workspace, get_effective_cwd
 from app.tools.output_tools import output_tools
 from app.tools.types import TASK_TOOL_NAMES, ToolContext, ToolDefinition, ToolResult
+
+def _tool_workspace(ctx: ToolContext) -> dict | None:
+    workspace = get_workspace_for_conversation(ctx.conversation_id)
+    return workspace_for_worktree(workspace, ctx.conversation_id, ctx.run_id, cwd=ctx.workspace_path)
+
 
 async def _write_artifact_handler(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     art_type = str(args.get("type") or "").strip()
@@ -102,7 +108,7 @@ async def _deploy_artifact_handler(args: dict[str, Any], ctx: ToolContext) -> To
 
 
 async def _deploy_workspace_handler(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-    ws = get_workspace_for_conversation(ctx.conversation_id)
+    ws = _tool_workspace(ctx)
     if not ws:
         return ToolResult(ok=False, error="Workspace not found")
     rel_dir = str(args.get("path") or "dist").strip()
@@ -158,7 +164,7 @@ def _optional_arg(args: dict[str, Any], name: str, default: Any) -> Any:
 
 
 async def _fs_glob_handler(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-    ws = get_workspace_for_conversation(ctx.conversation_id)
+    ws = _tool_workspace(ctx)
     if not ws:
         return ToolResult(False, error="Workspace not found")
     try:
@@ -172,7 +178,7 @@ async def _fs_glob_handler(args: dict[str, Any], ctx: ToolContext) -> ToolResult
 
 
 async def _fs_grep_handler(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-    ws = get_workspace_for_conversation(ctx.conversation_id)
+    ws = _tool_workspace(ctx)
     if not ws:
         return ToolResult(False, error="Workspace not found")
     try:
@@ -187,7 +193,7 @@ async def _fs_grep_handler(args: dict[str, Any], ctx: ToolContext) -> ToolResult
 
 
 async def _fs_list_handler(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-    ws = get_workspace_for_conversation(ctx.conversation_id)
+    ws = _tool_workspace(ctx)
     if not ws:
         return ToolResult(ok=False, error="Workspace not found")
     target = str(args.get("path") or "")
@@ -198,7 +204,7 @@ async def _fs_list_handler(args: dict[str, Any], ctx: ToolContext) -> ToolResult
 
 
 async def _fs_read_handler(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-    ws = get_workspace_for_conversation(ctx.conversation_id)
+    ws = _tool_workspace(ctx)
     if not ws:
         return ToolResult(ok=False, error="Workspace not found")
     target = str(args.get("path") or "").strip()
@@ -212,7 +218,7 @@ async def _fs_read_handler(args: dict[str, Any], ctx: ToolContext) -> ToolResult
 
 
 async def _fs_write_handler(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-    ws = get_workspace_for_conversation(ctx.conversation_id)
+    ws = _tool_workspace(ctx)
     if not ws:
         return ToolResult(ok=False, error="Workspace not found")
     target = str(args.get("path") or "").strip()
@@ -255,7 +261,7 @@ async def _bash_handler(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     banned = find_banned_pattern(command)
     if banned is not None:
         return ToolResult(False, error=f"Command blocked by security policy: {banned.pattern}")
-    ws = get_workspace_for_conversation(ctx.conversation_id)
+    ws = _tool_workspace(ctx)
     if not ws:
         return ToolResult(False, error="Workspace not found")
     if error := sandbox_command_error(command, ws.get("mode")):

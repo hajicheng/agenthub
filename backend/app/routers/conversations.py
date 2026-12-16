@@ -1,9 +1,15 @@
 from __future__ import annotations
 
-from typing import Any
+from contextlib import suppress
+from typing import Any, Literal
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+
+from app.db.client import db_tx
+from app.config import get_workspaces_root
+from app.workflow import repository as workflows
 
 from app.services.context_compaction_service import compact_conversation
 from app.services.conversation_service import (
@@ -20,6 +26,7 @@ from app.services.conversation_service import (
     set_conversation_run_token_budget,
     toggle_archive_conversation,
     toggle_pin_conversation,
+    workflow_conversation_roster,
 )
 from app.services.deploy_command_service import (
     deploy_selected_artifact,
@@ -36,24 +43,39 @@ async def get_conversations() -> JSONResponse:
     return JSONResponse({"conversations": list_conversations()})
 
 
+class NewConversation(BaseModel):
+    mode: Literal["single", "group"] | None = None
+    agentIds: list[str] = Field(default_factory=list)
+    title: str | None = None
+    boundPath: str | None = None
+    workflowId: str | None = Field(default=None, min_length=1, max_length=128)
+
+
 @router.post("")
 async def post_conversation(request: Request) -> JSONResponse:
     try:
-        body: dict[str, Any] = await request.json()
-    except Exception:
+        body = NewConversation.model_validate(await request.json())
+    except ValueError:
         return JSONResponse({"error": "Invalid body"}, status_code=400)
-    if not isinstance(body, dict) or body.get("mode") not in ("single", "group") or not isinstance(body.get("agentIds"), list):
+    if body.workflowId is None and body.mode is None:
         return JSONResponse({"error": "Invalid body"}, status_code=400)
+    conv = None
     try:
-        conv = create_conversation(
-            mode=body["mode"],
-            agent_ids=body["agentIds"],
-            title=body.get("title"),
-            bound_path=body.get("boundPath"),
-        )
-        return JSONResponse({"conversation": conv}, status_code=201)
+        with db_tx() as db:
+            agent_ids, mode = body.agentIds, body.mode
+            if body.workflowId is not None:
+                db.execute("BEGIN IMMEDIATE")
+                workflow = workflows.get_workflow(body.workflowId, transaction=db)
+                referenced = workflows.collect_agents(workflow, transaction=db)
+                mode, agent_ids = workflow_conversation_roster(db, [*agent_ids, *referenced])
+            conv = create_conversation(mode=mode, agent_ids=agent_ids, title=body.title,
+                                       bound_path=body.boundPath, workflow_id=body.workflowId, transaction=db)
     except Exception as exc:
+        if conv is not None:
+            with suppress(OSError):
+                (get_workspaces_root() / conv["id"]).rmdir()
         return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse({"conversation": conv}, status_code=201)
 
 
 @router.delete("/{conv_id}")

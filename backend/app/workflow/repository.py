@@ -1,5 +1,7 @@
 import json
 import secrets
+import sqlite3
+from contextlib import nullcontext
 from typing import Literal
 from uuid import uuid4
 
@@ -7,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from app.db.client import db_read, db_tx, parse_json, row_to_conversation
 from app.runner.run_queue import now_ms
+from app.services.settings_service import SINGLETON_ID
 from app.workflow.graph_validator import Edge, Graph, Node, validate_canvas
 
 
@@ -31,12 +34,17 @@ def _json(value) -> str:
     return json.dumps(value, ensure_ascii=False, allow_nan=False)
 
 
+WORKFLOW_SELECT = """SELECT w.*, EXISTS(
+    SELECT 1 FROM app_settings s WHERE s.id=? AND s.default_workflow_id=w.id
+) AS is_default FROM workflows w"""
+
+
 def _workflow(row) -> dict:
     if row is None:
         raise LookupError('Workflow not found')
     keys = row.keys()
     return {'id': row['id'], 'name': row['name'], 'description': row['description'], 'revision': row['revision'],
-            'version': row['version'], 'updatedAt': row['updated_at'], 'createdAt': row['created_at'],
+            'version': row['version'], 'isDefault': bool(row['is_default']), 'updatedAt': row['updated_at'], 'createdAt': row['created_at'],
             'webhookToken': row['webhook_token'] if 'webhook_token' in keys else None,
             'lastScheduledAt': row['last_scheduled_at'] if 'last_scheduled_at' in keys else None,
             'nodes': parse_json(row['nodes_json'], []), 'edges': parse_json(row['edges_json'], [])}
@@ -44,12 +52,14 @@ def _workflow(row) -> dict:
 
 def list_workflows() -> list[dict]:
     with db_read() as db:
-        return [_workflow(row) for row in db.execute('SELECT * FROM workflows ORDER BY updated_at DESC, id')]
+        return [_workflow(row) for row in db.execute(
+            WORKFLOW_SELECT + ' ORDER BY w.updated_at DESC, w.id', (SINGLETON_ID,),
+        )]
 
 
-def get_workflow(workflow_id: str) -> dict:
-    with db_read() as db:
-        return _workflow(db.execute('SELECT * FROM workflows WHERE id=?', (workflow_id,)).fetchone())
+def get_workflow(workflow_id: str, *, transaction: sqlite3.Connection | None = None) -> dict:
+    with (db_read() if transaction is None else nullcontext(transaction)) as db:
+        return _workflow(db.execute(WORKFLOW_SELECT + ' WHERE w.id=?', (SINGLETON_ID, workflow_id)).fetchone())
 
 
 def save_new(definition: Definition) -> dict:
@@ -60,7 +70,24 @@ def save_new(definition: Definition) -> dict:
         db.execute('''INSERT INTO workflows(id,name,description,nodes_json,edges_json,created_at,updated_at)
           VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING''',
                    (definition.id, definition.name, definition.description, _json(data['nodes']), _json(data['edges']), now, now))
-        return _workflow(db.execute('SELECT * FROM workflows WHERE id=?', (definition.id,)).fetchone())
+        return get_workflow(definition.id, transaction=db)
+
+
+def duplicate_workflow(workflow_id: str, name: str | None, conversation_id: str | None) -> dict:
+    with db_tx() as db:
+        db.execute('BEGIN IMMEDIATE')
+        source = db.execute('SELECT * FROM workflows WHERE id=?', (workflow_id,)).fetchone()
+        if source is None:
+            raise LookupError('Workflow not found')
+        new_id = f'wf_{uuid4().hex}'
+        now = now_ms()
+        db.execute("""INSERT INTO workflows(id,name,description,nodes_json,edges_json,created_at,updated_at)
+            VALUES(?,?,?,?,?,?,?)""",
+                   (new_id, name if name is not None else f"{source['name'][:193]} (copy)",
+                    source['description'], source['nodes_json'], source['edges_json'], now, now))
+        if conversation_id is not None:
+            _bind_workflow(db, conversation_id, new_id)
+        return get_workflow(new_id, transaction=db)
 
 
 def delete_workflow(workflow_id: str) -> None:
@@ -75,18 +102,42 @@ def delete_workflow(workflow_id: str) -> None:
 def bind_workflow(conversation_id: str, workflow_id: str | None) -> dict:
     with db_tx() as db:
         if workflow_id is not None:
-            _workflow(db.execute('SELECT * FROM workflows WHERE id=?', (workflow_id,)).fetchone())
-        updated = db.execute('UPDATE conversations SET workflow_id=? WHERE id=?', (workflow_id, conversation_id))
-        if not updated.rowcount:
-            raise LookupError('Conversation not found')
+            get_workflow(workflow_id, transaction=db)
+        _bind_workflow(db, conversation_id, workflow_id)
         row = db.execute('''SELECT c.*, w.mode AS workspace_mode, w.bound_path AS workspace_bound_path
             FROM conversations c JOIN workspaces w ON w.conversation_id=c.id WHERE c.id=?''', (conversation_id,)).fetchone()
         return row_to_conversation(row, row['workspace_mode'], row['workspace_bound_path'])
 
 
+def _bind_workflow(db, conversation_id: str, workflow_id: str | None) -> None:
+    if not db.execute('UPDATE conversations SET workflow_id=? WHERE id=?', (workflow_id, conversation_id)).rowcount:
+        raise LookupError('Conversation not found')
+
+
+def collect_agents(
+    workflow: dict, node_id: str | None = None, seen: set[str] | None = None,
+    *, transaction: sqlite3.Connection | None = None,
+) -> list[str]:
+    seen = set() if seen is None else seen
+    seen.add(workflow['id'])
+    found: list[str] = []
+    for node in workflow['nodes']:
+        if node_id is not None and node['id'] != node_id:
+            continue
+        data = node['data']
+        if data['kind'] == 'agent':
+            found.extend(data[key] for key in ('agentId', 'fallbackAgentId') if data.get(key))
+        if data['kind'] == 'sub_workflow':
+            sub_id = (data.get('subWorkflowId') or '').strip()
+            if sub_id and sub_id not in seen:
+                child = get_workflow(sub_id, transaction=transaction)
+                found.extend(collect_agents(child, seen=seen, transaction=transaction))
+    return list(dict.fromkeys(found))
+
+
 def update_canvas(workflow_id: str, revision: int, ops: list[CanvasOp]) -> dict:
     with db_tx() as db:
-        workflow = _workflow(db.execute('SELECT * FROM workflows WHERE id=?', (workflow_id,)).fetchone())
+        workflow = get_workflow(workflow_id, transaction=db)
         if workflow['revision'] != revision:
             raise Conflict('Workflow revision changed')
         nodes = {node['id']: node for node in workflow['nodes']}
@@ -108,16 +159,16 @@ def update_canvas(workflow_id: str, revision: int, ops: list[CanvasOp]) -> dict:
         data = graph.model_dump(mode='json', exclude_none=True)
         db.execute('UPDATE workflows SET nodes_json=?,edges_json=?,revision=revision+1,updated_at=? WHERE id=?',
                    (_json(data['nodes']), _json(data['edges']), now_ms(), workflow_id))
-        return _workflow(db.execute('SELECT * FROM workflows WHERE id=?', (workflow_id,)).fetchone())
+        return get_workflow(workflow_id, transaction=db)
 
 
 def update_meta(workflow_id: str, values: dict) -> dict:
     with db_tx() as db:
-        workflow = _workflow(db.execute('SELECT * FROM workflows WHERE id=?', (workflow_id,)).fetchone())
+        workflow = get_workflow(workflow_id, transaction=db)
         definition = Definition.model_validate({**workflow, **values})
         db.execute('UPDATE workflows SET name=?,description=?,revision=revision+1,updated_at=? WHERE id=?',
                    (definition.name, definition.description, now_ms(), workflow_id))
-        return _workflow(db.execute('SELECT * FROM workflows WHERE id=?', (workflow_id,)).fetchone())
+        return get_workflow(workflow_id, transaction=db)
 
 
 def read_run(run_id: str) -> dict:
@@ -202,6 +253,8 @@ def switch_agent(node_run_id: str, agent_id: str, snapshot_fields: dict) -> None
     with db_tx() as db:
         row = db.execute('SELECT input_snapshot_json FROM workflow_node_runs WHERE id=?', (node_run_id,)).fetchone()
         snapshot = {**parse_json(row[0], {}), **snapshot_fields}
+        for key in ('modelId', 'providerOptions', 'approvalMode'):
+            snapshot.pop(key, None)
         db.execute('UPDATE workflow_node_runs SET agent_id=?,input_snapshot_json=? WHERE id=?',
                    (agent_id, _json(snapshot), node_run_id))
 

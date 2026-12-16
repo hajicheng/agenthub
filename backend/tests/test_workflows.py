@@ -354,7 +354,8 @@ def test_prompt_with_explicit_references_does_not_append_implicit_context():
     values = {'node-planner': {'text': 'plan'}, 'input': {'text': 'request'}}
     upstream = [{'text': 'plan'}, {'text': 'other context'}]
     assert render_prompt('Read {{node-planner.text}}', values, upstream, values['input']) == 'Read plan'
-    assert render_prompt('Read', values, upstream, values['input']) == 'Read\n\nplan\n\nother context\n\nrequest'
+    assert render_prompt('Read', values, upstream, values['input']) == 'Read\n\nplan\n\nother context'
+    assert render_prompt('Read', values, [{'text': 'request'}], values['input']) == 'Read\n\nrequest'
     assert evaluate("nodes['node-planner'].text == 'plan'", {'nodes': {'node-planner': {'text': 'plan'}}})
 
 
