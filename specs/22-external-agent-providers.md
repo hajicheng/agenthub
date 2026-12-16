@@ -229,8 +229,8 @@ export interface ProviderSnapshot {
 
 - **启动命令**：`<binaryPath|codex> app-server`（支持附加 `launchArgs`），通过 stdio 进行 JSON-RPC 2.0 双向通信。
 - **环境与目录隔离**：
-  - 默认模式（`isolated`）：`CODEX_HOME` 与 `CODEX_SQLITE_HOME` 指向 `.agenthub-data/providers/<instanceId>/codex-home/`，不污染也不受用户本机 `~/.codex`（如 CC Switch）干扰（遵守 `CLAUDE.md §5.4`）。
-  - 继承模式（`inherit_user`，需用户显式在实例设置中勾选）：以只读 shadow home 方式复用用户 `~/.codex/auth.json`（参考 `t3code` `CodexHomeLayout.ts`），支持直接复用已登录的 ChatGPT Plus/Pro 账号。
+  - 默认模式（`inherit_user`）：以只读 shadow home 方式仅复制用户 `~/.codex/auth.json` 到 `.agenthub-data/providers/<instanceId>/codex-home/shadow/`，`CODEX_HOME` 与 `CODEX_SQLITE_HOME` 仍指向该托管目录，既支持开箱即用复用已登录的 ChatGPT Plus/Pro 账号，又不读外部 `config.toml`（如 CC Switch）且不污染本机 Codex 会话历史（遵守 `CLAUDE.md §5.4`）。
+  - 隔离模式（`isolated`，或实例单独填写 `apiKey` 时自动启用）：`CODEX_HOME` 与 `CODEX_SQLITE_HOME` 指向 `.agenthub-data/providers/<instanceId>/codex-home/isolated/`，完全隔离凭据，适用于多账号或纯 API Key 场景。
 - **协议映射**：
   - `initialize` → 协商版本、客户端能力与 MCP Server 列表；
   - `thread/start` / `thread/resume` / `thread/fork` / `thread/rollback` / `thread/compact`；
@@ -451,7 +451,7 @@ CREATE INDEX IF NOT EXISTS idx_provider_sessions_conv ON provider_sessions(conve
 
 1. **新增依赖**：允许在 `scripts/provider-bridge/` 引入 `@anthropic-ai/claude-agent-sdk`、`@cursor/sdk`、`@muse-code/sdk`（未安装对应 CLI 时优雅降级为 `not_installed`，不影响主服务启动）。Python 后端复用现有 `httpx` / `asyncio` / `pydantic` 实现 Codex、ACP、OpenCode、Pi 协议。
 2. **Claude Code 既有 Adapter 定位（方案 A）**：保留现有 `claude-code`（纯 Python Anthropic Messages API），新增 `claude-code-cli` 作为外部 Claude Code CLI Provider，两者共存互不破坏现有配置。
-3. **Provider 本机配置隔离默认值（方案 A）**：新建实例默认 `homeMode = 'isolated'`（完全隔离在 `.agenthub-data/providers/<id>/`），同时在实例设置里提供一键切换 `inherit_user` 以复用用户本机已登录 CLI 凭据。
+3. **Provider 本机登录态默认值**：新建实例默认 `homeMode = 'inherit_user'`（开箱复用本机已登录 CLI 凭据；Codex 仅通过 shadow 目录复制 `auth.json`，继续隔离 `config.toml` 与会话），同时支持在实例设置里切换 `isolated`（或在填写实例级 `apiKey` 时自动隔离凭据）用于多账号与独立 Key 场景。
 4. **Sandbox 模式下的外部 CLI 限制**：`sandbox` 模式下外部 CLI 自身工具无法强制执行 AgentHub 100MB/1000 文件配额，系统自动开启外部 Provider 原生 workspace 限制策略，**不在 UI 中额外展示提示**。
 5. **分阶段交付节奏**：按 [tasks.md](../openspec/changes/add-external-agent-providers/tasks.md) 的 4 个 Phase 推进：
    - **Phase 1**：L1/L3 基础骨架（`provider_instances` / `provider_sessions` / `ExternalSessionManager` / `AgentHubLocalMcpServer`）+ **Codex** + **Claude Code CLI**；

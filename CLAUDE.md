@@ -184,7 +184,7 @@ Key 来源按优先级（详见 `backend/app/services/settings_service.py` 和 `
 2. **`app_settings.<provider>_api_key`** — 用户在「设置」面板（Sidebar 齿轮）全局自填，存 SQLite `app_settings` 单行表
 3. **`process.env.<PROVIDER>_API_KEY`** — `.env.local` 兜底（dev / CI 友好）
 
-Codex adapter 额外约束：运行时 `CODEX_HOME` / `CODEX_SQLITE_HOME` 指向 AgentHub dataDir 下的隔离目录，不默认读取用户本机 `~/.codex`，避免 CC Switch 等外部 Codex 配置影响 AgentHub。Codex 的自定义 `apiBaseUrl` 必须是 Codex/Responses 兼容 endpoint；DeepSeek 等 Chat Completions-only provider 走 CustomAgentAdapter。
+Codex adapter 额外约束：运行时 `CODEX_HOME` / `CODEX_SQLITE_HOME` 始终指向 AgentHub dataDir 下的独立目录（不读取用户本机 `~/.codex/config.toml`，避免 CC Switch 等外部配置影响 AgentHub）；默认 `homeMode = 'inherit_user'` 时仅以 shadow 方式复制本机 `~/.codex/auth.json` 复用登录态，若显式配置 `homeMode = 'isolated'` 或填写实例级 `apiKey` 则完全隔离凭据。Codex 的自定义 `apiBaseUrl` 必须是 Codex/Responses 兼容 endpoint；DeepSeek 等 Chat Completions-only provider 走 CustomAgentAdapter。
 
 约束：
 

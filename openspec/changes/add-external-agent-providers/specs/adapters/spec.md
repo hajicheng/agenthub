@@ -18,11 +18,11 @@ Codex integration MUST invoke the local `codex app-server` JSON-RPC 2.0 stdio ru
 
 ### Requirement: SDK runtime configuration SHALL be isolated
 
-External provider drivers MUST default to AgentHub-managed isolated home directories under `.agenthub-data/providers/<instanceId>/` (including `CODEX_HOME` and `CODEX_SQLITE_HOME` for Codex and `CLAUDE_CONFIG_DIR` for Claude Code CLI), and MUST only inherit host user config when the user explicitly selects `homeMode = 'inherit_user'` on that provider instance.
+External provider drivers MUST default to `homeMode = 'inherit_user'` so locally signed-in CLIs work out of the box (with Codex still isolating `CODEX_HOME` and `CODEX_SQLITE_HOME` under `.agenthub-data/providers/<instanceId>/codex-home/shadow` and copying only `~/.codex/auth.json`), and MUST fully isolate credentials under `.agenthub-data/providers/<instanceId>/` when `homeMode = 'isolated'` or an instance-level `apiKey` is configured.
 
 #### Scenario: User has CC Switch configured locally
-- **WHEN** AgentHub starts a default isolated Codex instance
-- **THEN** the child runtime does not read the user's `~/.codex` config
+- **WHEN** AgentHub starts a Codex instance
+- **THEN** the child runtime does not read the user's `~/.codex/config.toml`
 - **AND** unrelated host credential environment variables are stripped.
 
 ## ADDED Requirements
