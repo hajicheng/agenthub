@@ -4,6 +4,8 @@ from inspect import isawaitable
 
 from jsonschema import Draft202012Validator
 
+from app.runner.agent_messages import send_to_agent
+from app.runner.delegated_question_reactor import list_pending_requests, respond_pending_request
 from app.runner.delegated_tasks import acknowledge_summary, cleanup_task, task_status
 from app.services import agent_output_service as outputs
 from app.services.schema_validation import submit_output
@@ -40,7 +42,7 @@ def _tool(name, description, properties, handler, required=()):
                 metadata.update(wait_duration_ms=int((time.monotonic() - start) * 1000), timed_out=value["timedOut"])
         return ToolResult(True, value=value)
 
-    return ToolDefinition(name, description, schema, execute, replay_policy="safe")
+    return ToolDefinition(name, description, schema, execute, replay_policy="unsafe" if name in ("send_to_agent", "respond_pending_request") else "safe")
 
 
 async def _read_output(args, ctx):
@@ -68,6 +70,20 @@ def output_tools() -> list[ToolDefinition]:
         _tool("wait_agent_run", "Wait for another run to finish or submit output without polling.",
               {"runId": ID, "timeoutMs": {"type": "integer", "minimum": 1000, "maximum": 45000, "default": 30000},
                "untilOutput": {"type": "boolean", "default": False}}, outputs.wait_agent_run, ["runId"]),
+        _tool("send_to_agent", "Follow up a taskId or message a peer runId. Auto queues busy targets, steer corrects "
+              "an active turn. deliveryMode applies to tasks only. Use wait_agent_run for peers.",
+              {"taskId": ID, "runId": ID, "message": ID,
+               "mode": {"type": "string", "enum": ["auto", "queue", "steer"], "default": "auto"},
+               "deliveryMode": {"type": "string", "enum": ["sync", "async"], "default": "async"},
+               "timeoutMs": {"type": "integer", "minimum": 1000, "maximum": 45000, "default": 30000},
+               "outputSchema": {"type": "object"}, "artifactIds": {"type": "array", "items": ID}},
+              send_to_agent, ["message"]),
+        _tool("list_pending_requests", "Inspect your delegated questions and human-only approvals.",
+              {"taskId": ID, "runId": ID}, list_pending_requests),
+        _tool("respond_pending_request", "Answer a child question by exact question text with a label, label list "
+              "or free text. Never approve permissions.",
+              {"requestId": ID, "answers": {"type": "object", "additionalProperties": True},
+               "note": {"type": "string", "maxLength": 4000}}, respond_pending_request, ["requestId", "answers"]),
         _tool("task_status", "Inspect a delegated task after notification and acknowledge its result.",
               {"taskId": ID}, task_status, ["taskId"]),
         _tool("worktree_cleanup", "Remove a settled delegated checkout and keep its branch.",

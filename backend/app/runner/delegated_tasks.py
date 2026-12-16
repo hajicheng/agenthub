@@ -1,5 +1,6 @@
 import json
 from contextlib import nullcontext
+from pathlib import Path
 from sqlite3 import Connection, Row
 
 from app.db.client import db_read, db_tx
@@ -41,6 +42,15 @@ def _wake_content(db: Connection, item_id: str) -> tuple[str, int]:
             "to inspect their results.", len(ids))
 
 
+def latest_run(db: Connection, run_id: str) -> Row:
+    row = db.execute("SELECT * FROM agent_runs WHERE id=?", (run_id,)).fetchone()
+    while successor := db.execute("""SELECT * FROM agent_runs WHERE parent_queue_run_id=?
+            AND conversation_id=? AND agent_id=? ORDER BY rowid DESC LIMIT 1""",
+            (row["id"], row["conversation_id"], row["agent_id"])).fetchone():
+        row = successor
+    return row
+
+
 def settle_task(db: Connection, child_id: str, state: str, worktree_result: dict | None = None) -> tuple[str, int] | None:
     if worktree_result is not None:
         db.execute("UPDATE delegated_tasks SET worktree_result_json=? WHERE child_run_id=?",
@@ -55,15 +65,12 @@ def settle_task(db: Connection, child_id: str, state: str, worktree_result: dict
                (status, info["summary"][:4000], now_ms(), task["id"]))
     if task["mode"] == "sync" or task["delivery_status"] != "pending":
         return None
-    parent = task["parent_run_id"]
-    # A previous follow-up may already be executing when a slower sibling finishes.
-    while successor := db.execute("SELECT id FROM agent_runs WHERE parent_queue_run_id=?", (parent,)).fetchone():
-        parent = successor[0]
+    parent = latest_run(db, task["parent_run_id"])["id"]
     owner = db.execute("SELECT state FROM agent_runs WHERE id=?", (parent,)).fetchone()
     if not owner or owner[0] in ("aborted", "failed", "stopping"):
         db.execute("UPDATE delegated_tasks SET delivery_status='disposed' WHERE id=?", (task["id"],))
         return None
-    item = db.execute("""SELECT id FROM run_message_queue WHERE run_id=? AND mode='queue'
+    item = db.execute("""SELECT id FROM run_message_queue WHERE run_id=? AND mode='queue' AND request_id IS NULL
                          AND status IN ('queued','paused')""", (parent,)).fetchone()
     if not item:
         item = insert_queue_item(db, task["conversation_id"], parent, "queue", "", [], None)
@@ -166,10 +173,20 @@ def task_status(args: dict, ctx: ToolContext, *, cancel: bool = False) -> dict:
     if roots:
         from app.runner.agent_runner import agent_runner
         for run_id in roots:
+            from app.runner.delegated_question_reactor import DelegatedQuestionReactor
+            DelegatedQuestionReactor.withdraw(ctx.conversation_id, run=run_id)
             agent_runner.abort(run_id)
     for owner in owners:
         publish_queue(ctx.conversation_id, owner)
     return result
+
+
+_cleaning: set[str] = set()
+
+
+def check_checkout_available(path: str | None) -> None:
+    if path and (path in _cleaning or not Path(path).is_dir()):
+        raise ValueError("Worktree is being cleaned or has already been removed")
 
 
 async def cleanup_task(args: dict, ctx: ToolContext) -> dict:
@@ -177,17 +194,27 @@ async def cleanup_task(args: dict, ctx: ToolContext) -> dict:
         task = db.execute("SELECT * FROM delegated_tasks WHERE id=?", (args["taskId"],)).fetchone()
         if not task or not _owner(db, task, ctx):
             raise ValueError("Task not found for this parent run")
-        child = task["child_run_id"]
-        path = task_path(ctx.conversation_id, task["id"])
+        path = task_path(ctx.conversation_id, task["root_task_id"] or task["id"])
         if task["isolation"] != "worktree" or str(path) != task["worktree_path"]:
             raise ValueError("Task has no managed checkout")
         if task["status"] == "running" or not json.loads(task["worktree_result_json"] or "{}").get("commit"):
             raise ValueError("Wait for successful worktree collection before cleanup")
-        if db.execute("""SELECT 1 FROM background_tasks WHERE source_run_id=?
-                         AND status IN ('running','input_required')""", (child,)).fetchone():
+        runs = db.execute("""SELECT r.id,r.state FROM agent_runs r
+                             WHERE r.conversation_id=? AND r.worktree_path=?""",
+                          (ctx.conversation_id, str(path))).fetchall()
+        for run in runs:
+            scope = command_scopes.scopes.get(run["id"])
+            if run["state"] not in ("complete", "failed", "aborted") or (scope and (scope.processes or scope.external_processes)):
+                raise ValueError("A run still uses this checkout")
+        if db.execute("""SELECT 1 FROM background_tasks b JOIN agent_runs r ON r.id=b.source_run_id
+                         WHERE r.worktree_path=? AND b.status IN ('running','input_required')""", (str(path),)).fetchone():
             raise ValueError("Background tasks still use this checkout")
-    scope = command_scopes.scopes.get(child)
-    if scope and (scope.processes or scope.external_processes):
-        raise ValueError("Processes still use this checkout")
-    await worktrees.cleanup_path(str(path))
+    key = str(path)
+    if key in _cleaning:
+        raise ValueError("Cleanup already in progress")
+    _cleaning.add(key)
+    try:
+        await worktrees.cleanup_path(key)
+    finally:
+        _cleaning.discard(key)
     return {"taskId": task["id"], "branch": task["worktree_branch"], "cleaned": True}

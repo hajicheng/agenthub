@@ -22,7 +22,7 @@ from app.services.hitl_approval import authorize_tool
 from app.tools.registry import tool_registry
 from app.tools.types import OUTPUT_TOOL_NAMES, TASK_TOOL_NAMES, ToolContext, ToolResult
 
-TOOLS = [*OUTPUT_TOOL_NAMES, *TASK_TOOL_NAMES, "submit_output", "write_artifact", "read_artifact", "deploy_artifact", "deploy_workspace", "ask_user"]
+TOOLS = [*OUTPUT_TOOL_NAMES, *TASK_TOOL_NAMES, "send_to_agent", "submit_output", "write_artifact", "read_artifact", "deploy_artifact", "deploy_workspace", "ask_user"]
 
 
 class AgentHubLocalMcpServer:

@@ -98,6 +98,7 @@ interface AppState {
   pendingBashCommandsByConv: Record<string, PendingBashCommand[]>
 
   // ─── Agent ask_user 结构化问答等待队列（按 conversationId 分桶）─
+  agentAnswerByConv: Record<string, string>
   pendingQuestionsByConv: Record<string, PendingQuestion[]>
 
   // ─── 未读计数（流式响应到达时，非 active 会话 +1；切到该会话清零）
@@ -219,6 +220,7 @@ export const useAppStore = create<AppState>()(
     pendingAttachmentsByConv: {},
     pendingWritesByConv: {},
     pendingBashCommandsByConv: {},
+    agentAnswerByConv: {},
     pendingQuestionsByConv: {},
     runtimeQueueByConv: {},
     runtimeApprovalsByConv: {},
@@ -1097,6 +1099,7 @@ function applyEventDraft(s: AppState, event: StreamEvent): void {
           }
 
           case 'ask_user.resolved': {
+            if (event.answeredBy === 'agent') s.agentAnswerByConv[event.conversationId] = event.pendingId
             const list = s.pendingQuestionsByConv[event.conversationId]
             if (!list) return
             const next = list.filter((q) => q.id !== event.pendingId)

@@ -188,3 +188,45 @@ async def test_external_worker_uses_task_scope_and_sandbox(group, monkeypatch):
     assert inp.session_scope_key == "delegate:" + result["taskId"]
     assert inp.workspace_mode == "sandbox" and inp.sandbox_required and inp.approval_mode == "auto"
     assert {"worktree_cleanup", "submit_output"}.isdisjoint(inp.mcp_server.tools)
+
+
+async def test_follow_up_reuses_checkout_and_protects_active_run(group, monkeypatch):
+    client, url, events = group
+    repo = init_workspace(url.split("/")[-1])
+    await client.patch(url, json={"approvalMode": "full"})
+    release = asyncio.Event()
+
+    async def work(abort):
+        file = Path(worker.inputs[-1].workspace_path) / "a.txt"
+        if len(worker.inputs) == 1:
+            file.write_text("first")
+        else:
+            await release.wait()
+            file.write_text(file.read_text() + " second")
+
+    model, worker = install_adapters(monkeypatch, [[
+        {"agentId": "ag_pm", "task": "Edit", "isolation": "worktree"},
+    ], "Done", "Received"], work)
+    parent = (await send(client, url))["runIds"][0]
+    await next_event(events, "run.end", runId=parent)
+    owner = lead(url, parent)
+    first, = model.tool_results(1)
+    task = {"taskId": first["taskId"]}
+    execute = tool_registry.execute
+    follow = await execute("send_to_agent", {**task, "message": "Continue"}, owner)
+    assert follow.ok, follow.error
+    assert not (await execute("worktree_cleanup", task, owner)).ok
+    release.set()
+    await agent_runner.wait_for_phase(follow.value["targetRunId"])
+    next_task = {"taskId": follow.value["taskId"]}
+    status = (await execute("task_status", next_task, owner)).value
+    tree = status["worktree"]
+    assert status["status"] == "complete"
+    for field in ("path", "branch", "baseCommit"):
+        assert tree[field] == first["worktree"][field]
+    assert git(repo, "show", tree["commit"] + ":a.txt") == "first second"
+    with db_read() as db:
+        scopes = db.execute("SELECT delegate_scope FROM agent_runs WHERE worktree_path=?", (tree["path"],)).fetchall()
+    assert [r[0] for r in scopes] == ["delegate:" + first["taskId"]] * 2
+    assert (await execute("worktree_cleanup", next_task, owner)).ok
+    assert not (await execute("send_to_agent", {**task, "message": "Again"}, owner)).ok

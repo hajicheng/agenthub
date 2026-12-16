@@ -24,6 +24,7 @@ EMPTY_SETTINGS: dict[str, Any] = {
     "deploymentPublishDir": None,
     "deploymentPublicBaseUrl": None,
     "guardrailsConfig": None,
+    "allowCrossConversationWrite": False,
     "allowCrossConversationRead": True,
     "workflowAgentLimit": 3,
     "defaultWorkflowId": None,
@@ -69,6 +70,8 @@ def update_app_settings(patch: dict[str, Any]) -> dict[str, Any]:
         nxt["updatedAt"] = int(time.time() * 1000)
         if not isinstance(nxt["allowCrossConversationRead"], bool):
             raise ValueError("allowCrossConversationRead must be a boolean")
+        if not isinstance(nxt["allowCrossConversationWrite"], bool):
+            raise ValueError("allowCrossConversationWrite must be a boolean")
         limit = nxt["workflowAgentLimit"]
         if type(limit) is not int or not 1 <= limit <= 16:
             raise ValueError("Workflow agent limit must be an integer between 1 and 16")
@@ -87,8 +90,8 @@ def update_app_settings(patch: dict[str, Any]) -> dict[str, Any]:
                 id, anthropic_api_key, anthropic_base_url, openai_api_key,
                 deepseek_api_key, ark_api_key, companion_mode, mobile_device_token,
                 deployment_publish_enabled, deployment_publish_dir,
-                deployment_public_base_url, guardrails_config, workflow_agent_limit, default_workflow_id, allow_cross_conversation_read, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                deployment_public_base_url, guardrails_config, workflow_agent_limit, default_workflow_id, allow_cross_conversation_read, allow_cross_conversation_write, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 anthropic_api_key = excluded.anthropic_api_key,
                 anthropic_base_url = excluded.anthropic_base_url,
@@ -104,6 +107,7 @@ def update_app_settings(patch: dict[str, Any]) -> dict[str, Any]:
                 workflow_agent_limit = excluded.workflow_agent_limit,
                 default_workflow_id = excluded.default_workflow_id,
                 allow_cross_conversation_read = excluded.allow_cross_conversation_read,
+                allow_cross_conversation_write = excluded.allow_cross_conversation_write,
                 updated_at = excluded.updated_at""",
             (
                 SINGLETON_ID,
@@ -121,6 +125,7 @@ def update_app_settings(patch: dict[str, Any]) -> dict[str, Any]:
                 limit,
                 default_workflow,
                 nxt["allowCrossConversationRead"],
+                nxt["allowCrossConversationWrite"],
                 nxt["updatedAt"],
             ),
         )

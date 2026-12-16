@@ -61,6 +61,8 @@ def patch_queue(conversation_id: str, run_id: str, item_id: str, *, content: str
         ).fetchone()
         if not row:
             raise LookupError("Queue item not found")
+        if content is not None and row["agent_delivery_json"] and content != row["content"]:
+            raise ValueError("Agent messages cannot be edited after approval")
         status = {"cancel": "cancelled", "return": "returned"}.get(action, row["status"])
         conn.execute(
             "UPDATE run_message_queue SET content = COALESCE(?, content), status = ? WHERE id = ?",
@@ -106,7 +108,7 @@ def resolve_input_attachments(conn: sqlite3.Connection, conversation_id: str, id
 def persist_queued_message(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
     attachments = resolve_input_attachments(conn, row["conversation_id"], json.loads(row["attachments_json"]))
     message = persist_run_input(conn, row["conversation_id"], row["content"], attachments,
-                                role="system" if row["mode"] == "queue" else "user")
+                                role="system" if row["mode"] == "queue" or row["agent_delivery_json"] else "user")
     conn.execute("UPDATE run_message_queue SET status = 'consumed' WHERE id = ?", (row["id"],))
     return message
 

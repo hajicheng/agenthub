@@ -190,7 +190,7 @@ async def test_mcp_transport_and_run_scope():
         headers = {"Authorization": "Bearer " + server.token}
         result = await client.post(url, json=frame, headers=headers)
         tools = {tool["name"] for tool in result.json()["result"]["tools"]}
-        assert tools == {"list_agent_runs", "read_agent_output", "wait_agent_run",
+        assert tools == {"list_agent_runs", "read_agent_output", "wait_agent_run", "send_to_agent",
                          "write_artifact", "read_artifact", "ask_user", "deploy_artifact", "deploy_workspace"}
         scoped = AgentHubLocalMcpServer(ctx, None, lambda *args: None, has_output_schema=True)
         assert "submit_output" in scoped.tools

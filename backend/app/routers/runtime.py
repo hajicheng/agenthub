@@ -69,6 +69,8 @@ async def edit_queue(conv_id: str, run_id: str, item_id: str, body: QueuePatch) 
         patch_queue(conv_id, run_id, item_id, content=body.content, action=body.action, before_id=body.beforeId)
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     return {"items": list_queue(conv_id)}
 
 

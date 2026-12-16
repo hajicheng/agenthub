@@ -322,3 +322,7 @@ Conversation ─1:1─ Workspace
 
 
 Spec 19 的真暂停使用 `state='paused'`、`status='aborted'`、`stopReason='paused'` 表示当前执行切片已停止且可原地恢复；正常完成后清除回滚快照。后台任务使用独立的 `BackgroundTaskRecord`（详见 Spec 19 §6.2），归属于会话，生命周期独立于源 Run。
+
+## 委派追问链
+
+追问 Run 的 parentRunId 指向发起追问的父 Run，parentQueueRunId 指向上一轮子 Run。新任务以 rootTaskId 关联首次委派。已存在的工作目录、分支和外部会话作用域沿用首次委派。按 runId 发送的同级消息沿用目标上下文，不创建委派或完成唤醒关系。
