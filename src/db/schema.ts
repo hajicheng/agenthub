@@ -143,6 +143,7 @@ export interface AgentRunRow {
   pausedAt?: number | null
   error: string | null
   parentRunId: string | null
+  hasStructuredOutput?: boolean
   workflowNodeRunId?: string | null
   usage: RunUsage | null
   startedAt: number
@@ -177,6 +178,7 @@ export interface AppSettingsRow {
   deploymentPublishDir: string | null
   deploymentPublicBaseUrl: string | null
   guardrailsConfig?: GuardrailsConfig | null
+  allowCrossConversationRead?: boolean
   workflowAgentLimit?: number
   updatedAt: number
 }

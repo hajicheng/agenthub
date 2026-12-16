@@ -9,9 +9,10 @@ from typing import Annotated, Any, Literal, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from app.observability import trace_step
+from app.services.schema_validation import check_schema
 from app.services.event_bus import event_bus
 from app.services.pending_stores import pending_dispatch_plans
 
@@ -25,6 +26,16 @@ class DelegationRequest(BaseModel):
     agentId: NonEmptyText
     task: NonEmptyText
     artifactIds: list[NonEmptyText] = Field(default_factory=list)
+    mode: Literal["sync", "async"] = "sync"
+    timeoutMs: int = Field(default=45000, ge=1, le=45000)
+    outputSchema: dict[str, Any] | None = None
+
+    @field_validator("outputSchema")
+    @classmethod
+    def valid_schema(cls, value):
+        if value is not None:
+            check_schema(value)
+        return value
 
 
 class DelegationState(TypedDict, total=False):
@@ -103,6 +114,10 @@ async def execute(_state: DelegationState, runtime: Runtime[DelegationContext]) 
         return {"result": {"status": "aborted"}}
 
     child_run_id, child_task = ctx.start_child()
+    if ctx.request.mode == "async":
+        from app.runner.delegated_tasks import running_result
+
+        return {"result": running_result(child_run_id)}
     if ctx.wait_child:
         result = ctx.wait_child(child_run_id)
         if isawaitable(result):

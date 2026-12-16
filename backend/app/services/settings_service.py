@@ -24,6 +24,7 @@ EMPTY_SETTINGS: dict[str, Any] = {
     "deploymentPublishDir": None,
     "deploymentPublicBaseUrl": None,
     "guardrailsConfig": None,
+    "allowCrossConversationRead": True,
     "workflowAgentLimit": 3,
     "updatedAt": 0,
 }
@@ -56,6 +57,8 @@ def update_app_settings(patch: dict[str, Any]) -> dict[str, Any]:
             nxt[k] = _normalize(v)
     nxt["id"] = SINGLETON_ID
     nxt["updatedAt"] = int(time.time() * 1000)
+    if not isinstance(nxt["allowCrossConversationRead"], bool):
+        raise ValueError("allowCrossConversationRead must be a boolean")
     limit = nxt["workflowAgentLimit"]
     if type(limit) is not int or not 1 <= limit <= 16:
         raise ValueError("Workflow agent limit must be an integer between 1 and 16")
@@ -69,8 +72,8 @@ def update_app_settings(patch: dict[str, Any]) -> dict[str, Any]:
                 id, anthropic_api_key, anthropic_base_url, openai_api_key,
                 deepseek_api_key, ark_api_key, companion_mode, mobile_device_token,
                 deployment_publish_enabled, deployment_publish_dir,
-                deployment_public_base_url, guardrails_config, workflow_agent_limit, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                deployment_public_base_url, guardrails_config, workflow_agent_limit, allow_cross_conversation_read, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 anthropic_api_key = excluded.anthropic_api_key,
                 anthropic_base_url = excluded.anthropic_base_url,
@@ -84,6 +87,7 @@ def update_app_settings(patch: dict[str, Any]) -> dict[str, Any]:
                 deployment_public_base_url = excluded.deployment_public_base_url,
                 guardrails_config = excluded.guardrails_config,
                 workflow_agent_limit = excluded.workflow_agent_limit,
+                allow_cross_conversation_read = excluded.allow_cross_conversation_read,
                 updated_at = excluded.updated_at""",
             (
                 SINGLETON_ID,
@@ -99,6 +103,7 @@ def update_app_settings(patch: dict[str, Any]) -> dict[str, Any]:
                 nxt["deploymentPublicBaseUrl"],
                 json.dumps(nxt["guardrailsConfig"]) if nxt["guardrailsConfig"] is not None else None,
                 limit,
+                nxt["allowCrossConversationRead"],
                 nxt["updatedAt"],
             ),
         )

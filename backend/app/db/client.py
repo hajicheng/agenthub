@@ -73,16 +73,19 @@ def close_db() -> None:
             _conn = None
 
 
-def stored_trace_secrets() -> tuple[str, ...]:
+def stored_trace_secrets(db: sqlite3.Connection | None = None, *, min_env_length: int = 1) -> tuple[str, ...]:
     with _lock:
-        if _conn is None:
+        if db is None:
+            db = _conn
+        if db is None:
             return ()
-        app = _conn.execute("SELECT anthropic_api_key, openai_api_key, deepseek_api_key, ark_api_key, mobile_device_token FROM app_settings").fetchall()
-        agents = _conn.execute("SELECT api_key FROM agents WHERE api_key IS NOT NULL").fetchall()
-        providers = _conn.execute("SELECT api_key,env_json FROM provider_instances").fetchall()
+        app = db.execute("SELECT anthropic_api_key, openai_api_key, deepseek_api_key, ark_api_key, mobile_device_token FROM app_settings").fetchall()
+        agents = db.execute("SELECT api_key FROM agents WHERE api_key IS NOT NULL").fetchall()
+        providers = db.execute("SELECT api_key,env_json FROM provider_instances").fetchall()
         values = [value for row in (*app, *agents) for value in row]
         for key, env_json in providers:
-            values.extend([key, *parse_json(env_json, {}).values()])
+            values.append(key)
+            values.extend(v for v in parse_json(env_json, {}).values() if isinstance(v, str) and len(v) >= min_env_length)
         return tuple(value for value in values if isinstance(value, str) and value)
 
 
@@ -243,6 +246,7 @@ def row_to_run(row: sqlite3.Row) -> dict[str, Any]:
         "resumable": row["state"] == "paused" or (row["state"] == "interrupted" and bool(row["checkpoint_json"]) and row["stop_reason"] != "restart_limit"),
         "canRollback": bool(row["rollback_snapshot_json"]),
         "pausedAt": row["paused_at"],
+        "hasStructuredOutput": row["structured_output_json"] is not None,
         "workflowNodeRunId": row["request_id"].split(":", 1)[1] if (row["request_id"] or "").startswith("workflow:") else None,
     }
 
@@ -261,6 +265,7 @@ def row_to_settings(row: sqlite3.Row) -> dict[str, Any]:
         "deploymentPublishDir": row["deployment_publish_dir"],
         "deploymentPublicBaseUrl": row["deployment_public_base_url"],
         "guardrailsConfig": parse_json(row["guardrails_config"], None),
+        "allowCrossConversationRead": bool(row["allow_cross_conversation_read"]),
         "workflowAgentLimit": row["workflow_agent_limit"],
         "updatedAt": row["updated_at"],
     }

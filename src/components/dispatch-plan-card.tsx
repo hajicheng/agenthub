@@ -15,7 +15,8 @@ import { useAppStore, useChildMessages, type DispatchState } from '@/stores/app-
 
 const assignmentSchema = z.object({ agentId: z.string().min(1), task: z.string().min(1) })
 const resultSchema = z.object({
-  status: z.enum(['complete', 'failed', 'aborted', 'rejected', 'revision_requested']),
+  taskId: z.string().optional(),
+  status: z.enum(['running', 'complete', 'failed', 'aborted', 'rejected', 'revision_requested']),
   summary: z.string().optional(),
   error: z.string().nullish(),
   feedback: z.string().optional(),
@@ -35,31 +36,44 @@ const STATUS_LABELS = {
   revision_requested: '已退回修改',
 }
 
-export function getDelegationCall(parts: MessagePart[]) {
-  const call = parts.find((part) => part.type === 'tool_use' && part.toolName === 'delegate_task')
+export function getDelegationCall(parts: MessagePart[], callId?: string) {
+  const call = parts.find((part) => part.type === 'tool_use' && part.toolName === 'delegate_task' && (!callId || part.callId === callId))
   if (call?.type !== 'tool_use') return null
   const assignment = assignmentSchema.safeParse(call.args)
   return assignment.success ? { ...assignment.data, callId: call.callId } : null
 }
 
-function DispatchPlanCardImpl({ message, dispatch }: { message: MessageRow; dispatch: DispatchState | null }) {
-  const assignment = getDelegationCall(message.parts)
-  const task = dispatch?.plan[0] ?? (assignment ? { ...assignment, id: message.id } : undefined)
+function DispatchPlanCardImpl({ message, dispatch, callId, taskId }: {
+  message: MessageRow
+  dispatch: DispatchState | null
+  callId?: string
+  taskId?: string
+}) {
+  const assignment = getDelegationCall(message.parts, callId)
   const toolResult = message.parts.find(
     (part) => part.type === 'tool_result' && part.callId === assignment?.callId,
   )
   const parsed = resultSchema.safeParse(toolResult?.type === 'tool_result' ? toolResult.result : undefined)
   const result = parsed.data
   const parsedError = errorSchema.safeParse(toolResult?.type === 'tool_result' ? toolResult.result : undefined)
-  const error = result?.error ?? parsedError.data?.error ?? dispatch?.error
+  const id = result?.taskId ?? taskId ?? (dispatch?.taskStatus[message.id + '.' + callId] ? message.id + '.' + callId : message.id)
+  const task = dispatch?.plan.find((item) => item.id === id) ?? (assignment ? { ...assignment, id } : undefined)
+  const child = dispatch?.children?.[id]
+  const error = result?.error ?? parsedError.data?.error ?? child?.error ?? (!dispatch?.children ? dispatch?.error : undefined)
   const agent = useAppStore((store) => task ? store.agents[task.agentId] : undefined)
-  const childMessages = useChildMessages(message.conversationId, result?.childRunId ?? dispatch?.childRunId)
+  const childId = result?.childRunId ?? child?.runId ?? (!dispatch?.children ? dispatch?.childRunId : undefined)
+  const childMessages = useChildMessages(message.conversationId, childId)
+  const childRun = useAppStore((store) => childId ? store.runsByConv[message.conversationId]?.[childId] : undefined)
   const [busy, setBusy] = useState(false)
   const [reviewError, setReviewError] = useState<string | null>(null)
   if (!task) return null
 
   const pendingId = dispatch?.reviewStatus === 'pending' ? dispatch.pendingPlanId : undefined
-  const status = result?.status ??
+  const latest = childMessages.at(-1)?.status
+  const savedStatus = latest === 'error' ? 'failed' : latest === 'aborted' ? 'aborted' : latest === 'complete' ? 'complete' : 'running'
+  const status = (result?.status === 'running'
+    ? dispatch?.taskStatus[id] ?? (childRun?.status === 'running' ? 'running' : savedStatus)
+    : result?.status) ??
     (error ? 'failed' : undefined) ??
     (dispatch?.reviewStatus === 'rejected' || dispatch?.reviewStatus === 'revision_requested'
       ? dispatch.reviewStatus

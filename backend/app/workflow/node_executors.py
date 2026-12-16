@@ -3,7 +3,7 @@ import json
 import logging
 import re
 
-from jsonschema import Draft202012Validator
+from app.services.schema_validation import validation_error
 
 from app.db.client import db_read, db_tx, parse_json, row_to_message
 from app.ids import new_message_id
@@ -63,11 +63,8 @@ def schema_error(schema: dict, text: str):
         value = extract_json(text)
     except ValueError as exc:
         return str(exc), None
-    errors = sorted(Draft202012Validator(schema).iter_errors(value), key=lambda e: list(e.path))
-    if errors:
-        first = errors[0]
-        where = '/'.join(str(p) for p in first.path) or '(root)'
-        return f'{where}: {first.message}'[:500], None
+    if error := validation_error(schema, value):
+        return error[:500], None
     return None, value
 
 
@@ -84,10 +81,10 @@ def sum_usage(run_ids: list[str]) -> dict:
 
 
 async def _run_round(run: dict, attempt: dict, agent_id: str, prompt: str, budget: Budget, changed,
-                     round_key: str | None, run_ids: list[str]) -> str:
+                     round_key: str | None, run_ids: list[str], schema: dict | None) -> str:
     run_id = agent_runner.start_workflow_node(node_run_id=attempt['id'], agent_id=agent_id,
                                              conversation_id=run['conversation_id'], prompt=prompt,
-                                             round_key=round_key)
+                                             round_key=round_key, output_schema=schema)
     run_ids.append(run_id)  # recorded immediately so failed/timed-out rounds still count toward usage
     changed()
     loop = asyncio.get_running_loop()
@@ -139,11 +136,16 @@ async def execute_agent(run: dict, attempt: dict, node: Node, prompt: str, scope
     agent_id = agent_id or node.data.agentId
     budget = Budget(node.data.timeoutSeconds)
     run_ids = [] if run_ids is None else run_ids  # shared with the caller so fallback keeps the full bill
-    await _run_round(run, attempt, agent_id, prompt, budget, changed, round_prefix or None, run_ids)
-    text, artifact_ids = _collect(run_ids[-1])
     schema = node.data.outputSchema
+    await _run_round(run, attempt, agent_id, prompt, budget, changed, round_prefix or None, run_ids, schema)
+    text, artifact_ids = _collect(run_ids[-1])
     retries, value, error = 0, None, None
-    while schema:
+    while schema is not None:
+        with db_read() as db:
+            submitted = db.execute("SELECT structured_output_json FROM agent_runs WHERE id=?", (run_ids[-1],)).fetchone()
+        if submitted[0] is not None:
+            value = json.loads(submitted[0])
+            break
         error, value = schema_error(schema, text)
         if error is None:
             break
@@ -155,7 +157,7 @@ async def execute_agent(run: dict, attempt: dict, node: Node, prompt: str, scope
                       f'It did not satisfy the required JSON Schema. Problem: {error}\n'
                       f'Schema:\n{json.dumps(schema, ensure_ascii=False)}\n'
                       'Reply again with only the corrected JSON.')
-        await _run_round(run, attempt, agent_id, correction, budget, changed, f'{round_prefix}fix{retries}', run_ids)
+        await _run_round(run, attempt, agent_id, correction, budget, changed, f'{round_prefix}fix{retries}', run_ids, schema)
         text, more = _collect(run_ids[-1])
         artifact_ids += more
     with db_read() as db:
@@ -166,7 +168,7 @@ async def execute_agent(run: dict, attempt: dict, node: Node, prompt: str, scope
         with db_tx() as db:
             db.execute('UPDATE workflow_node_runs SET provider_session_id=? WHERE id=?', (session['id'], attempt['id']))
     result = {'text': text, 'artifactIds': list(dict.fromkeys(artifact_ids))}
-    if schema:
+    if schema is not None:
         result['json'] = value
         result['schemaRetries'] = retries
     else:

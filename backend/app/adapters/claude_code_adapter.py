@@ -68,7 +68,10 @@ class ClaudeCodeAdapter:
             raise ValueError("ANTHROPIC_API_KEY not set and agent has no apiKey")
         base_url = (inp.api_base_url or "").strip() or get_effective_anthropic_base_url()
         model_id = (inp.model_id or "").strip() or DEFAULT_CLAUDE_MODEL
-        tools = tool_registry.resolve(inp.tool_names or list(WORKSPACE_TOOL_NAMES), can_delegate=inp.delegate_task is not None)
+        names = inp.tool_names
+        if not names and inp.session_scope_key == "conversation":
+            names = list(WORKSPACE_TOOL_NAMES)
+        tools = tool_registry.resolve(names, can_delegate=inp.delegate_task is not None)
 
         async with AsyncAnthropic(api_key=api_key, base_url=base_url) as client:
             async def generate(messages: list[dict], allowed: bool, result: ModelTurn) -> AsyncIterator[tuple[str, str]]:

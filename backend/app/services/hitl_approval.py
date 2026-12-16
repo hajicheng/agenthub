@@ -4,6 +4,8 @@ import asyncio
 import json
 import os
 import re
+from contextlib import nullcontext
+from sqlite3 import Connection
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -396,22 +398,14 @@ def answer_question(conversation_id: str, signal_id: str, answers: dict, *, work
     return deliver_signal(conversation_id, signal_id, "ask_user", {"answers": answers}, workflow_request_id=workflow_request_id)
 
 
-def child_outcome(run_id: str) -> dict | None:
-    from app.services.conversation_context import extract_text_from_parts
+def child_outcome(run_id: str, db: Connection | None = None) -> dict | None:
+    from app.runner.delegated_tasks import child_result
 
-    with db_read() as conn:
-        run = conn.execute("SELECT status, error, stop_reason FROM agent_runs WHERE id = ?", (run_id,)).fetchone()
-        if not run or run["status"] == "running" or (run["status"] == "interrupted" and run["stop_reason"] != "restart_limit"):
+    with nullcontext(db) if db is not None else db_read() as conn:
+        run = conn.execute("SELECT state FROM agent_runs WHERE id=?", (run_id,)).fetchone()
+        if not run or run[0] not in ("complete", "aborted", "failed", "interrupted"):
             return None
-        messages = conn.execute(
-            "SELECT parts FROM messages WHERE run_id = ? AND status = 'complete' ORDER BY created_at, rowid", (run_id,),
-        ).fetchall()
-    groups = [parse_json(message["parts"], []) for message in messages]
-    return {"status": run["status"], "error": run["error"], "summary": next(
-        (text[:4000] for parts in reversed(groups) if (text := extract_text_from_parts(parts))), "",
-    ), "artifactIds": list(dict.fromkeys(
-        part["artifactId"] for parts in groups for part in parts if part["type"] == "artifact_ref"
-    ))}
+        return child_result(run_id, conn)
 
 
 def notify_child_settled(conversation_id: str, child_id: str, parent_id: str) -> None:

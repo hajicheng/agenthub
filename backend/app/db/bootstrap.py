@@ -4,7 +4,7 @@ import json
 import sqlite3
 
 from app.db.builtin_agents import get_builtin_agents
-from app.tools.types import WORKSPACE_TOOL_NAMES
+from app.tools.types import OUTPUT_TOOL_NAMES, TASK_TOOL_NAMES, WORKSPACE_TOOL_NAMES
 
 PROVIDER_SESSIONS_DDL = """CREATE TABLE IF NOT EXISTS provider_sessions (
         id TEXT PRIMARY KEY,
@@ -116,6 +116,24 @@ DDL: list[str] = [
         finished_at INTEGER
     )""",
     "CREATE INDEX IF NOT EXISTS idx_runs_parent ON agent_runs(parent_run_id)",
+    "CREATE INDEX IF NOT EXISTS idx_runs_conversation_started ON agent_runs(conversation_id, started_at)",
+    "CREATE INDEX IF NOT EXISTS idx_messages_run_created ON messages(run_id, created_at)",
+    """CREATE TABLE IF NOT EXISTS delegated_tasks (
+        id TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        parent_run_id TEXT NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
+        child_run_id TEXT NOT NULL UNIQUE REFERENCES agent_runs(id) ON DELETE CASCADE,
+        target_agent_id TEXT NOT NULL REFERENCES agents(id),
+        task_prompt TEXT NOT NULL,
+        mode TEXT NOT NULL DEFAULT 'async',
+        status TEXT NOT NULL DEFAULT 'running',
+        delivery_status TEXT NOT NULL DEFAULT 'pending',
+        result_summary TEXT,
+        wake_item_id TEXT,
+        created_at INTEGER NOT NULL,
+        finished_at INTEGER
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_delegated_tasks_parent ON delegated_tasks(parent_run_id, delivery_status)",
     """CREATE TABLE IF NOT EXISTS conversation_context_summaries (
         id TEXT PRIMARY KEY,
         conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -410,6 +428,7 @@ def bootstrap_database(conn: sqlite3.Connection) -> None:
     _safe_alter(conn, "ALTER TABLE agents ADD COLUMN provider_instance_id TEXT REFERENCES provider_instances(id) ON DELETE SET NULL")
     _safe_alter(conn, "ALTER TABLE agents ADD COLUMN provider_options_json TEXT NOT NULL DEFAULT '{}'")
 
+    _safe_alter(conn, "ALTER TABLE app_settings ADD COLUMN allow_cross_conversation_read INTEGER NOT NULL DEFAULT 1")
     _safe_alter(conn, "ALTER TABLE app_settings ADD COLUMN companion_mode TEXT NOT NULL DEFAULT 'off'")
     _safe_alter(conn, "ALTER TABLE app_settings ADD COLUMN mobile_device_token TEXT")
     _safe_alter(conn, "ALTER TABLE app_settings ADD COLUMN deployment_publish_enabled INTEGER NOT NULL DEFAULT 0")
@@ -433,6 +452,7 @@ def bootstrap_database(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE agent_runs ADD COLUMN state TEXT NOT NULL DEFAULT 'running'")
         conn.execute("UPDATE agent_runs SET state = status WHERE status != 'running'")
     for column in (
+        "output_schema_json TEXT", "structured_output_json TEXT",
         "stop_reason TEXT", "request_id TEXT", "checkpoint_json TEXT", "trace_context_json TEXT",
         "restart_count INTEGER NOT NULL DEFAULT 0", "wake_at INTEGER", "override_prompt TEXT",
         "parent_queue_run_id TEXT", "waiting_signal_key TEXT", "rollback_snapshot_json TEXT", "paused_at INTEGER",
@@ -499,6 +519,10 @@ def bootstrap_database(conn: sqlite3.Connection) -> None:
     for row in conn.execute("SELECT id, tool_names FROM agents WHERE is_builtin = 1").fetchall():
         tools = json.loads(row["tool_names"] if isinstance(row, sqlite3.Row) else row[1])
         additions = []
+        if "read_artifact" in tools:
+            additions.extend(OUTPUT_TOOL_NAMES)
+            if row[0] == "ag_orchestrator":
+                additions.extend(TASK_TOOL_NAMES)
         if "bash" in tools:
             additions.extend(("list_background_tasks", "cancel_background_task"))
         if "fs_read" in tools or "fs_list" in tools:

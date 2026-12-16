@@ -1,5 +1,7 @@
 import json
 import sys
+from http.client import HTTPConnection
+from urllib.parse import urlsplit
 from pathlib import Path
 
 
@@ -9,6 +11,21 @@ def emit(**frame):
 
 def update(session, **data):
     emit(method="session/update", params={"sessionId": session, "update": data})
+
+
+def call_tool(server, name, arguments):
+    url = urlsplit(server["url"])
+    assert url.hostname == "127.0.0.1"
+    headers = {item["name"]: item["value"] for item in server["headers"]}
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
+    connection = HTTPConnection(url.hostname, url.port, timeout=3)
+    try:
+        connection.request("POST", url.path, json.dumps(body), {**headers, "Content-Type": "application/json"})
+        result = json.load(connection.getresponse())["result"]
+        assert not result["isError"]
+        return json.loads(result["content"][0]["text"])
+    finally:
+        connection.close()
 
 
 session = "acp-replay"
@@ -31,13 +48,18 @@ for line in sys.stdin:
     elif method in ("session/new", "session/load"):
         cwd = Path(params["cwd"])
         if params["mcpServers"]:
-            assert params["mcpServers"][0]["url"].startswith("http://127.0.0.1:")
+            server = params["mcpServers"][0]
+            assert server["url"].startswith("http://127.0.0.1:")
         resumed = method == "session/load"
         if resumed:
             update(session, sessionUpdate="agent_message_chunk", content={"type": "text", "text": "old replay"})
         result = {"sessionId": session, "configOptions": [{"type": "select", "id": "model", "category": "model",
                     "currentValue": "fixture", "options": [{"value": "fixture", "name": "Fixture"}]}]}
     elif method == "session/prompt":
+        if resumed:
+            runs = call_tool(server, "list_agent_runs", {"states": ["complete"]})["runs"]
+            previous = call_tool(server, "read_agent_output", {"runId": runs[0]["runId"]})
+            assert previous["summary"] == "started"
         prompt_id = frame["id"]
         call = {"toolCallId": "tool1", "title": "Write", "status": "in_progress"}
         update(session, sessionUpdate="tool_call", **call)

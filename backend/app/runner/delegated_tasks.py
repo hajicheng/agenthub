@@ -1,0 +1,163 @@
+from contextlib import nullcontext
+from sqlite3 import Connection, Row
+
+from app.db.client import db_read, db_tx
+from app.runner.run_queue import insert_queue_item, now_ms, publish_queue
+from app.services.agent_output_service import READ_OUTPUT_MAX_BYTES, byte_size, extract_run_summary
+from app.tools.types import ToolContext
+
+NEXT = "Completion will wake this run. Do not poll task_status."
+
+
+def running_result(child_id: str, db: Connection | None = None) -> dict:
+    with nullcontext(db) if db is not None else db_read() as conn:
+        task = conn.execute("SELECT id FROM delegated_tasks WHERE child_run_id=?", (child_id,)).fetchone()
+    return {"taskId": task["id"], "childRunId": child_id, "status": "running", "next": NEXT}
+
+
+def _owner(db: Connection, task: Row, ctx: ToolContext) -> bool:
+    if task["conversation_id"] != ctx.conversation_id:
+        return False
+    run_id = ctx.run_id
+    while run_id:
+        run = db.execute("SELECT agent_id,parent_queue_run_id FROM agent_runs WHERE id=? AND conversation_id=?",
+                         (run_id, ctx.conversation_id)).fetchone()
+        if not run or run["agent_id"] != ctx.agent_id:
+            return False
+        if run_id == task["parent_run_id"]:
+            return True
+        run_id = run["parent_queue_run_id"]
+    return False
+
+
+def _wake_content(db: Connection, item_id: str) -> tuple[str, int]:
+    ids = [row[0] for row in db.execute("""SELECT id FROM delegated_tasks
+        WHERE wake_item_id=? AND delivery_status='queued' ORDER BY created_at,rowid""", (item_id,))]
+    return (f"Delegated task(s) {', '.join(ids)} finished. Call task_status or read_agent_output "
+            "to inspect their results.", len(ids))
+
+
+def settle_task(db: Connection, child_id: str, state: str) -> tuple[str, int] | None:
+    task = db.execute("SELECT * FROM delegated_tasks WHERE child_run_id=? AND status='running'",
+                      (child_id,)).fetchone()
+    if not task:
+        return None
+    info = extract_run_summary(child_id, db)
+    status = {"complete": "complete", "aborted": "cancelled"}.get(state, "failed")
+    db.execute("UPDATE delegated_tasks SET status=?,result_summary=?,finished_at=? WHERE id=?",
+               (status, info["summary"][:4000], now_ms(), task["id"]))
+    if task["mode"] == "sync" or task["delivery_status"] != "pending":
+        return None
+    parent = task["parent_run_id"]
+    # A previous follow-up may already be executing when a slower sibling finishes.
+    while successor := db.execute("SELECT id FROM agent_runs WHERE parent_queue_run_id=?", (parent,)).fetchone():
+        parent = successor[0]
+    owner = db.execute("SELECT state FROM agent_runs WHERE id=?", (parent,)).fetchone()
+    if not owner or owner[0] in ("aborted", "failed", "stopping"):
+        db.execute("UPDATE delegated_tasks SET delivery_status='disposed' WHERE id=?", (task["id"],))
+        return None
+    item = db.execute("""SELECT id FROM run_message_queue WHERE run_id=? AND mode='queue'
+                         AND status IN ('queued','paused')""", (parent,)).fetchone()
+    if not item:
+        item = insert_queue_item(db, task["conversation_id"], parent, "queue", "", [], None)
+    db.execute("UPDATE delegated_tasks SET delivery_status='queued',wake_item_id=? WHERE id=?",
+               (item["id"], task["id"]))
+    content, count = _wake_content(db, item["id"])
+    db.execute("UPDATE run_message_queue SET content=? WHERE id=?", (content, item["id"]))
+    return parent, count
+
+
+def _mark(db: Connection, task: Row, delivery: str) -> str | None:
+    db.execute("UPDATE delegated_tasks SET delivery_status=? WHERE id=?", (delivery, task["id"]))
+    if task["wake_item_id"]:
+        content, count = _wake_content(db, task["wake_item_id"])
+        changed = db.execute("""UPDATE run_message_queue SET content=?,
+            status=CASE WHEN ?=0 THEN 'cancelled' ELSE status END
+            WHERE id=? AND status IN ('queued','paused') RETURNING run_id""",
+            (content, count, task["wake_item_id"])).fetchone()
+        if changed:
+            return changed["run_id"]
+    return None
+
+
+def acknowledge_summary(info: dict, ctx: ToolContext) -> None:
+    if any(info.get(k) for k in ("textTruncated", "structuredOutputTruncated", "artifactsTruncated")):
+        return
+    with db_tx() as db:
+        task = db.execute("""SELECT * FROM delegated_tasks WHERE child_run_id=? AND status!='running'
+                             AND delivery_status IN ('pending','queued')""", (info["runId"],)).fetchone()
+        if not task or not _owner(db, task, ctx):
+            return
+        owner = _mark(db, task, "acknowledged")
+    if owner:
+        publish_queue(ctx.conversation_id, owner)
+
+
+def child_result(child_id: str, db: Connection | None = None) -> dict:
+    info = extract_run_summary(child_id, db)
+    result = {"summary": info["summary"][:4000], "error": info["error"], "status": info["state"],
+              "artifactIds": [a["id"] for a in info["artifacts"]]}
+    if len(info["summary"]) > 4000:
+        result["textTruncated"] = True
+    # Leave room for the taskId and childRunId added by the caller.
+    while byte_size(result) > READ_OUTPUT_MAX_BYTES - 1000:
+        if result["artifactIds"]:
+            result["artifactIds"] = result["artifactIds"][:len(result["artifactIds"]) // 2]
+            result["artifactIdsTruncated"] = True
+        else:
+            result["summary"] = result["summary"][:len(result["summary"]) // 2]
+            result["textTruncated"] = True
+    return result
+
+
+def _dispose_tree(db: Connection, task: Row) -> tuple[set[str], set[str]]:
+    tasks = db.execute("""WITH RECURSIVE tree(id) AS (
+        SELECT ? UNION SELECT d.id FROM tree JOIN delegated_tasks p ON p.id=tree.id
+        JOIN delegated_tasks d ON d.parent_run_id=p.child_run_id WHERE d.conversation_id=?
+    ) SELECT * FROM delegated_tasks WHERE id IN (SELECT id FROM tree)""",
+        (task["id"], task["conversation_id"])).fetchall()
+    owners, active = set(), set()
+    for entry in tasks:
+        if entry["status"] == "running":
+            active.add(entry["child_run_id"])
+            db.execute("UPDATE delegated_tasks SET status='cancelled',finished_at=? WHERE id=?",
+                       (now_ms(), entry["id"]))
+        if owner := _mark(db, entry, "disposed"):
+            owners.add(owner)
+    # AgentRunner.stop recursively aborts active children. Restart at gaps left by completed parents.
+    roots = {entry["child_run_id"] for entry in tasks
+             if entry["child_run_id"] in active and entry["parent_run_id"] not in active}
+    return owners, roots
+
+
+def task_status(args: dict, ctx: ToolContext, *, cancel: bool = False) -> dict:
+    owners, roots = set(), set()
+    with db_tx() as db:
+        task = db.execute("SELECT * FROM delegated_tasks WHERE id=?", (args["taskId"],)).fetchone()
+        if not task or not _owner(db, task, ctx):
+            raise ValueError("Task not found for this parent run")
+        child = task["child_run_id"]
+        if ctx.observation and task["wake_item_id"]:
+            count = db.execute("SELECT COUNT(*) FROM delegated_tasks WHERE wake_item_id=?",
+                               (task["wake_item_id"],)).fetchone()[0]
+            ctx.observation.extra_metadata["coalesced_task_count"] = count
+        running = task["status"] == "running"
+        if running and not cancel:
+            return running_result(child, db)
+        result = {"taskId": task["id"], "childRunId": child}
+        if not running:
+            result.update(child_result(child, db), status=task["status"])
+        if cancel:
+            owners, roots = _dispose_tree(db, task)
+            if running:
+                result["status"] = "cancelled"
+        elif task["delivery_status"] not in ("disposed", "acknowledged"):
+            if owner := _mark(db, task, "acknowledged"):
+                owners.add(owner)
+    if roots:
+        from app.runner.agent_runner import agent_runner
+        for run_id in roots:
+            agent_runner.abort(run_id)
+    for owner in owners:
+        publish_queue(ctx.conversation_id, owner)
+    return result

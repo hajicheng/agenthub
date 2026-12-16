@@ -32,7 +32,8 @@ const DispatchPlanCard = dynamic(
 
 const TIME_FORMATTER = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' })
 
-function findDelegationCallId(parts: MessagePart[]): string | null {
+function findDelegationCallIds(parts: MessagePart[]) {
+  const ids = new Set<string>()
   for (const part of parts) {
     if (part.type !== 'tool_use' || part.toolName !== 'delegate_task') continue
     const args = part.args
@@ -44,10 +45,10 @@ function findDelegationCallId(parts: MessagePart[]): string | null {
       typeof (args as Record<string, unknown>).task === 'string' &&
       ((args as Record<string, unknown>).task as string).length > 0
     ) {
-      return part.callId
+      ids.add(part.callId)
     }
   }
-  return null
+  return ids
 }
 
 function MessageItemImpl({
@@ -63,17 +64,17 @@ function MessageItemImpl({
   const dispatch = useAppStore((s) =>
     message.role === 'agent' ? selectDispatchForMessage(s, message.id) : null,
   )
-  const delegationCallId = useMemo(() => findDelegationCallId(message.parts), [message.parts])
+  const delegationCallIds = useMemo(() => findDelegationCallIds(message.parts), [message.parts])
   const visibleParts = useMemo(
     () =>
-      delegationCallId
+      delegationCallIds.size
         ? message.parts.filter(
             (part) =>
               (part.type !== 'tool_use' && part.type !== 'tool_result') ||
-              part.callId !== delegationCallId,
+              !delegationCallIds.has(part.callId),
           )
         : message.parts,
-    [delegationCallId, message.parts],
+    [delegationCallIds, message.parts],
   )
   const setReplyTarget = useAppStore((s) => s.setReplyTarget)
   const highlightMessage = useAppStore((s) => s.highlightMessage)
@@ -295,9 +296,12 @@ function MessageItemImpl({
                 conversationId={message.conversationId}
                 isStreaming={message.status === 'streaming'}
               />
-              {(dispatch !== null || delegationCallId !== null) && (
-                <DispatchPlanCard message={message} dispatch={dispatch} />
-              )}
+              {Array.from(delegationCallIds, (callId) => (
+                <DispatchPlanCard key={callId} message={message} dispatch={dispatch} callId={callId} />
+              ))}
+              {!delegationCallIds.size && dispatch?.plan.map((task) => (
+                <DispatchPlanCard key={task.id} message={message} dispatch={dispatch} taskId={task.id} />
+              ))}
             </>
           )}
         </div>

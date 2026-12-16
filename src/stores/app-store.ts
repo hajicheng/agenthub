@@ -29,6 +29,7 @@ export type SidebarMode = 'conversations' | 'artifacts' | 'agents' | 'orchestrat
 export interface DispatchState {
   conversationId: string
   childRunId?: string
+  children?: Record<string, { runId?: string; error?: string }>
   error?: string
   runId: string                                    // Orchestrator 的 runId
   messageId: string                                // 触发 plan 的 Orchestrator message id
@@ -772,6 +773,12 @@ function applyEventDraft(s: AppState, event: StreamEvent): void {
             return
           }
 
+          case 'run.output_submitted': {
+            const run = s.runsByConv[event.conversationId]?.[event.runId]
+            if (run) run.hasStructuredOutput = true
+            return
+          }
+
           case 'run.state': {
             const run = s.runsByConv[event.conversationId]?.[event.runId]
             if (run) {
@@ -1005,6 +1012,14 @@ function applyEventDraft(s: AppState, event: StreamEvent): void {
           case 'dispatch.plan': {
             const key = event.messageId ?? event.runId
             const existing = s.dispatches[key]
+            if (event.messageId && existing?.reviewStatus === 'approved' && existing.runId === event.runId) {
+              for (const task of event.plan) {
+                if (existing.taskStatus[task.id]) continue
+                existing.plan.push(task)
+                existing.taskStatus[task.id] = 'pending'
+              }
+              return
+            }
             const taskStatus: DispatchState['taskStatus'] = {}
             for (const task of event.plan) taskStatus[task.id] = 'pending'
             s.dispatches[key] = {
@@ -1022,6 +1037,8 @@ function applyEventDraft(s: AppState, event: StreamEvent): void {
           case 'dispatch.start': {
             const dispatch = s.dispatches[event.messageId ?? event.parentRunId]
             if (!dispatch) return
+            dispatch.children ??= {}
+            dispatch.children[event.taskId] = { runId: event.childRunId }
             dispatch.taskStatus[event.taskId] = 'running'
             dispatch.childRunId = event.childRunId
             return
@@ -1030,6 +1047,8 @@ function applyEventDraft(s: AppState, event: StreamEvent): void {
           case 'dispatch.end': {
             const dispatch = s.dispatches[event.messageId ?? event.parentRunId]
             if (!dispatch) return
+            dispatch.children ??= {}
+            dispatch.children[event.taskId] = { runId: event.childRunId, error: event.error }
             dispatch.taskStatus[event.taskId] = event.status
             dispatch.childRunId = event.childRunId
             dispatch.error = event.error

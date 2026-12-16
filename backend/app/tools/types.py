@@ -8,7 +8,10 @@ if TYPE_CHECKING:
     from app.observability import Observation
 
 
+OUTPUT_TOOL_NAMES = ("list_agent_runs", "read_agent_output", "wait_agent_run")
+TASK_TOOL_NAMES = ("task_status", "task_cancel")
 WORKSPACE_TOOL_NAMES = (
+    *OUTPUT_TOOL_NAMES, *TASK_TOOL_NAMES, "submit_output",
     "write_artifact", "read_artifact", "deploy_artifact", "deploy_workspace",
     "read_attachment", "fs_list", "fs_read", "fs_glob", "fs_grep", "fs_write", "bash", "ask_user",
     "list_background_tasks", "cancel_background_task",

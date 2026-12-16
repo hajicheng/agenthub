@@ -25,7 +25,8 @@ from app.services.pending_stores import pending_questions, pending_writes
 from app.services.platform import IS_WINDOWS
 from app.services.security import find_banned_pattern, sandbox_command_error
 from app.services.workspace_utils import assert_path_within_workspace, get_effective_cwd
-from app.tools.types import ToolContext, ToolDefinition, ToolResult
+from app.tools.output_tools import output_tools
+from app.tools.types import TASK_TOOL_NAMES, ToolContext, ToolDefinition, ToolResult
 
 async def _write_artifact_handler(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     art_type = str(args.get("type") or "").strip()
@@ -303,8 +304,10 @@ async def _delegate_task_handler(args: dict[str, Any], ctx: ToolContext) -> Tool
     delegate = ctx.delegate_task
     if delegate is None or ctx.message_id is None:
         return ToolResult(ok=False, error="Only the lead can delegate, once per model response.")
-    ctx.delegate_task = None
-    return await delegate(args, ctx.message_id)
+    dispatch = ctx.message_id
+    if ctx.call_id:
+        dispatch += "." + ctx.call_id
+    return await delegate(args, dispatch)
 
 
 async def _ask_user_handler(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
@@ -508,12 +511,15 @@ class ToolRegistry:
             ),
             ToolDefinition(
                 name="delegate_task",
-                description="Request approval and run one worker task. Wait for its result before deciding the next assignment.",
+                description="Delegate one worker assignment. Default sync waits up to 45s. Use async for independent parallel tasks.",
                 parameters={
                     "type": "object",
                     "properties": {
                         "agentId": {"type": "string", "description": "ID of an available worker in this conversation"},
                         "task": {"type": "string", "description": "Self-contained assignment, including expected outcomes"},
+                        "mode": {"type": "string", "enum": ["sync", "async"], "default": "sync"},
+                        "timeoutMs": {"type": "integer", "minimum": 1, "maximum": 45000, "default": 45000},
+                        "outputSchema": {"type": "object", "description": "Draft 2020-12 schema for submit_output"},
                         "artifactIds": {"type": "array", "items": {"type": "string"}, "description": "Conversation artifacts the worker should use"},
                     },
                     "required": ["agentId", "task"],
@@ -584,11 +590,13 @@ class ToolRegistry:
                 replay_policy="safe",
             ),
         ]
+        defs.extend(output_tools())
         for d in defs:
             self._tools[d.name] = d
 
     def resolve(self, names: list[str], *, can_delegate: bool = False) -> list[ToolDefinition]:
-        tools = [self._tools[name] for name in names if name in self._tools and name != "delegate_task"]
+        tools = [self._tools[name] for name in names if name in self._tools and name != "delegate_task"
+                 and (can_delegate or name not in TASK_TOOL_NAMES)]
         if can_delegate:
             tools.append(self._tools["delegate_task"])
         return tools

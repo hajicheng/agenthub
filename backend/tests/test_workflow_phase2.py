@@ -127,6 +127,32 @@ def test_invalid_json_is_corrected_on_the_same_thread_then_stats_are_reported(cl
     assert snapshot['activeRun']['stats']['durationMs'] >= output['durationMs']
 
 
+def test_workflow_prefers_validated_submission_to_free_text(client, monkeypatch):
+    from app.tools.registry import tool_registry
+    from app.tools.types import ToolContext
+
+    original = MockAdapter.stream
+
+    async def submit(self, inp, aborted):
+        assert "submit_output" in inp.tool_names and "submit_output" in inp.prompt
+        ctx = ToolContext(inp.conversation_id, inp.workspace_path, inp.agent_id, inp.run_id, aborted)
+        result = await tool_registry.execute("submit_output", {"output": {"n": 19}}, ctx)
+        assert result.ok
+        async for event in original(self, inp, aborted):
+            yield event
+
+    monkeypatch.setattr(MockAdapter, "stream", submit)
+    reply_with(monkeypatch, lambda _: "Finished.")
+    workflow = "wf-submission"
+    client.post("/api/workflows", json={"id": workflow, "name": "Submit", "nodes": [
+        node("s", "start"), node("w", "agent", agentId="ag_frontend", allowTools=True, outputSchema=SCHEMA),
+        node("o", "output")], "edges": [edge("s", "w"), edge("w", "o")]})
+    run = client.post(f"/api/workflows/{workflow}/runs", json={"idempotencyKey": "submit"}).json()["runId"]
+    snapshot = wait_for_run(client, workflow, run, "completed")
+    output = json.loads(next(row["output_json"] for row in snapshot["nodeRuns"] if row["node_id"] == "w"))
+    assert output["json"] == {"n": 19} and output["schemaRetries"] == 0
+
+
 def test_schema_failure_stops_after_two_corrections(client, monkeypatch):
     calls = []
     reply_with(monkeypatch, lambda prompt: calls.append(prompt) or 'never json')

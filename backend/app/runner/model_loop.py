@@ -166,10 +166,11 @@ async def run_model_loop(
             if abort_event.is_set():
                 return
             call_id, name, args = call["id"], call["name"], call["args"]
-            can_delegate = not delegated and turn_ctx.delegate_task is not None
+            recorded_args = call.get("approvedArgs", args)
+            async_call = isinstance(recorded_args, dict) and recorded_args.get("mode") == "async"
+            can_delegate = turn_ctx.delegate_task is not None and (not delegated or async_call)
             if name == "delegate_task":
                 delegated = True
-            recorded_args = call.get("approvedArgs", args)
             step_id = f"tool:{batch['turn']}:{pos}"
             turn_ctx.step_id = step_id
             turn_ctx.call_id = call_id

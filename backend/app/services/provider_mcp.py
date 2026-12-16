@@ -16,12 +16,13 @@ from app.db.client import db_read, db_tx
 from app.observability import trace_step
 from app.runner.durable_runtime import DurableRuntime, RunSuspended
 from app.runner.run_queue import publish
+from app.services.agent_output_service import protect_mcp_token
 from app.services.artifact_service import get_artifact
 from app.services.hitl_approval import authorize_tool
 from app.tools.registry import tool_registry
-from app.tools.types import ToolContext, ToolResult
+from app.tools.types import OUTPUT_TOOL_NAMES, TASK_TOOL_NAMES, ToolContext, ToolResult
 
-TOOLS = ["write_artifact", "read_artifact", "deploy_artifact", "deploy_workspace", "ask_user"]
+TOOLS = [*OUTPUT_TOOL_NAMES, *TASK_TOOL_NAMES, "submit_output", "write_artifact", "read_artifact", "deploy_artifact", "deploy_workspace", "ask_user"]
 
 
 class AgentHubLocalMcpServer:
@@ -129,7 +130,7 @@ class AgentHubLocalMcpServer:
             finally:
                 active.discard(asyncio.current_task())
 
-        with socket.socket() as sock:
+        with socket.socket() as sock, protect_mcp_token(self.token):
             sock.bind(("127.0.0.1", 0))
             sock.listen()
             port = sock.getsockname()[1]

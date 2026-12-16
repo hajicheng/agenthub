@@ -105,12 +105,14 @@ def resolve_input_attachments(conn: sqlite3.Connection, conversation_id: str, id
 
 def persist_queued_message(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
     attachments = resolve_input_attachments(conn, row["conversation_id"], json.loads(row["attachments_json"]))
-    message = persist_run_input(conn, row["conversation_id"], row["content"], attachments)
+    message = persist_run_input(conn, row["conversation_id"], row["content"], attachments,
+                                role="system" if row["mode"] == "queue" else "user")
     conn.execute("UPDATE run_message_queue SET status = 'consumed' WHERE id = ?", (row["id"],))
     return message
 
 
-def persist_run_input(conn: sqlite3.Connection, conversation_id: str, content: str, attachments: list[sqlite3.Row]) -> dict:
+def persist_run_input(conn: sqlite3.Connection, conversation_id: str, content: str, attachments: list[sqlite3.Row],
+                      *, role: str = "user") -> dict:
     parts = [{"type": "text", "content": content}] if content else []
     for attachment in attachments:
         parts.append({
@@ -122,8 +124,8 @@ def persist_run_input(conn: sqlite3.Connection, conversation_id: str, content: s
     now = now_ms()
     conn.execute(
         """INSERT INTO messages (id, conversation_id, role, parts, status, created_at)
-           VALUES (?, ?, 'user', ?, 'complete', ?)""",
-        (mid, conversation_id, json.dumps(parts, ensure_ascii=False), now),
+           VALUES (?, ?, ?, ?, 'complete', ?)""",
+        (mid, conversation_id, role, json.dumps(parts, ensure_ascii=False), now),
     )
     conn.execute("UPDATE conversations SET updated_at = ? WHERE id = ?", (now, conversation_id))
     return row_to_message(conn.execute("SELECT * FROM messages WHERE id = ?", (mid,)).fetchone())

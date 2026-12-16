@@ -99,6 +99,20 @@ function agentMessage(id: string, runId: string, createdAt: number): MessageRow 
 }
 
 describe('app-store dispatch plan binding', () => {
+  it('keeps parallel tasks on one message independent when the second finishes first', () => {
+    const { applyEvent } = useAppStore.getState()
+    const base = { conversationId: 'conv_1', timestamp: 1, messageId: 'm1' }
+    for (const id of ['a', 'b']) {
+      applyEvent({ ...base, type: 'dispatch.plan', runId: 'lead', plan: [{ ...PLAN[0], id }] })
+      applyEvent({ ...base, type: 'dispatch.start', parentRunId: 'lead', taskId: id, childRunId: id, agentId: 'ag_frontend' })
+    }
+    applyEvent({ ...base, type: 'dispatch.end', parentRunId: 'lead', taskId: 'b', childRunId: 'b', status: 'failed', error: 'failure' })
+    const dispatch = selectDispatchForMessage(useAppStore.getState(), 'm1')
+    expect(dispatch?.taskStatus).toEqual({ a: 'running', b: 'failed' })
+    expect(dispatch?.children?.a).toEqual({ runId: 'a' })
+    expect(dispatch?.children?.b?.error).toBe('failure')
+  })
+
   beforeEach(() => {
     resetStore()
   })

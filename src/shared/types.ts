@@ -531,7 +531,7 @@ export interface QueuedRunInput {
   id: string
   conversationId: string
   runId: string
-  mode: QueueMode
+  mode: QueueMode | 'queue'
   content: string
   attachmentIds: string[]
   requestId: string | null
@@ -641,6 +641,7 @@ export type StreamEvent =
     | { type: 'run.start'; runId: string; agentId: string; triggerMessageId: string; parentRunId?: string; workflowNodeRunId?: string }
     | { type: 'run.end'; runId: string; status: 'complete' | 'failed' | 'aborted' | 'interrupted'; error?: string; stopReason?: RunStopReason }
     | { type: 'run.guardrail'; runId: string; kind: GuardrailKind; detail: string }
+    | { type: 'run.output_submitted'; runId: string }
     | { type: 'run.state'; runId: string; state: RunState; phase?: RunPhase; wakeAt?: number; restartCount?: number; canRollback?: boolean }
     | { type: 'tool.output.delta'; runId: string; messageId: string; callId: string; stream: 'stdout' | 'stderr'; chunk: string; elapsedMs: number; truncated?: boolean }
     | { type: 'conversation.updated'; title?: string; workflowId?: string | null }

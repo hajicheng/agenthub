@@ -234,8 +234,9 @@ class DurableRuntime:
             if tool_name == "delegate_task":
                 with db_read() as conn:
                     child = conn.execute(
-                        "SELECT 1 FROM agent_runs WHERE conversation_id = ? AND request_id = ?",
-                        (self.conversation_id, f"delegate:{self.run_id}:{message_id}"),
+                        "SELECT 1 FROM agent_runs WHERE conversation_id = ? AND request_id IN (?,?)",
+                        (self.conversation_id, f"delegate:{self.run_id}:{message_id}",
+                         f"delegate:{self.run_id}:{message_id}.{call_id}"),
                     ).fetchone()
                 if child:
                     return None
@@ -285,7 +286,7 @@ class DurableRuntime:
             if kind == "child_run_settled":
                 from app.services.hitl_approval import child_outcome
 
-                if result := child_outcome(request["childRunId"]):
+                if result := child_outcome(request["childRunId"], conn):
                     conn.execute(
                         "UPDATE run_signals SET status = 'delivered', payload_json = ?, delivered_at = ? WHERE id = ?",
                         (json.dumps(result, ensure_ascii=False), created, signal_id),
