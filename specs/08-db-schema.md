@@ -306,7 +306,7 @@ agents ──(no cascade)──── messages.agent_id
                           artifacts.created_by_agent_id
                           agent_runs.agent_id
 
-app_settings ──(独立，无外键)── 单行表，与任何业务表都无 FK 关系
+app_settings.default_workflow_id ──(N:1, ON DELETE SET NULL)── workflows.id
 ```
 
 **为什么 agents 不 cascade**：删除 agent 不应抹掉历史消息/产物（用户期望「已停用 agent」的灰态保留记录）。前端展示时检测 `agentId` 找不到 → 渲染 stub。
@@ -367,3 +367,5 @@ FastAPI 启动时迁移 `provider_instances`、`provider_sessions` 以及 agents
 ## 工作流持久化
 
 后端使用 SQLite bootstrap 创建 Spec 24 定义的 `workflows`（含 `webhook_token`、`last_scheduled_at`）、`workflow_runs`（含 `parent_workflow_run_id`）与 `workflow_node_runs`（含 `worktree_path`、`gate_json`）。`conversations.workflow_id` 可为空，删除工作流时清除会话绑定。`provider_sessions` 的唯一键包含 `session_scope_key`，旧有绑定迁移至 `conversation`。`app_settings.workflow_agent_limit` 保存 Agent 并发上限，默认 3。`run_signals.workflow_request_id` 保存画布审批回应的唯一幂等键。
+
+`app_settings.default_workflow_id` 保存可选的全局默认工作流。删除对应工作流时，SQLite 通过 `ON DELETE SET NULL` 清除引用。
