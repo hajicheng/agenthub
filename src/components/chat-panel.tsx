@@ -1,17 +1,27 @@
 'use client'
 
-import { AlertTriangle, FilePenLine, FolderOpen, FolderTree, Layers, Menu, MessagesSquare, PanelLeftOpen, UserPlus, X } from 'lucide-react'
+import {
+  FilePenLine,
+  FolderGit2,
+  FolderTree,
+  Layers,
+  Menu,
+  MessagesSquare,
+  PanelLeftOpen,
+  Plus,
+  X,
+} from 'lucide-react'
 import dynamic from 'next/dynamic'
-import { memo, useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { AgentInfoPopover } from '@/components/agent-info-popover'
-import { AskUserQuestionDialog } from '@/components/ask-user-question-dialog'
-import { ConversationOutline } from '@/components/conversation-outline'
-import { ConversationWorkflow } from '@/components/workflow/conversation-workflow'
-import { PendingBashCommandsPanel } from '@/components/pending-bash-commands-panel'
-import { PendingWritesPanel, diffTabPendingId, isDiffTabId } from '@/components/pending-writes-panel'
+import { BackgroundTasksDrawer } from '@/components/background-tasks-drawer'
+import { ConversationDetailsPopover } from '@/components/chat/header/ConversationDetailsPopover'
+import { EmptyConversationHeroHeader, EmptyConversationPrompts } from '@/components/chat/timeline/EmptyConversationHero'
+import { MessageInput } from '@/components/message-input'
+import { MessageList } from '@/components/message-list'
+import { diffTabPendingId, isDiffTabId } from '@/components/pending-writes-panel'
 import { PinnedMessagesBar } from '@/components/pinned-messages-bar'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -20,13 +30,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { MessageInput } from '@/components/message-input'
-import { MessageList } from '@/components/message-list'
-import { BackgroundTasksDrawer } from '@/components/background-tasks-drawer'
-import { RuntimeNotices, RuntimePolicyControls } from '@/components/RuntimeControls'
-import { UsageBadge } from '@/components/usage-badge'
+import { ConversationWorkflow } from '@/components/workflow/conversation-workflow'
 import type { AgentRow } from '@/db/schema'
-import { fetchPendingDispatchPlans, fetchRuntimeSnapshot } from '@/lib/api'
+import { fetchPendingDispatchPlans, fetchRuntimeSnapshot, renameConversation } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import {
   useActiveConversation,
@@ -57,6 +63,11 @@ const PendingWriteDiffTab = dynamic(
   { ssr: false },
 )
 
+function workspaceDirName(boundPath: string): string {
+  const parts = boundPath.replace(/[/\\]+$/, '').split(/[/\\]/)
+  return parts[parts.length - 1] || boundPath
+}
+
 export function ChatPanel() {
   const conv = useActiveConversation()
   const agents = useAppStore((s) => s.agents)
@@ -69,6 +80,7 @@ export function ChatPanel() {
   const setMobileSidebarOpen = useAppStore((s) => s.setMobileSidebarOpen)
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed)
   const setSidebarCollapsed = useAppStore((s) => s.setSidebarCollapsed)
+  const upsertConversation = useAppStore((s) => s.upsertConversation)
   const setPendingDispatchPlansForConversation = useAppStore(
     (s) => s.setPendingDispatchPlansForConversation,
   )
@@ -79,15 +91,39 @@ export function ChatPanel() {
   const conversationId = conv?.id
   const setRuntimeSnapshot = useAppStore((s) => s.setRuntimeSnapshot)
 
+  const artifactCount = useAppStore((s) => {
+    if (!conversationId) return 0
+    let count = 0
+    for (const artifact of Object.values(s.artifacts)) {
+      if (artifact.conversationId === conversationId) count++
+    }
+    return count
+  })
+  const conversationMessageIds = useAppStore((s) => (conversationId ? s.messageIdsByConv[conversationId] : undefined))
+  const isConfirmedEmpty = conversationMessageIds !== undefined && conversationMessageIds.length === 0
+
   const openFiles = useOpenFiles(conv?.id ?? '')
   const activeTab = useActiveTab(conv?.id ?? '')
+  const showingChat = activeTab === 'chat' || !openFiles.includes(activeTab)
+  const chatBody = useRef<HTMLDivElement>(null)
+  const composerStack = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const body = chatBody.current
+    const stack = composerStack.current
+    if (!body || !stack) return
+    const measure = () => body.style.setProperty('--composer-inset', stack.offsetHeight + 'px')
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(stack, { box: 'border-box' })
+    return () => observer.disconnect()
+  }, [conversationId, showingChat])
+
   const pendingWrites = usePendingWrites(conv?.id ?? null)
   const pendingById = useMemo(
     () => new Map(pendingWrites.map((p) => [p.id, p])),
     [pendingWrites],
   )
 
-  // Pending 被 resolve（其他客户端 / SSE 移除）后，关闭对应的 diff tab —— 即使该 tab 当前在后台
   useEffect(() => {
     if (!conv) return
     for (const tabId of openFiles) {
@@ -165,7 +201,7 @@ export function ChatPanel() {
   const participantAgents = conv.agentIds.map((id) => agents[id]).filter(Boolean)
 
   return (
-    <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-sidebar">
+    <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-sidebar">
       <header
         className={cn(
           'drag-region flex h-[var(--workspace-topbar-height)] shrink-0 items-center gap-3 overflow-hidden bg-sidebar pr-36',
@@ -177,7 +213,7 @@ export function ChatPanel() {
             <Button
               size="icon-sm"
               variant="ghost"
-              className="group hidden shrink-0 text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground md:inline-flex"
+              className="group hidden size-8 shrink-0 text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground md:inline-flex"
               onClick={() => setSidebarCollapsed(false)}
               aria-label="展开侧边栏"
               title="展开"
@@ -187,80 +223,91 @@ export function ChatPanel() {
               </span>
             </Button>
           )}
-          {/* 移动端汉堡按钮：打开 sidebar 抽屉 */}
           <Button
             size="icon-sm"
             variant="ghost"
             onClick={() => setMobileSidebarOpen(true)}
             title="打开会话列表"
-            className="md:hidden"
+            className="size-8 md:hidden"
           >
             <Menu className="size-4" />
           </Button>
-          <ParticipantStack agents={participantAgents} />
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5">
-              <span className="min-w-0 truncate text-sm font-medium">{conv.title}</span>
-              {conv.workspaceMode === 'local' && conv.workspaceBoundPath && (
-                <span
-                  title={`本地工作目录：${conv.workspaceBoundPath}`}
-                  className="inline-flex shrink-0 items-center gap-1 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-300"
-                >
-                  <AlertTriangle className="size-2.5" />
-                  本地
+          <ParticipantStack
+            agents={participantAgents}
+            showAdd={conv.mode === 'group'}
+            onAdd={() => setAddOpen(true)}
+          />
+          <EditableTitle
+            key={conv.id}
+            title={conv.title}
+            subtitle={`${conv.mode === 'single' ? '单聊' : '群聊'} · ${participantAgents.length} 位 Agent · 双击重命名`}
+            onRename={async (nextTitle) => {
+              const updated = await renameConversation(conv.id, nextTitle)
+              upsertConversation(updated)
+            }}
+          />
+          {conv.workspaceMode === 'local' && conv.workspaceBoundPath && (
+            <span
+              title={`本地工作目录：${conv.workspaceBoundPath}`}
+              className="hidden shrink-0 items-center gap-1 rounded-full border border-border/80 bg-muted/60 px-2 py-0.5 text-[11px] text-muted-foreground sm:inline-flex"
+            >
+              <FolderGit2 className="size-3 shrink-0" />
+              <span className="max-w-28 truncate font-mono">local · {workspaceDirName(conv.workspaceBoundPath)}</span>
+            </span>
+          )}
+        </div>
+
+        <div className="no-drag flex shrink-0 items-center gap-1.5">
+          <BackgroundTasksDrawer key={`background-${conv.id}`} conversationId={conv.id} />
+
+          {/* 右侧工作面板切换组（文件树 / 产物库） */}
+          <div className="flex h-8 items-center rounded-lg border border-border/70 bg-muted/40 p-0.5">
+            <Button
+              size="icon-xs"
+              variant={fileExplorerOpen ? 'secondary' : 'ghost'}
+              onClick={() => setFileExplorerOpen(!fileExplorerOpen)}
+              title={fileExplorerOpen ? '关闭文件树' : '打开文件树'}
+              className="size-7 rounded-md"
+            >
+              <FolderTree className="size-3.5" />
+            </Button>
+            <Button
+              size="xs"
+              variant={artifactsOpen || previewArtifactId ? 'secondary' : 'ghost'}
+              onClick={() => setArtifactsOpen(true)}
+              title="本会话产物库"
+              className="h-7 gap-1 rounded-md px-1.5"
+            >
+              <Layers className="size-3.5" />
+              {artifactCount > 0 && (
+                <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
+                  {artifactCount}
                 </span>
               )}
-            </div>
-            <div className="truncate text-xs text-muted-foreground">
-              {conv.mode === 'single' ? '单聊' : '群聊'} · {participantAgents.length} 位 Agent
-            </div>
+            </Button>
           </div>
-        </div>
-        <div className="no-drag flex min-w-0 max-w-[65%] shrink-0 items-center gap-1 overflow-x-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          <BackgroundTasksDrawer key={`background-${conv.id}`} conversationId={conv.id} />
-          <RuntimePolicyControls key={conv.id} conversation={conv} />
-          {/* 右侧面板切换（文件树 / 产物预览，互斥）。点同一个再关掉。 */}
-          <Button
-            size="icon-sm"
-            variant={fileExplorerOpen ? 'default' : 'ghost'}
-            onClick={() => setFileExplorerOpen(!fileExplorerOpen)}
-            title={fileExplorerOpen ? '关闭文件树' : '打开文件树'}
-          >
-            <FolderTree className="size-4" />
-          </Button>
-          <Button
-            size="icon-sm"
-            variant={artifactsOpen || previewArtifactId ? 'default' : 'ghost'}
-            onClick={() => setArtifactsOpen(true)}
-            title="本会话产物库"
-          >
-            <Layers className="size-4" />
-          </Button>
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            onClick={() => setFilesOpen(true)}
-            title="会话文件库"
-          >
-            <FolderOpen className="size-4" />
-          </Button>
-          <ConversationOutline conversationId={conv.id} />
+
           <ConversationWorkflow key={`workflow:${conv.id}`} conversation={conv} onBinding={setBinding} />
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            onClick={() => setAddOpen(true)}
-            title="添加 Agent"
+
+          <ConversationDetailsPopover
+            key={`details:${conv.id}`}
+            conversation={conv}
+            onOpenFiles={() => setFilesOpen(true)}
+            onOpenAddAgent={() => setAddOpen(true)}
+          />
+
+          <span
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 px-1.5 text-[11px] text-muted-foreground"
+            title={streamConnected ? '实时事件流已连接' : '连接已断开，正在重连'}
           >
-            <UserPlus className="size-4" />
-          </Button>
-          <UsageBadge conversationId={conv.id} />
-          <Badge variant={streamConnected ? 'default' : 'outline'} className="gap-1 px-1.5 text-[11px]">
             <span
-              className={`size-1.5 rounded-full ${streamConnected ? 'bg-green-500' : 'bg-zinc-400'}`}
+              className={cn(
+                'size-1.5 rounded-full',
+                streamConnected ? 'bg-emerald-500' : 'animate-pulse bg-amber-500',
+              )}
             />
-            {streamConnected ? '已连接' : '断开'}
-          </Badge>
+            <span>{streamConnected ? '已连接' : '重连中'}</span>
+          </span>
         </div>
       </header>
 
@@ -270,60 +317,79 @@ export function ChatPanel() {
           sidebarCollapsed ? 'md:rounded-xl md:border-l' : 'md:rounded-r-xl',
         )}
       >
-      {/* Tab bar：仅在有打开的文件 / diff 时显示（避免单 chat tab 时浪费空间） */}
-      {openFiles.length > 0 && (
-        <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b bg-card/50 px-2 py-1 text-xs">
-          <TabButton
-            label="对话"
-            active={activeTab === 'chat'}
-            onClick={() => setActiveTab(conv.id, 'chat')}
-          />
-          {openFiles.map((tabId) => {
-            if (isDiffTabId(tabId)) {
-              const pw = pendingById.get(diffTabPendingId(tabId))
-              const name = pw ? pw.path.split('/').pop() ?? pw.path : '已处理'
+        {openFiles.length > 0 && (
+          <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b bg-card/50 px-2 py-1 text-xs">
+            <TabButton
+              label="对话"
+              active={activeTab === 'chat'}
+              onClick={() => setActiveTab(conv.id, 'chat')}
+            />
+            {openFiles.map((tabId) => {
+              if (isDiffTabId(tabId)) {
+                const pw = pendingById.get(diffTabPendingId(tabId))
+                const name = pw ? pw.path.split('/').pop() ?? pw.path : '已处理'
+                return (
+                  <TabButton
+                    key={tabId}
+                    label={`diff: ${name}`}
+                    tooltip={pw?.path}
+                    icon={<FilePenLine className="size-3 text-primary" />}
+                    active={activeTab === tabId}
+                    onClick={() => setActiveTab(conv.id, tabId)}
+                    onClose={() => closeFile(conv.id, tabId)}
+                    highlight
+                  />
+                )
+              }
               return (
                 <TabButton
                   key={tabId}
-                  label={`diff: ${name}`}
-                  tooltip={pw?.path}
-                  icon={<FilePenLine className="size-3 text-[#3370FF]" />}
+                  label={tabId.split('/').pop() ?? tabId}
+                  tooltip={tabId}
                   active={activeTab === tabId}
                   onClick={() => setActiveTab(conv.id, tabId)}
                   onClose={() => closeFile(conv.id, tabId)}
-                  highlight
                 />
               )
-            }
-            return (
-              <TabButton
-                key={tabId}
-                label={tabId.split('/').pop() ?? tabId}
-                tooltip={tabId}
-                active={activeTab === tabId}
-                onClick={() => setActiveTab(conv.id, tabId)}
-                onClose={() => closeFile(conv.id, tabId)}
-              />
-            )
-          })}
-        </div>
-      )}
+            })}
+          </div>
+        )}
 
-      {/* 主体：chat / file tab / pending diff tab */}
-      {activeTab === 'chat' || !openFiles.includes(activeTab) ? (
-        <>
-          <PinnedMessagesBar conversationId={conv.id} />
-          <MessageList conversationId={conv.id} />
-          <PendingBashCommandsPanel conversationId={conv.id} />
-          <PendingWritesPanel conversationId={conv.id} />
-          <RuntimeNotices conversationId={conv.id} />
-          <MessageInput conversationId={conv.id} workflowName={binding && binding.id === conv.workflowId ? binding.name : undefined} />
-        </>
-      ) : isDiffTabId(activeTab) ? (
-        <PendingWriteDiffTab conversationId={conv.id} pendingId={diffTabPendingId(activeTab)} />
-      ) : (
-        <FileTab conversationId={conv.id} relPath={activeTab} />
-      )}
+        {showingChat ? (
+          <>
+            <div className="chat-content-lane"><PinnedMessagesBar conversationId={conv.id} /></div>
+            <div
+              ref={chatBody}
+              data-chat-body
+              className={cn(
+                'relative flex min-h-0 flex-1 flex-col',
+                isConfirmedEmpty && 'gap-5 overflow-y-auto py-8',
+              )}
+            >
+              <MessageList conversationId={conv.id} hideEmptyPlaceholder />
+              {isConfirmedEmpty && <EmptyConversationHeroHeader conversationId={conv.id} className="mt-auto" />}
+              <div
+                ref={composerStack}
+                data-composer-stack
+                className={cn(
+                  'chat-content-lane z-10',
+                  isConfirmedEmpty ? 'relative w-full' : 'absolute inset-x-0 bottom-0 pb-3',
+                )}
+              >
+                <MessageInput
+                  key={conv.id}
+                  conversationId={conv.id}
+                  workflowName={binding && binding.id === conv.workflowId ? binding.name : undefined}
+                />
+              </div>
+              {isConfirmedEmpty && <EmptyConversationPrompts conversationId={conv.id} className="mb-auto" />}
+            </div>
+          </>
+        ) : isDiffTabId(activeTab) ? (
+          <PendingWriteDiffTab conversationId={conv.id} pendingId={diffTabPendingId(activeTab)} />
+        ) : (
+          <FileTab conversationId={conv.id} relPath={activeTab} />
+        )}
       </div>
 
       {addOpen && (
@@ -359,34 +425,127 @@ export function ChatPanel() {
           </DialogContent>
         </Dialog>
       )}
-
-      <AskUserQuestionDialog conversationId={conv.id} />
     </main>
   )
 }
 
-const ParticipantStack = memo(function ParticipantStack({ agents }: { agents: AgentRow[] }) {
+function EditableTitle({
+  title,
+  subtitle,
+  onRename,
+}: {
+  title: string
+  subtitle: string
+  onRename: (nextTitle: string) => Promise<void>
+}) {
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState(title)
+  const [saving, setSaving] = useState(false)
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  const startEditing = () => {
+    setDraft(title)
+    setEditing(true)
+    requestAnimationFrame(() => {
+      inputRef.current?.focus()
+      inputRef.current?.select()
+    })
+  }
+
+  const commit = async () => {
+    if (saving) return
+    const trimmed = draft.trim()
+    setEditing(false)
+    if (!trimmed || trimmed === title) return
+    setSaving(true)
+    try {
+      await onRename(trimmed)
+    } catch (err) {
+      console.warn('[ChatPanel] rename failed', err)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  if (editing) {
+    return (
+      <input
+        ref={inputRef}
+        value={draft}
+        maxLength={120}
+        aria-label="编辑会话标题"
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={() => void commit()}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            void commit()
+          } else if (e.key === 'Escape') {
+            e.preventDefault()
+            setEditing(false)
+          }
+        }}
+        className="h-7 min-w-0 flex-1 rounded-md border border-ring bg-background px-2 text-sm font-medium outline-none"
+      />
+    )
+  }
+
+  return (
+    <button
+      type="button"
+      onDoubleClick={startEditing}
+      title={subtitle}
+      className="min-w-0 truncate rounded px-1 py-0.5 text-left text-sm font-medium transition-colors hover:bg-sidebar-accent/70"
+    >
+      {title}
+    </button>
+  )
+}
+
+const ParticipantStack = memo(function ParticipantStack({
+  agents,
+  showAdd,
+  onAdd,
+}: {
+  agents: AgentRow[]
+  showAdd?: boolean
+  onAdd?: () => void
+}) {
   const visibleAgents = agents.slice(0, 3)
   const hiddenAgents = agents.slice(3)
   const title = agents.map((agent) => agent.name).join(' / ')
 
   return (
-    <div className="flex shrink-0 -space-x-2 overflow-hidden pr-1" title={title}>
-      {visibleAgents.map((agent) => (
-        <AgentInfoPopover
-          key={agent.id}
-          agent={agent}
-          size="sm"
-          avatarClassName="border-2 border-background"
-        />
-      ))}
-      {hiddenAgents.length > 0 && (
-        <div
-          className="flex size-7 shrink-0 items-center justify-center rounded-full border-2 border-background bg-muted text-[11px] font-semibold text-muted-foreground"
-          title={hiddenAgents.map((agent) => agent.name).join(' / ')}
+    <div className="flex shrink-0 items-center gap-1" title={title}>
+      <div className="flex shrink-0 -space-x-1.5 overflow-hidden">
+        {visibleAgents.map((agent) => (
+          <AgentInfoPopover
+            key={agent.id}
+            agent={agent}
+            size="xs"
+            avatarClassName="size-6 border-2 border-sidebar"
+          />
+        ))}
+        {hiddenAgents.length > 0 && (
+          <div
+            className="flex size-6 shrink-0 items-center justify-center rounded-full border-2 border-sidebar bg-muted text-[10px] font-semibold text-muted-foreground"
+            title={hiddenAgents.map((agent) => agent.name).join(' / ')}
+          >
+            +{hiddenAgents.length}
+          </div>
+        )}
+      </div>
+      {showAdd && onAdd && (
+        <button
+          type="button"
+          onClick={onAdd}
+          title="添加 Agent"
+          aria-label="添加 Agent"
+          className="inline-flex size-6 shrink-0 items-center justify-center rounded-full border border-dashed border-border text-muted-foreground transition-colors hover:border-foreground/40 hover:bg-sidebar-accent hover:text-foreground"
         >
-          +{hiddenAgents.length}
-        </div>
+          <Plus className="size-3" />
+        </button>
       )}
     </div>
   )
@@ -416,7 +575,7 @@ function TabButton({
         'group flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1 transition',
         active
           ? highlight
-            ? 'border-[#3370FF]/40 bg-[#3370FF]/5 text-foreground shadow-sm'
+            ? 'border-primary/40 bg-primary/5 text-foreground shadow-sm'
             : 'border-primary/30 bg-background shadow-sm'
           : 'border-transparent text-muted-foreground hover:bg-accent hover:text-foreground',
       )}

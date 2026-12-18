@@ -17,30 +17,26 @@ import { useAppStore, useConversationUsageTotal } from '@/stores/app-store'
  *
  * 没用量时不渲染（首次进入会话之前没数据）。
  */
-function UsageBadgeImpl({ conversationId }: { conversationId: string }) {
+export function UsageDetailsBody({ conversationId }: { conversationId: string }) {
   const total = useConversationUsageTotal(conversationId)
   const agents = useAppStore((s) => s.agents)
   const conv = useAppStore((s) => s.conversations[conversationId])
   const upsertMessage = useAppStore((s) => s.upsertMessage)
-  const [open, setOpen] = useState(false)
   const [compacting, setCompacting] = useState(false)
 
   if (total.runCount === 0) return null
 
-  // 取本会话内 contextWindow 最大的 agent 作为可见上限。详见 specs/13-conversation-context.md。
-  const contextWindow = open
-    ? (() => {
-        if (!conv) return 0
-        let maxCtx = 0
-        for (const aid of conv.agentIds) {
-          const a = agents[aid]
-          if (!a) continue
-          const limits = getModelLimits(a.modelProvider, a.modelId)
-          if (limits.contextWindow > maxCtx) maxCtx = limits.contextWindow
-        }
-        return maxCtx
-      })()
-    : 0
+  const contextWindow = (() => {
+    if (!conv) return 0
+    let maxCtx = 0
+    for (const aid of conv.agentIds) {
+      const a = agents[aid]
+      if (!a) continue
+      const limits = getModelLimits(a.modelProvider, a.modelId)
+      if (limits.contextWindow > maxCtx) maxCtx = limits.contextWindow
+    }
+    return maxCtx
+  })()
 
   const handleCompact = async () => {
     if (compacting) return
@@ -56,6 +52,123 @@ function UsageBadgeImpl({ conversationId }: { conversationId: string }) {
   }
 
   return (
+    <div className="text-xs">
+      <div className="mb-2 flex items-baseline justify-between border-b pb-2">
+        <span className="font-medium">本会话 token 累计</span>
+        <span className="text-[10px] text-muted-foreground">{total.runCount} 次响应</span>
+      </div>
+
+      <div className="space-y-1">
+        <RowWithHint
+          label="新 Input"
+          value={total.inputTokens}
+          highlight
+          tip="按正常 input 单价 (1×) 计费"
+        />
+        <RowWithHint
+          label="Output"
+          value={total.outputTokens}
+          highlight
+          tip="按 output 单价计费 (通常 4-5× input)"
+        />
+        {total.cacheCreationTokens > 0 && (
+          <RowWithHint
+            label="Cache 写入"
+            value={total.cacheCreationTokens}
+            dim
+            tip="按 1.25× input 单价计费 (略贵)"
+          />
+        )}
+        {total.cacheReadTokens > 0 && (
+          <RowWithHint
+            label="Cache 命中"
+            value={total.cacheReadTokens}
+            tip="按 0.1× input 单价计费 (便宜 90%)"
+            className="text-emerald-600"
+          />
+        )}
+        <div className="my-1 border-t" />
+        <Row
+          label="实际 Prompt"
+          value={total.inputTokens + total.cacheCreationTokens + total.cacheReadTokens}
+          bold
+          hint="新+写入+命中"
+        />
+        {contextWindow > 0 ? (
+          <ContextRow used={total.lastInputTokens} ceiling={contextWindow} />
+        ) : (
+          <Row label="当前 ctx" value={total.lastInputTokens} dim hint="最近一次 prompt 大小" />
+        )}
+        <button
+          type="button"
+          onClick={() => void handleCompact()}
+          disabled={compacting}
+          className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-md border px-2 py-1.5 text-[11px] transition hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+          title="Compact older conversation history into a summary"
+        >
+          <Archive className="size-3" />
+          {compacting ? '正在压缩...' : '压缩上下文'}
+        </button>
+        {total.cacheReadTokens > 0 && (
+          <div
+            className="flex items-baseline justify-between gap-3 text-emerald-600"
+            title="按 input 数量算的命中率；实际省钱比略低（cache 读仍算 10% 价）"
+          >
+            <span className="truncate">Cache 命中率</span>
+            <span className="shrink-0 font-mono">
+              {Math.round(
+                (total.cacheReadTokens * 100) /
+                  (total.inputTokens + total.cacheCreationTokens + total.cacheReadTokens),
+              )}
+              %
+              <span className="ml-1 text-[10px] text-muted-foreground">
+                (省 ~{Math.round((total.cacheReadTokens * 90) / 100 / 1000)}k input 计费)
+              </span>
+            </span>
+          </div>
+        )}
+      </div>
+
+      <div className="mt-2 border-t pt-2 text-[10px] text-muted-foreground">
+        所有 token 都计费，速率不同。详见各行 tooltip。Pin 消息可避免被预算自动截断。
+      </div>
+
+      {Object.keys(total.byAgent).length > 1 && (
+        <div className="mt-3 border-t pt-2">
+          <div className="mb-1 text-[10px] uppercase tracking-wider text-muted-foreground">
+            按 Agent
+          </div>
+          {Object.entries(total.byAgent)
+            .sort((a, b) => b[1] - a[1])
+            .map(([agentId, n]) => (
+              <Row key={agentId} label={agents[agentId]?.name ?? agentId} value={n} />
+            ))}
+        </div>
+      )}
+
+      {Object.keys(total.byModel).length > 0 && (
+        <div className="mt-3 border-t pt-2">
+          <div className="mb-1 text-[10px] uppercase tracking-wider text-muted-foreground">
+            按 Model
+          </div>
+          {Object.entries(total.byModel)
+            .sort((a, b) => b[1] - a[1])
+            .map(([modelId, n]) => (
+              <Row key={modelId} label={<code className="font-mono">{modelId}</code>} value={n} />
+            ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function UsageBadgeImpl({ conversationId }: { conversationId: string }) {
+  const total = useConversationUsageTotal(conversationId)
+  const [open, setOpen] = useState(false)
+
+  if (total.runCount === 0) return null
+
+  return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         className={cn(
@@ -68,111 +181,7 @@ function UsageBadgeImpl({ conversationId }: { conversationId: string }) {
       </PopoverTrigger>
       {open && (
         <PopoverContent className="w-80 p-3 text-xs" align="end">
-        <div className="mb-2 flex items-baseline justify-between border-b pb-2">
-          <span className="font-medium">本会话 token 累计</span>
-          <span className="text-[10px] text-muted-foreground">{total.runCount} 次响应</span>
-        </div>
-
-        <div className="space-y-1">
-          <RowWithHint
-            label="新 Input"
-            value={total.inputTokens}
-            highlight
-            tip="按正常 input 单价 (1×) 计费"
-          />
-          <RowWithHint
-            label="Output"
-            value={total.outputTokens}
-            highlight
-            tip="按 output 单价计费 (通常 4-5× input)"
-          />
-          {total.cacheCreationTokens > 0 && (
-            <RowWithHint
-              label="Cache 写入"
-              value={total.cacheCreationTokens}
-              dim
-              tip="按 1.25× input 单价计费 (略贵)"
-            />
-          )}
-          {total.cacheReadTokens > 0 && (
-            <RowWithHint
-              label="Cache 命中"
-              value={total.cacheReadTokens}
-              tip="按 0.1× input 单价计费 (便宜 90%)"
-              className="text-emerald-600"
-            />
-          )}
-          <div className="my-1 border-t" />
-          <Row label="实际 Prompt"
-            value={total.inputTokens + total.cacheCreationTokens + total.cacheReadTokens}
-            bold
-            hint="新+写入+命中"
-          />
-          {contextWindow > 0 ? (
-            <ContextRow used={total.lastInputTokens} ceiling={contextWindow} />
-          ) : (
-            <Row label="当前 ctx" value={total.lastInputTokens} dim hint="最近一次 prompt 大小" />
-          )}
-          <button
-            type="button"
-            onClick={() => void handleCompact()}
-            disabled={compacting}
-            className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-md border px-2 py-1.5 text-[11px] transition hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
-            title="Compact older conversation history into a summary"
-          >
-            <Archive className="size-3" />
-            {compacting ? '正在压缩...' : '压缩上下文'}
-          </button>
-          {/* Cache 命中率：cacheRead / (input + cacheRead + cacheCreation) */}
-          {total.cacheReadTokens > 0 && (
-            <div
-              className="flex items-baseline justify-between gap-3 text-emerald-600"
-              title="按 input 数量算的命中率；实际省钱比略低（cache 读仍算 10% 价）"
-            >
-              <span className="truncate">Cache 命中率</span>
-              <span className="shrink-0 font-mono">
-                {Math.round(
-                  (total.cacheReadTokens * 100) /
-                    (total.inputTokens + total.cacheCreationTokens + total.cacheReadTokens),
-                )}
-                %
-                <span className="ml-1 text-[10px] text-muted-foreground">
-                  (省 ~{Math.round((total.cacheReadTokens * 90) / 100 / 1000)}k input 计费)
-                </span>
-              </span>
-            </div>
-          )}
-        </div>
-
-        <div className="mt-2 border-t pt-2 text-[10px] text-muted-foreground">
-          所有 token 都计费，速率不同。详见各行 tooltip。Pin 消息可避免被预算自动截断。
-        </div>
-
-        {Object.keys(total.byAgent).length > 1 && (
-          <div className="mt-3 border-t pt-2">
-            <div className="mb-1 text-[10px] uppercase tracking-wider text-muted-foreground">
-              按 Agent
-            </div>
-            {Object.entries(total.byAgent)
-              .sort((a, b) => b[1] - a[1])
-              .map(([agentId, n]) => (
-                <Row key={agentId} label={agents[agentId]?.name ?? agentId} value={n} />
-              ))}
-          </div>
-        )}
-
-        {Object.keys(total.byModel).length > 0 && (
-          <div className="mt-3 border-t pt-2">
-            <div className="mb-1 text-[10px] uppercase tracking-wider text-muted-foreground">
-              按 Model
-            </div>
-            {Object.entries(total.byModel)
-              .sort((a, b) => b[1] - a[1])
-              .map(([modelId, n]) => (
-                <Row key={modelId} label={<code className="font-mono">{modelId}</code>} value={n} />
-              ))}
-          </div>
-        )}
+          <UsageDetailsBody conversationId={conversationId} />
         </PopoverContent>
       )}
     </Popover>
@@ -271,7 +280,7 @@ function ContextRow({ used, ceiling }: { used: number; ceiling: number }) {
           className="h-full transition-all"
           style={{
             width: `${pct}%`,
-            backgroundImage: 'linear-gradient(90deg, #3370FF 0%, #F59E0B 68%, #EF4444 100%)',
+            backgroundImage: 'linear-gradient(90deg, var(--primary) 0%, #F59E0B 68%, #EF4444 100%)',
             backgroundSize: gradientSize,
           }}
         />

@@ -30,10 +30,16 @@ export function BackgroundTasksDrawer({ conversationId }: { conversationId: stri
     return () => { live = false }
   }, [conversationId])
 
+  if (!tasks?.length && !open) return null
+
   return <>
-    <Button size="sm" variant="ghost" onClick={() => setOpen(true)} aria-label="后台任务">
-      <ListTodo className="size-4" /><span className="hidden sm:inline">后台任务</span>
-      {active.length > 0 && <Badge variant="secondary">{active.length}</Badge>}
+    <Button size="sm" variant="ghost" onClick={() => setOpen(true)} aria-label="后台任务" className="h-8 gap-1.5 rounded-full px-2.5 text-xs">
+      <ListTodo className="size-3.5" /><span className="hidden sm:inline">后台任务</span>
+      {active.length > 0 && (
+        <Badge variant="secondary" className="h-4 min-w-4 px-1 text-[10px] tabular-nums">
+          {active.length}
+        </Badge>
+      )}
     </Button>
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent className="inset-y-0 right-0 left-auto h-dvh w-full max-w-lg translate-x-0 translate-y-0 rounded-none sm:max-w-lg">

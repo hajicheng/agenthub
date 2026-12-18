@@ -1,6 +1,6 @@
 'use client'
 
-import { Eye, Pencil, ShieldCheck, Sparkles, Wrench } from 'lucide-react'
+import { Info, Eye, Pencil, ShieldCheck, Sparkles, Wrench } from 'lucide-react'
 import dynamic from 'next/dynamic'
 import { memo, useState } from 'react'
 
@@ -29,10 +29,12 @@ type Size = 'xs' | 'sm' | 'md' | 'lg'
 function AgentInfoPopoverImpl({
   agent,
   size = 'md',
+  infoOnly,
   className,
   avatarClassName,
 }: {
   agent: AgentRow
+  infoOnly?: boolean
   size?: Size
   className?: string
   avatarClassName?: string
@@ -52,7 +54,7 @@ function AgentInfoPopoverImpl({
           )}
           aria-label={`查看 ${agent.name} 的资料`}
         >
-          <AgentAvatar agent={agent} size={size} className={avatarClassName} />
+          {infoOnly ? <Info className="size-3.5" /> : <AgentAvatar agent={agent} size={size} className={avatarClassName} />}
         </PopoverTrigger>
         {popoverOpen && (
           <PopoverContent className="w-80" align="start">

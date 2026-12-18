@@ -99,7 +99,7 @@ export function SelectionPopover() {
     <div
       style={{ position: 'fixed', top, left, width: popoverWidth, zIndex: 60 }}
       className={cn(
-        'flex items-center gap-1 rounded-md border bg-popover px-1.5 py-1 text-xs shadow-lg',
+        'flex items-center gap-1 surface-glass rounded-full border px-2 py-1 text-xs',
         'animate-in fade-in slide-in-from-bottom-1 duration-150',
       )}
       // 阻止 mousedown 冒泡导致 selection 提前清掉
@@ -110,7 +110,7 @@ export function SelectionPopover() {
         onClick={handlePick}
         className="flex flex-1 items-center gap-1 rounded px-1.5 py-0.5 text-left hover:bg-accent"
       >
-        <Sparkles className="size-3 text-[#3370FF]" />
+        <Sparkles className="size-3 text-primary" />
         <span className="font-medium">{state.kind === 'ask' ? '问 Agent 这段' : '让 Agent 改这段'}</span>
       </button>
       <button

@@ -1,18 +1,18 @@
 'use client'
 
-import { Check, ChevronDown, ChevronRight, Copy, Download, ExternalLink, FileText, FolderGit2, Image as ImageIcon, Layers, Loader2, Package, Presentation, Rocket, Sparkles, Terminal, XCircle } from 'lucide-react'
-import type { KeyboardEvent, MouseEvent, ReactNode } from 'react'
+import { Copy, Download, ExternalLink, FileText, FolderGit2, Image as ImageIcon, Layers, Loader2, Package, Presentation, Rocket, Sparkles, XCircle } from 'lucide-react'
+import type { MouseEvent, ReactNode } from 'react'
 import { memo, useEffect, useMemo, useState } from 'react'
 
-import { BashLiveOutput } from '@/components/bash-live-output'
-import { Card, CardContent } from '@/components/ui/card'
 import { AttachmentChip } from '@/components/attachment-chip'
 import { Button } from '@/components/ui/button'
 import { CodeBlock } from '@/components/code-block'
+import { ThinkingRow } from '@/components/chat/work-log/ThinkingRow'
+import { ToolLogItem } from '@/components/chat/work-log/ToolLogRow'
+import { WorkGroup } from '@/components/chat/work-log/WorkGroup'
 import { Markdown } from '@/components/markdown'
 import { artifactPreviewPath } from '@/lib/artifact-preview'
 import { deployConversationArtifact, fetchArtifact } from '@/lib/api'
-import { getToolDisplayName, isBashToolName } from '@/lib/tool-display'
 import { cn } from '@/lib/utils'
 import type { MessagePart } from '@/shared/types'
 import { useAppStore } from '@/stores/app-store'
@@ -62,7 +62,7 @@ function PartListImpl({
   const lastClusterIndex = clusters.length - 1
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-1.5">
       {clusters.map((c, i) => {
         if (c.kind === 'part') {
           return (
@@ -76,10 +76,10 @@ function PartListImpl({
         }
         // tool cluster
         if (c.tools.length === 1) {
-          // 单个工具：保持原样不折叠
+          // 单个工具：直接渲染为一行日志，不套折叠头
           const t = c.tools[0]
           return (
-            <ToolUsePart
+            <ToolLogItem
               key={`tool-${t.index}`}
               toolName={t.part.toolName}
               args={t.part.args}
@@ -90,7 +90,7 @@ function PartListImpl({
           )
         }
         return (
-          <ToolCluster
+          <WorkGroup
             key={`cluster-${i}`}
             tools={c.tools}
             conversationId={conversationId}
@@ -118,7 +118,7 @@ const PartRenderer = memo(function PartRenderer({
     case 'text':
       return <TextPart content={part.content} isStreaming={isStreaming} />
     case 'thinking':
-      return <ThinkingPart content={part.content} />
+      return <ThinkingRow content={part.content} streaming={isStreaming} />
     case 'code':
       return <CodePart language={part.language} content={part.content} isStreaming={isStreaming} />
     case 'artifact_ref':
@@ -229,10 +229,10 @@ function QuotedSelectionCard({ source, artifactId, filePath, text }: QuotedSegme
   const lines = text.split('\n')
   const collapsed = lines.length > 4
   return (
-    <div className="overflow-hidden rounded-md border border-[#3370FF]/30 bg-[#3370FF]/5 text-xs">
-      <div className="flex items-center gap-1.5 border-b border-[#3370FF]/20 bg-[#3370FF]/10 px-2.5 py-1 text-[11px]">
-        <Sparkles className="size-3 text-[#3370FF]" />
-        <span className="font-medium text-[#3370FF]">引用</span>
+    <div className="overflow-hidden rounded-md border border-primary/30 bg-primary/5 text-xs">
+      <div className="flex items-center gap-1.5 border-b border-primary/20 bg-primary/10 px-2.5 py-1 text-[11px]">
+        <Sparkles className="size-3 text-primary" />
+        <span className="font-medium text-primary">引用</span>
         {source && (
           <>
             <span className="text-muted-foreground">·</span>
@@ -266,42 +266,6 @@ function QuotedSelectionCard({ source, artifactId, filePath, text }: QuotedSegme
   )
 }
 
-// ─── Thinking（可折叠）──────────────────────────────────
-const THINKING_PREVIEW_CHARS = 240
-
-function getThinkingPreview(content: string): string {
-  // 折叠态只截取前一小段，避免 Blink 对上万字思考内容做整段 line-clamp 断行排版
-  if (content.length <= THINKING_PREVIEW_CHARS) return content
-  return content.slice(0, THINKING_PREVIEW_CHARS)
-}
-
-const ThinkingPart = memo(function ThinkingPart({ content }: { content: string }) {
-  const [open, setOpen] = useState(false)
-  if (!content) return null
-  return (
-    <button
-      type="button"
-      onClick={() => setOpen((v) => !v)}
-      className="group flex w-full items-start gap-2 rounded-md border border-dashed border-muted-foreground/30 bg-muted/40 px-3 py-2 text-left text-xs text-muted-foreground transition hover:border-muted-foreground/50"
-    >
-      <ChevronRight
-        className={cn('mt-0.5 size-3.5 shrink-0 transition-transform', open && 'rotate-90')}
-      />
-      <div className="min-w-0 flex-1">
-        <div className="font-medium uppercase tracking-wide text-muted-foreground/70">思考</div>
-        <div
-          className={cn(
-            'mt-1 whitespace-pre-wrap italic leading-relaxed',
-            !open && 'line-clamp-1',
-          )}
-        >
-          {open ? content : getThinkingPreview(content)}
-        </div>
-      </div>
-    </button>
-  )
-})
-
 // ─── Code ──────────────────────────────────────────────
 const CodePart = memo(function CodePart({
   language,
@@ -314,437 +278,6 @@ const CodePart = memo(function CodePart({
 }) {
   return <CodeBlock code={content} language={language} streaming={isStreaming} />
 })
-
-// ─── ToolUse + 内嵌 result ──────────────────────────────
-const ToolUsePart = memo(function ToolUsePart({
-  toolName,
-  args,
-  callId,
-  conversationId,
-  completion,
-}: {
-  toolName: string
-  args: unknown
-  callId: string
-  conversationId: string
-  completion?: { result: unknown; isError: boolean }
-}) {
-  const [showDetails, setShowDetails] = useState(false)
-  const displayName = getToolDisplayName(toolName)
-  const command = isBashToolName(toolName) ? extractCommand(args) : null
-  const remainingArgs = command ? omitCommand(args) : args
-  const bashResult =
-    isBashToolName(toolName) && completion
-      ? extractBashResult(completion.result) ??
-        (completion.isError && typeof completion.result === 'string'
-          ? { output: completion.result }
-          : null)
-      : null
-
-  const state: 'running' | 'success' | 'error' = !completion
-    ? 'running'
-    : completion.isError
-      ? 'error'
-      : 'success'
-
-  const styles = {
-    running: 'border-amber-200 bg-amber-50/50 dark:border-amber-900/50 dark:bg-amber-950/20',
-    success: 'border-emerald-200 bg-emerald-50/50 dark:border-emerald-900/50 dark:bg-emerald-950/20',
-    error: 'border-red-200 bg-red-50/50 dark:border-red-900/50 dark:bg-red-950/20',
-  }[state]
-
-  const iconColor = {
-    running: 'text-amber-600 dark:text-amber-400',
-    success: 'text-emerald-600 dark:text-emerald-400',
-    error: 'text-red-600 dark:text-red-400',
-  }[state]
-
-  const label = {
-    running: '调用中',
-    success: '已完成',
-    error: '失败',
-  }[state]
-
-  const toggleDetails = () => setShowDetails((v) => !v)
-  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.target !== event.currentTarget) return
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault()
-      toggleDetails()
-    }
-  }
-
-  return (
-    <Card
-      role="button"
-      tabIndex={0}
-      aria-expanded={showDetails}
-      title={showDetails ? '隐藏工具调用详情' : '展开工具调用详情'}
-      onClick={toggleDetails}
-      onKeyDown={handleKeyDown}
-      className={cn(
-        'w-full cursor-pointer overflow-hidden py-0 transition hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
-        styles,
-      )}
-    >
-      <CardContent className="min-w-0 space-y-1.5 px-3 py-1.5">
-        <div className="flex min-w-0 items-center gap-2 text-xs">
-          {state === 'running' && <Loader2 className={cn('size-3.5 animate-spin', iconColor)} />}
-          {state === 'success' && <Check className={cn('size-3.5', iconColor)} />}
-          {state === 'error' && <XCircle className={cn('size-3.5', iconColor)} />}
-          <span className="min-w-0 max-w-[12rem] truncate rounded bg-black/5 px-1.5 py-0.5 text-[11px] font-medium dark:bg-white/10">
-            {displayName}
-          </span>
-          <span className="text-muted-foreground">·</span>
-          <span className="shrink-0 font-medium">{label}</span>
-          <ChevronDown
-            className={cn(
-              'ml-auto size-3.5 shrink-0 text-muted-foreground transition-transform',
-              !showDetails && '-rotate-90',
-            )}
-          />
-        </div>
-
-        {command && <CommandPreview command={command} expanded={showDetails} />}
-        {bashResult && (
-          <BashOutputPreview
-            result={bashResult}
-            expanded={showDetails}
-            tone={completion?.isError ? 'error' : 'neutral'}
-          />
-        )}
-
-        {isBashToolName(toolName) && <BashLiveOutput conversationId={conversationId} callId={callId} completion={completion} />}
-        {showDetails && (
-          <div className="min-w-0 space-y-2 pt-1">
-            {remainingArgs !== null && (
-              <ToolDetailBlock label={command ? '其他参数' : '参数'} value={remainingArgs} />
-            )}
-            {completion && (
-              <ToolDetailBlock
-                label={completion.isError ? '错误' : '返回'}
-                value={completion.result}
-                tone={completion.isError ? 'error' : 'neutral'}
-              />
-            )}
-            <div className="flex min-w-0 flex-wrap gap-x-2 gap-y-1 font-mono text-[10px] text-muted-foreground">
-              <span>{toolName}</span>
-              <span>{callId}</span>
-            </div>
-          </div>
-        )}
-      </CardContent>
-    </Card>
-  )
-})
-
-function CommandPreview({ command, expanded }: { command: string; expanded: boolean }) {
-  return (
-    <TerminalPreviewBlock
-      label="命令"
-      content={command}
-      copyTitle="复制命令"
-      expanded={expanded}
-    />
-  )
-}
-
-interface BashResultPreview {
-  output: string
-  exitCode?: number | null
-  truncated?: boolean
-  timedOut?: boolean
-}
-
-function BashOutputPreview({
-  result,
-  expanded,
-  tone,
-}: {
-  result: BashResultPreview
-  expanded: boolean
-  tone: 'neutral' | 'error'
-}) {
-  const meta = [
-    typeof result.exitCode === 'number' ? `exit ${result.exitCode}` : null,
-    result.timedOut ? 'timeout' : null,
-    result.truncated ? 'truncated' : null,
-  ].filter(Boolean)
-  const shouldWarn = tone === 'error' || result.timedOut || (result.exitCode ?? 0) !== 0
-
-  return (
-    <TerminalPreviewBlock
-      label="输出"
-      content={result.output || '(无输出)'}
-      copyTitle="复制输出"
-      expanded={expanded}
-      meta={meta.length > 0 ? meta.join(' · ') : undefined}
-      tone={shouldWarn ? 'error' : 'neutral'}
-      collapsedMaxClassName="max-h-44"
-    />
-  )
-}
-
-function TerminalPreviewBlock({
-  label,
-  content,
-  copyTitle,
-  expanded,
-  meta,
-  tone = 'neutral',
-  collapsedMaxClassName = 'max-h-20',
-}: {
-  label: string
-  content: string
-  copyTitle: string
-  expanded: boolean
-  meta?: string
-  tone?: 'neutral' | 'error'
-  collapsedMaxClassName?: string
-}) {
-  const [copied, setCopied] = useState(false)
-
-  const copy = async (event: MouseEvent<HTMLButtonElement>) => {
-    event.stopPropagation()
-    try {
-      await navigator.clipboard.writeText(content)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
-    } catch {
-      // ignore
-    }
-  }
-
-  return (
-    <div
-      className={cn(
-        'min-w-0 overflow-hidden rounded-md border bg-zinc-950 text-zinc-100 shadow-sm',
-        tone === 'error'
-          ? 'border-red-700/70'
-          : 'border-zinc-200 dark:border-zinc-800',
-      )}
-    >
-      <div className="flex min-w-0 items-center gap-2 border-b border-zinc-800 px-2.5 py-1.5 text-[10px] text-zinc-400">
-        <Terminal className="size-3 shrink-0" />
-        <span className="shrink-0 font-medium">{label}</span>
-        {meta && <span className="min-w-0 truncate font-mono text-zinc-500">{meta}</span>}
-        <button
-          type="button"
-          onClick={(event) => void copy(event)}
-          className="ml-auto inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
-          title={copyTitle}
-        >
-          {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
-          {copied ? '已复制' : '复制'}
-        </button>
-      </div>
-      <pre
-        className={cn(
-          'min-w-0 max-w-full overflow-auto px-2.5 py-2 font-mono text-[11px] leading-relaxed text-zinc-100 whitespace-pre-wrap break-words [overflow-wrap:anywhere]',
-          expanded ? 'max-h-80' : collapsedMaxClassName,
-        )}
-      >
-        <code>{content}</code>
-      </pre>
-    </div>
-  )
-}
-
-function ToolDetailBlock({
-  label,
-  value,
-  tone = 'neutral',
-}: {
-  label: string
-  value: unknown
-  tone?: 'neutral' | 'error'
-}) {
-  return (
-    <div
-      className={cn(
-        'min-w-0 overflow-hidden rounded-md border bg-background/70',
-        tone === 'error' && 'border-red-200 bg-red-50/60 dark:border-red-900/50 dark:bg-red-950/20',
-      )}
-    >
-      <div className="border-b border-border/60 px-2.5 py-1 text-[10px] font-medium text-muted-foreground">
-        {label}
-      </div>
-      <pre className="max-h-72 min-w-0 max-w-full overflow-auto px-2.5 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-        <code>{formatToolValue(value)}</code>
-      </pre>
-    </div>
-  )
-}
-
-function extractCommand(value: unknown): string | null {
-  if (!isPlainRecord(value)) return null
-  const command = value.command
-  return typeof command === 'string' && command.trim() ? command : null
-}
-
-function omitCommand(value: unknown): unknown | null {
-  if (!isPlainRecord(value)) return value
-  const rest = { ...value }
-  delete rest.command
-  return Object.keys(rest).length > 0 ? rest : null
-}
-
-function extractBashResult(value: unknown): BashResultPreview | null {
-  if (!isPlainRecord(value)) return null
-  const output = typeof value.output === 'string' ? value.output : [value.stdout, value.stderr].filter((item) => typeof item === 'string').join('\n')
-  if (!output && typeof value.exitCode !== 'number') return null
-  return {
-    output,
-    exitCode:
-      typeof value.exitCode === 'number' || value.exitCode === null ? value.exitCode : undefined,
-    truncated: typeof value.truncated === 'boolean' ? value.truncated : undefined,
-    timedOut: typeof value.timedOut === 'boolean' ? value.timedOut : undefined,
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-function formatToolValue(value: unknown): string {
-  if (typeof value === 'string') return value
-  const json = JSON.stringify(value, null, 2)
-  return json ?? String(value)
-}
-
-// ─── 连续 tool_use 折叠 cluster ────────────────────────
-const ToolCluster = memo(function ToolCluster({
-  tools,
-  conversationId,
-  resultByCallId,
-}: {
-  conversationId: string
-  tools: Array<{ part: Extract<MessagePart, { type: 'tool_use' }>; index: number }>
-  resultByCallId: Map<string, { result: unknown; isError: boolean }>
-}) {
-  const [expanded, setExpanded] = useState(false)
-
-  // 按状态分别统计工具名，避免“创建产物×5”把成功/失败混在一起。
-  const successCounts = new Map<string, number>()
-  const errorCounts = new Map<string, number>()
-  const runningCounts = new Map<string, number>()
-  let runningCount = 0
-  let errorCount = 0
-  let successCount = 0
-  for (const t of tools) {
-    const displayName = getToolDisplayName(t.part.toolName)
-    const c = resultByCallId.get(t.part.callId)
-    if (!c) {
-      runningCount++
-      runningCounts.set(displayName, (runningCounts.get(displayName) ?? 0) + 1)
-    } else if (c.isError) {
-      errorCount++
-      errorCounts.set(displayName, (errorCounts.get(displayName) ?? 0) + 1)
-    } else {
-      successCount++
-      successCounts.set(displayName, (successCounts.get(displayName) ?? 0) + 1)
-    }
-  }
-  const successDistribution = formatToolDistribution(successCounts)
-  const errorDistribution = formatToolDistribution(errorCounts)
-  const runningDistribution = formatToolDistribution(runningCounts)
-
-  const showCluster = expanded || tools.some((tool) => isBashToolName(tool.part.toolName) && !resultByCallId.has(tool.part.callId))
-  const overallState: 'running' | 'success' | 'error' =
-    runningCount > 0 ? 'running' : errorCount > 0 ? 'error' : 'success'
-
-  const styles = {
-    running: 'border-amber-200 bg-amber-50/40 dark:border-amber-900/40 dark:bg-amber-950/10',
-    success: 'border-emerald-200 bg-emerald-50/40 dark:border-emerald-900/40 dark:bg-emerald-950/10',
-    error: 'border-red-200 bg-red-50/40 dark:border-red-900/40 dark:bg-red-950/10',
-  }[overallState]
-
-  return (
-    <Card className={cn('w-full py-0', styles)}>
-      <CardContent className="space-y-1 px-3 py-1.5">
-        <button
-          type="button"
-          onClick={() => setExpanded((v) => !v)}
-          className="flex w-full items-center gap-2 text-left text-xs"
-        >
-          <ChevronDown
-            className={cn('size-3.5 shrink-0 transition-transform', !expanded && '-rotate-90')}
-          />
-          {overallState === 'running' && (
-            <Loader2 className="size-3.5 shrink-0 animate-spin text-amber-600 dark:text-amber-400" />
-          )}
-          {overallState === 'success' && (
-            <Check className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-          )}
-          {overallState === 'error' && (
-            <XCircle className="size-3.5 shrink-0 text-red-600 dark:text-red-400" />
-          )}
-          <span className="font-medium">工具调用 × {tools.length}</span>
-          <span className="text-muted-foreground">·</span>
-          <span className="min-w-0 flex-1 truncate text-[11px] text-muted-foreground">
-            {successDistribution && (
-              <>
-                <span className="font-medium text-emerald-700 dark:text-emerald-400">
-                  成功 {successCount}
-                </span>
-                <span className="font-mono">：{successDistribution}</span>
-              </>
-            )}
-            {errorDistribution && (
-              <>
-                {successDistribution && <span> · </span>}
-                <span className="font-medium text-red-700 dark:text-red-400">
-                  失败 {errorCount}
-                </span>
-                <span className="font-mono">：{errorDistribution}</span>
-              </>
-            )}
-            {runningDistribution && (
-              <>
-                {(successDistribution || errorDistribution) && <span> · </span>}
-                <span className="font-medium text-amber-700 dark:text-amber-400">
-                  进行中 {runningCount}
-                </span>
-                <span className="font-mono">：{runningDistribution}</span>
-              </>
-            )}
-          </span>
-          {runningCount > 0 && (
-            <span className="ml-auto shrink-0 text-[10px] text-amber-600 dark:text-amber-400">
-              {runningCount} 进行中
-            </span>
-          )}
-          {errorCount > 0 && runningCount === 0 && (
-            <span className="ml-auto shrink-0 text-[10px] text-red-600 dark:text-red-400">
-              {errorCount} 失败
-            </span>
-          )}
-        </button>
-
-        {showCluster && (
-          <div className="space-y-1.5 pl-5 pt-1">
-            {tools.map((t) => (
-              <ToolUsePart
-                key={t.index}
-                toolName={t.part.toolName}
-                args={t.part.args}
-                callId={t.part.callId}
-                conversationId={conversationId}
-                completion={resultByCallId.get(t.part.callId)}
-              />
-            ))}
-          </div>
-        )}
-      </CardContent>
-    </Card>
-  )
-})
-
-function formatToolDistribution(counts: Map<string, number>): string {
-  return Array.from(counts.entries())
-    .map(([name, n]) => (n > 1 ? `${name}×${n}` : name))
-    .join(' · ')
-}
 
 // ─── ArtifactRef ───────────────────────────────────────
 const ArtifactRefPart = memo(function ArtifactRefPart({ artifactId }: { artifactId: string }) {
@@ -771,84 +304,84 @@ const ArtifactRefPart = memo(function ArtifactRefPart({ artifactId }: { artifact
 
   if (status === 'deleted' && !artifact) {
     return (
-      <Card className="border-dashed bg-muted/40">
-        <CardContent className="flex items-center gap-2 px-3 py-2">
-          <XCircle className="size-4 shrink-0 text-muted-foreground" />
-          <div className="min-w-0 flex-1">
-            <div className="text-sm font-medium text-muted-foreground line-through">
-              产物已删除
-            </div>
-            <div className="font-mono text-[10px] text-muted-foreground">{artifactId}</div>
-          </div>
-        </CardContent>
-      </Card>
+      <div className="flex h-[52px] items-center gap-3 rounded-xl border border-dashed border-border/70 bg-muted/30 px-3">
+        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted">
+          <XCircle className="size-4 text-muted-foreground" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="text-sm font-medium text-muted-foreground line-through">产物已删除</div>
+          <div className="truncate font-mono text-[10px] text-muted-foreground">{artifactId}</div>
+        </div>
+      </div>
     )
   }
 
   if (!artifact) {
     return (
-      <Card className="border-dashed">
-        <CardContent className="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground">
-          <Loader2 className="size-4 animate-spin" />
-          <span>产物加载中…</span>
-        </CardContent>
-      </Card>
+      <div className="flex h-[52px] items-center gap-2 rounded-xl border border-dashed border-border/70 px-3 text-xs text-muted-foreground">
+        <Loader2 className="size-4 animate-spin" />
+        <span>产物加载中…</span>
+      </div>
     )
   }
 
   const isWebApp = artifact.type === 'web_app'
 
   return (
-    <Card
+    <div
       role="button"
       tabIndex={0}
       onClick={() => openPreview(artifact.id)}
       onKeyDown={(event) => {
-        if (event.key === 'Enter' || event.key === ' ') openPreview(artifact.id)
+        if (event.target !== event.currentTarget) return
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          openPreview(artifact.id)
+        }
       }}
-      className="cursor-pointer transition hover:border-primary/40 hover:shadow-sm"
+      className="flex h-[52px] w-full cursor-pointer items-center gap-3 rounded-xl border border-border/70 bg-card/70 px-3 transition-colors hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
     >
-      <CardContent className="flex items-start gap-3 px-3 py-2">
+      <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
         <ArtifactIcon type={artifact.type} />
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-medium">{artifact.title}</div>
-          <div className="text-xs text-muted-foreground">
-            {artifact.type} · v{artifact.version} · 点击预览
-          </div>
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-sm font-medium">{artifact.title}</div>
+        <div className="truncate text-xs text-muted-foreground">
+          {artifact.type} · v{artifact.version} · 点击预览
         </div>
-        {isWebApp && (
-          <div className="flex shrink-0 items-center gap-1">
-            <IconAction
-              title="打开预览 URL"
-              onClick={(event) => {
-                event.stopPropagation()
-                openPreviewUrl(artifact.id)
-              }}
-            >
-              <ExternalLink className="size-3.5" />
-            </IconAction>
-            <IconAction
-              title="复制预览 URL"
-              onClick={(event) => {
-                event.stopPropagation()
-                copyPreviewUrl(artifact.id)
-              }}
-            >
-              <Copy className="size-3.5" />
-            </IconAction>
-          </div>
-        )}
-      </CardContent>
-    </Card>
+      </div>
+      {isWebApp && (
+        <div className="flex shrink-0 items-center gap-0.5">
+          <IconAction
+            title="打开预览 URL"
+            onClick={(event) => {
+              event.stopPropagation()
+              openPreviewUrl(artifact.id)
+            }}
+          >
+            <ExternalLink className="size-3.5" />
+          </IconAction>
+          <IconAction
+            title="复制预览 URL"
+            onClick={(event) => {
+              event.stopPropagation()
+              copyPreviewUrl(artifact.id)
+            }}
+          >
+            <Copy className="size-3.5" />
+          </IconAction>
+        </div>
+      )}
+    </div>
   )
 })
 
 function ArtifactIcon({ type }: { type: string }) {
-  if (type === 'image') return <ImageIcon className="size-5 shrink-0 text-muted-foreground" />
-  if (type === 'document') return <FileText className="size-5 shrink-0 text-muted-foreground" />
-  if (type === 'ppt') return <Presentation className="size-5 shrink-0 text-muted-foreground" />
-  if (type === 'project') return <FolderGit2 className="size-5 shrink-0 text-muted-foreground" />
-  return <Layers className="size-5 shrink-0 text-muted-foreground" />
+  if (type === 'image') return <ImageIcon className="size-4 shrink-0" />
+  if (type === 'document') return <FileText className="size-4 shrink-0" />
+  if (type === 'ppt') return <Presentation className="size-4 shrink-0" />
+  if (type === 'project') return <FolderGit2 className="size-4 shrink-0" />
+  return <Layers className="size-4 shrink-0" />
 }
 
 function DeployCandidatesPart({
@@ -880,19 +413,20 @@ function DeployCandidatesPart({
   }
 
   return (
-    <Card className="border-sky-200 bg-sky-50/50 dark:border-sky-900/50 dark:bg-sky-950/20">
-      <CardContent className="space-y-2 px-3 py-2">
-        <div className="flex items-center gap-2">
-          <Rocket className="size-4 shrink-0 text-sky-600 dark:text-sky-400" />
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-sm font-medium">选择要部署的产物</div>
-            <div className="text-xs text-muted-foreground">
-              当前会话有 {candidates.length} 个网页产物
-            </div>
+    <div className="space-y-2 rounded-xl border border-border/70 bg-card/70 px-3 py-2.5">
+      <div className="flex items-center gap-3">
+        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+          <Rocket className="size-4" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-sm font-medium">选择要部署的产物</div>
+          <div className="text-xs text-muted-foreground">
+            当前会话有 {candidates.length} 个网页产物
           </div>
         </div>
+      </div>
 
-        <div className="divide-y rounded-md border bg-background/70">
+      <div className="divide-y divide-border/60 overflow-hidden rounded-lg border border-border/60">
           {candidates.map((candidate) => {
             const agent = agents[candidate.createdByAgentId]
             const busy = deployingId === candidate.artifactId
@@ -933,12 +467,11 @@ function DeployCandidatesPart({
         </div>
 
         {error && (
-          <div className="rounded-md border border-red-200 bg-red-50 px-2 py-1 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-950/20 dark:text-red-300">
+          <div className="rounded-md border border-destructive/30 bg-destructive/5 px-2 py-1 text-xs text-destructive">
             {error}
           </div>
         )}
-      </CardContent>
-    </Card>
+    </div>
   )
 }
 
@@ -960,85 +493,79 @@ function DeployStatusPart({
       : `v${deployment.version}`
 
   return (
-    <Card
-      className={cn(
-        ready
-          ? 'border-sky-200 bg-sky-50/50 dark:border-sky-900/50 dark:bg-sky-950/20'
-          : 'border-red-200 bg-red-50/50 dark:border-red-900/50 dark:bg-red-950/20',
-      )}
-    >
-      <CardContent className="flex items-start gap-3 px-3 py-2">
+    <div className="flex items-start gap-3 rounded-xl border border-border/70 bg-card/70 px-3 py-2">
+      <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted">
         {ready ? (
-          <Rocket className="mt-0.5 size-4 shrink-0 text-sky-600 dark:text-sky-400" />
+          <Rocket className="size-4 text-muted-foreground" />
         ) : (
-          <XCircle className="mt-0.5 size-4 shrink-0 text-red-600 dark:text-red-400" />
+          <XCircle className="size-4 text-destructive" />
         )}
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-medium">
-            {ready
-              ? isExternalStatic
-                ? '外部静态发布已就绪'
-                : isLocalStatic
-                  ? '本地静态发布已就绪'
-                  : '部署预览已就绪'
-              : isExternalStatic
-                ? '外部静态发布失败'
-                : '部署预览失败'}
-          </div>
-          <div className="truncate text-xs text-muted-foreground">
-            {deployment.title} · {sourceLabel}
-            {(isLocalStatic || isExternalStatic) && ` · ${deployment.id}`}
-          </div>
-          {ready ? (
-            <div className="mt-1 space-y-0.5">
-              <div className="truncate font-mono text-[11px] text-sky-700 dark:text-sky-300">
-                {previewUrl}
-              </div>
-              {fallbackPreviewUrl && fallbackPreviewUrl !== previewUrl && (
-                <div className="truncate text-[11px] text-muted-foreground">
-                  本地回退：<span className="font-mono">{fallbackPreviewUrl}</span>
-                </div>
-              )}
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-sm font-medium">
+          {ready
+            ? isExternalStatic
+              ? '外部静态发布已就绪'
+              : isLocalStatic
+                ? '本地静态发布已就绪'
+                : '部署预览已就绪'
+            : isExternalStatic
+              ? '外部静态发布失败'
+              : '部署预览失败'}
+        </div>
+        <div className="truncate text-xs text-muted-foreground">
+          {deployment.title} · {sourceLabel}
+          {(isLocalStatic || isExternalStatic) && ` · ${deployment.id}`}
+        </div>
+        {ready ? (
+          <div className="mt-1 space-y-0.5">
+            <div className="truncate font-mono text-[11px] text-primary">
+              {previewUrl}
             </div>
-          ) : (
-            <div className="mt-1 space-y-0.5">
-              <div className="text-xs text-red-700 dark:text-red-300">
-                {deployment.error ?? 'Unknown deployment error'}
+            {fallbackPreviewUrl && fallbackPreviewUrl !== previewUrl && (
+              <div className="truncate text-[11px] text-muted-foreground">
+                本地回退：<span className="font-mono">{fallbackPreviewUrl}</span>
               </div>
-              {fallbackPreviewUrl && (
-                <div className="truncate text-[11px] text-muted-foreground">
-                  本地回退：<span className="font-mono">{fallbackPreviewUrl}</span>
-                </div>
-              )}
+            )}
+          </div>
+        ) : (
+          <div className="mt-1 space-y-0.5">
+            <div className="text-xs text-destructive">
+              {deployment.error ?? 'Unknown deployment error'}
             </div>
+            {fallbackPreviewUrl && (
+              <div className="truncate text-[11px] text-muted-foreground">
+                本地回退：<span className="font-mono">{fallbackPreviewUrl}</span>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+      {(ready || actionPreviewPath || deployment.sourceDownloadPath || deployment.containerDownloadPath) && (
+        <div className="flex shrink-0 items-center gap-0.5">
+          {actionPreviewPath && (
+            <>
+              <IconAction title={ready ? '打开预览 URL' : '打开本地回退预览'} onClick={() => openPath(actionPreviewPath)}>
+                <ExternalLink className="size-3.5" />
+              </IconAction>
+              <IconAction title={ready ? '复制预览 URL' : '复制本地回退预览'} onClick={() => copyPath(actionPreviewPath)}>
+                <Copy className="size-3.5" />
+              </IconAction>
+            </>
+          )}
+          {deployment.sourceDownloadPath && (
+            <IconLinkAction title="下载源码包" href={deployment.sourceDownloadPath}>
+              <Download className="size-3.5" />
+            </IconLinkAction>
+          )}
+          {deployment.containerDownloadPath && (
+            <IconLinkAction title="下载容器包" href={deployment.containerDownloadPath}>
+              <Package className="size-3.5" />
+            </IconLinkAction>
           )}
         </div>
-        {(ready || actionPreviewPath || deployment.sourceDownloadPath || deployment.containerDownloadPath) && (
-          <div className="flex shrink-0 items-center gap-1">
-            {actionPreviewPath && (
-              <>
-                <IconAction title={ready ? '打开预览 URL' : '打开本地回退预览'} onClick={() => openPath(actionPreviewPath)}>
-                  <ExternalLink className="size-3.5" />
-                </IconAction>
-                <IconAction title={ready ? '复制预览 URL' : '复制本地回退预览'} onClick={() => copyPath(actionPreviewPath)}>
-                  <Copy className="size-3.5" />
-                </IconAction>
-              </>
-            )}
-            {deployment.sourceDownloadPath && (
-              <IconLinkAction title="下载源码包" href={deployment.sourceDownloadPath}>
-                <Download className="size-3.5" />
-              </IconLinkAction>
-            )}
-            {deployment.containerDownloadPath && (
-              <IconLinkAction title="下载容器包" href={deployment.containerDownloadPath}>
-                <Package className="size-3.5" />
-              </IconLinkAction>
-            )}
-          </div>
-        )}
-      </CardContent>
-    </Card>
+      )}
+    </div>
   )
 }
 

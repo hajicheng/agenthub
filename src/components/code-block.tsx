@@ -1,6 +1,6 @@
 'use client'
 
-import { Check, Copy } from 'lucide-react'
+import { Check, Copy, WrapText } from 'lucide-react'
 import { memo, useEffect, useRef, useState } from 'react'
 
 import { getCachedHighlight, normalizeLang, scheduleHighlight } from '@/lib/highlighter'
@@ -64,6 +64,7 @@ function CodeBlockImpl({ code, language, className, streaming = false }: CodeBlo
   })
   const [visible, setVisible] = useState(streaming)
   const [copied, setCopied] = useState(false)
+  const [wrap, setWrap] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
 
   const cachedSync = highlighted?.key === renderKey ? highlighted.html : getCachedHighlight(code, language)
@@ -116,9 +117,8 @@ function CodeBlockImpl({ code, language, className, streaming = false }: CodeBlo
     <div
       ref={containerRef}
       className={cn(
-        'group relative my-2 overflow-hidden rounded-md border',
-        'border-zinc-200 bg-[#f6f8fa] text-zinc-900',
-        'dark:border-zinc-800 dark:bg-[#0d1117] dark:text-zinc-100',
+        'relative my-2 overflow-hidden rounded-xl border border-border/70 bg-muted/35 dark:bg-white/[0.03]',
+        wrap && '[&_pre]:whitespace-pre-wrap! [&_pre]:[overflow-wrap:anywhere]',
         className,
       )}
     >
@@ -131,11 +131,13 @@ function CodeBlockImpl({ code, language, className, streaming = false }: CodeBlo
         <span className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
           {langLabel}
         </span>
+        <button type="button" title="自动换行" aria-pressed={wrap} onClick={() => setWrap(!wrap)}
+          className="ml-auto rounded p-1 hover:bg-muted aria-pressed:text-primary"><WrapText className="size-3.5" /></button>
         <button
           type="button"
           onClick={copy}
           className={cn(
-            'flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] opacity-0 transition group-hover:opacity-100',
+            'flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] transition',
             'text-zinc-500 hover:bg-zinc-200 hover:text-zinc-900',
             'dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100',
           )}

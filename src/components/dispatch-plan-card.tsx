@@ -1,15 +1,16 @@
 'use client'
 
-import { Loader2 } from 'lucide-react'
+import { ChevronRight } from 'lucide-react'
 import { memo, useState } from 'react'
 import { z } from 'zod'
 
 import { AgentAvatar } from '@/components/agent-avatar'
+import { Accordion } from '@/components/chat/work-log/WorkLogRow'
 import { PartList } from '@/components/message-parts'
 import { Button } from '@/components/ui/button'
-import { Card } from '@/components/ui/card'
 import type { MessageRow } from '@/db/schema'
 import { approvePendingDispatchPlan, rejectPendingDispatchPlan } from '@/lib/api'
+import { cn } from '@/lib/utils'
 import type { MessagePart } from '@/shared/types'
 import { useAppStore, useChildMessages, type DispatchState } from '@/stores/app-store'
 
@@ -66,6 +67,7 @@ function DispatchPlanCardImpl({ message, dispatch, callId, taskId }: {
   const childRun = useAppStore((store) => childId ? store.runsByConv[message.conversationId]?.[childId] : undefined)
   const [busy, setBusy] = useState(false)
   const [reviewError, setReviewError] = useState<string | null>(null)
+  const [userOpen, setUserOpen] = useState<boolean | null>(null)
   if (!task) return null
 
   const pendingId = dispatch?.reviewStatus === 'pending' ? dispatch.pendingPlanId : undefined
@@ -94,30 +96,50 @@ function DispatchPlanCardImpl({ message, dispatch, callId, taskId }: {
     }
   }
 
+  const running = status === 'running'
+  const open = userOpen ?? Boolean(pendingId)
+  const hasDetails = Boolean(result?.summary) || !!result?.artifactIds?.length || childMessages.length > 0
+
   return (
-    <Card className="mt-3 gap-2 p-3 text-sm" data-testid="delegation-card">
-      <div className="flex flex-wrap items-center gap-2">
+    <div data-testid="delegation-card" className="mt-3 overflow-hidden rounded-xl border border-border/70 bg-card/50 text-sm">
+      <button
+        type="button"
+        aria-expanded={open}
+        title={open ? '收起委派详情' : '展开委派详情'}
+        onClick={() => setUserOpen(!open)}
+        className="flex w-full min-w-0 items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+      >
         {agent && <AgentAvatar agent={agent} size="xs" />}
-        <span className="font-medium">{agent?.name ?? task.agentId}</span>
-        {status === 'running' && <Loader2 className="size-3.5 animate-spin text-muted-foreground" aria-hidden />}
-        <span className="text-xs text-muted-foreground">{STATUS_LABELS[status]}</span>
-      </div>
-      <p className="max-h-40 overflow-auto whitespace-pre-wrap break-words text-xs text-muted-foreground">{task.task}</p>
+        <span className="shrink-0 text-xs font-medium">{agent?.name ?? task.agentId}</span>
+        <span className={cn('min-w-0 flex-1 truncate text-xs', running ? 'live-tool-shine text-secondary-label' : 'text-muted-foreground')}>
+          {task.task}
+        </span>
+        <span className={cn('shrink-0 text-[11px]', status === 'failed' ? 'text-destructive' : 'text-muted-foreground')}>
+          {STATUS_LABELS[status]}
+        </span>
+        <ChevronRight className={cn('size-3 shrink-0 text-muted-foreground/60 transition-transform', open && 'rotate-90')} />
+      </button>
       {pendingId && (
-        <div className="flex gap-2">
+        <div className="flex gap-2 px-3 pb-2">
           <Button size="sm" variant="outline" disabled={busy} onClick={() => void review('reject')}>拒绝</Button>
           <Button size="sm" disabled={busy} onClick={() => void review('approve')}>批准任务</Button>
         </div>
       )}
-      {(reviewError || error) && <p role="alert" className="text-xs text-destructive">{reviewError ?? error}</p>}
-      {result?.feedback && <p className="whitespace-pre-wrap text-xs text-muted-foreground">{result.feedback}</p>}
-      {(result?.summary || !!result?.artifactIds?.length || childMessages.length > 0) && (
-        <details className="border-t border-border pt-2">
-          <summary className="cursor-pointer text-xs font-medium">执行详情</summary>
-          <div className="mt-2 space-y-3">
+      {(reviewError || error) && <p role="alert" className="px-3 pb-2 text-xs text-destructive">{reviewError ?? error}</p>}
+      <Accordion open={open} className="space-y-2 border-t border-border/60 px-3 py-2">
+        <p className="max-h-40 overflow-auto whitespace-pre-wrap break-words text-xs text-muted-foreground">{task.task}</p>
+        {result?.feedback && <p className="whitespace-pre-wrap text-xs text-muted-foreground">{result.feedback}</p>}
+        {hasDetails && (
+          <div className="space-y-2">
+            <div className="text-[11px] font-medium text-secondary-label">执行详情</div>
             {childMessages.length > 0
               ? childMessages.map((child) => (
-                  <PartList key={child.id} parts={child.parts} conversationId={message.conversationId} />
+                  <PartList
+                    key={child.id}
+                    parts={child.parts}
+                    conversationId={message.conversationId}
+                    isStreaming={child.status === 'streaming'}
+                  />
                 ))
               : result?.summary && <PartList parts={[{ type: 'text', content: result.summary }]} conversationId={message.conversationId} />}
             {!!result?.artifactIds?.length && (
@@ -127,9 +149,9 @@ function DispatchPlanCardImpl({ message, dispatch, callId, taskId }: {
               />
             )}
           </div>
-        </details>
-      )}
-    </Card>
+        )}
+      </Accordion>
+    </div>
   )
 }
 

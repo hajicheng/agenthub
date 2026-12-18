@@ -1,15 +1,16 @@
 'use client'
 
-import { CornerUpLeft, Loader2, Pencil, Pin, RotateCcw, Star, Trash2 } from 'lucide-react'
+import { Copy, Check, CornerUpLeft, Loader2, Pencil, Pin, RotateCcw, Star, Trash2 } from 'lucide-react'
 import dynamic from 'next/dynamic'
-import { memo, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 
 import { AgentInfoPopover } from '@/components/agent-info-popover'
 import { EditMessageInput } from '@/components/edit-message-input'
 import { MessageMentions } from '@/components/markdown'
 import { PartList } from '@/components/message-parts'
 import { QuotedMessage } from '@/components/quoted-message'
-import { Avatar, AvatarFallback } from '@/components/ui/avatar'
+import { AgentAvatar } from '@/components/agent-avatar'
+import { ImageGallery } from '@/components/chat/image-lightbox'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -54,10 +55,13 @@ function findDelegationCallIds(parts: MessagePart[]) {
 
 function MessageItemImpl({
   message,
+  groupedWithPrev, groupedWithNext,
   isLatestUser = false,
   isLatestAgent = false,
 }: {
   message: MessageRow
+  groupedWithPrev?: boolean
+  groupedWithNext?: boolean
   isLatestUser?: boolean
   isLatestAgent?: boolean
 }) {
@@ -110,13 +114,20 @@ function MessageItemImpl({
   const [busy, setBusy] = useState(false)
   const [confirmWithdraw, setConfirmWithdraw] = useState(false)
 
-  // 原 message.parts 中的 text 部分（用于 inline edit 的初始值）
-  const initialText = isUser
-    ? message.parts
-        .filter((p) => p.type === 'text')
-        .map((p) => (p.type === 'text' ? p.content : ''))
-        .join('\n')
-    : ''
+  const group = useAppStore(s => s.conversations[message.conversationId]?.mode === 'group')
+  const [copyStatus, setCopyStatus] = useState<'已复制' | '复制失败' | null>(null)
+  useEffect(() => {
+    if (!copyStatus) return
+    const timer = setTimeout(() => setCopyStatus(null), 1800)
+    return () => clearTimeout(timer)
+  }, [copyStatus])
+  const initialText = message.parts.filter(p => p.type === 'text').map(p => p.content).join('\n')
+  const copyText = message.parts.flatMap(p => p.type === 'text' ? [p.content] :
+    p.type === 'code' ? ['```' + p.language + '\n' + p.content + '\n```'] : []).join('\n')
+  const images = isUser ? message.parts.flatMap(p => p.type === 'image_attachment'
+    ? [{ id: p.attachmentId, fileName: p.fileName }] : []) : []
+  const mediaOnly = images.length > 0 && !parentMessage &&
+    message.parts.every(p => p.type === 'image_attachment' || (p.type === 'text' && !p.content.trim()))
 
   const jumpToParent = () => {
     if (!parentMessage) return
@@ -202,75 +213,40 @@ function MessageItemImpl({
       data-role={message.role}
       data-status={message.status}
       className={cn(
-        'group flex items-start gap-3 rounded-lg',
-        message.status === 'streaming' && 'animate-in fade-in slide-in-from-bottom-1',
-        isUser && 'flex-row-reverse',
+        'relative min-w-0 first:mt-0', groupedWithPrev ? 'mt-1' : 'mt-5',
       )}
     >
-      {isUser ? (
-        <Avatar className="size-8 shrink-0 bg-primary text-primary-foreground">
-          <AvatarFallback className="bg-primary text-sm text-primary-foreground">
-            我
-          </AvatarFallback>
-        </Avatar>
-      ) : agent ? (
-        <AgentInfoPopover
-          agent={agent}
-          size="md"
-          avatarClassName={cn(
-            'transition-all',
-            message.status === 'streaming' && 'ring-2 ring-primary ring-offset-1',
-          )}
-        />
-      ) : (
-        <Avatar className="size-8 shrink-0">
-          <AvatarFallback className="text-sm">
-            {message.role === 'system' ? '系' : '?'}
-          </AvatarFallback>
-        </Avatar>
-      )}
-
-      <div className={cn('flex max-w-[80%] min-w-0 flex-1 flex-col gap-1', isUser && 'items-end')}>
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <span className="font-medium">{name}</span>
-          <span>{formatTime(message.createdAt)}</span>
-          {isBookmarked && (
-            <span className="text-amber-500" title="已收藏（导航书签）">
-              <Star className="size-3 fill-amber-400" />
-            </span>
-          )}
-          {isPinned && (
-            <span className="text-primary" title="已 pin（注入 LLM 长期上下文）">
-              <Pin className="size-3 fill-primary" />
-            </span>
-          )}
-          {message.status === 'streaming' && (
-            <Loader2 className="size-3 animate-spin text-muted-foreground/70" />
-          )}
-          {/* Agent 消息的 token 用量小标，hover 看拆分 */}
-          {!isUser && message.usage && (
-            <span
-              className="cursor-help font-mono text-[10px] text-muted-foreground/60"
-              title={`新 Input: ${message.usage.inputTokens.toLocaleString()}\nOutput: ${message.usage.outputTokens.toLocaleString()}${message.usage.cacheReadTokens > 0 ? `\nCache 命中: ${message.usage.cacheReadTokens.toLocaleString()}` : ''}`}
-            >
-              {formatTokenShort(
-                message.usage.inputTokens +
-                  message.usage.outputTokens +
-                  message.usage.cacheReadTokens,
-              )}{' '}
-              tok
-            </span>
-          )}
-        </div>
+      <div className={cn('flex min-w-0 flex-col gap-1', isUser && 'items-end')}>
+        {isUser || groupedWithPrev ? <span className="sr-only">{name}</span> : (
+          <div className="mb-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+            {agent && group ? <>
+              <button type="button" title={'提及 ' + name} className="flex items-center gap-1.5 font-medium text-foreground"
+                onClick={e => e.currentTarget.closest('main')?.querySelector('[data-testid="composer-input"]')
+                  ?.dispatchEvent(new CustomEvent('chat-mention', { detail: { id: agent.id, name } }))}>
+                <AgentAvatar agent={agent} size="xs" className="size-[22px]" />{name}
+              </button>
+              {agent.isOrchestrator && <span className="rounded bg-primary/10 px-1 text-primary">主控</span>}
+              <AgentInfoPopover agent={agent} infoOnly />
+              <span className="min-w-0 truncate">{agent.description}</span>
+            </> : <>
+              {agent && <AgentInfoPopover agent={agent} size="xs" avatarClassName="size-5" />}
+              <span className="font-medium text-foreground/85">{name}</span>
+              <span className="truncate">{agent?.modelId}</span>
+            </>}
+          </div>
+        )}
 
         <div
           data-selection-target="message"
           data-selection-label={isUser ? '我的消息' : `${name} 的消息`}
           className={cn(
-            'min-w-0 rounded-lg border bg-card px-3 py-2',
-            isUser && 'bg-primary/5 border-primary/20',
-            message.status === 'error' && 'border-red-300 bg-red-50/40 dark:border-red-900/50 dark:bg-red-950/20',
-            message.status === 'aborted' && 'border-zinc-300 bg-zinc-50/60 dark:border-zinc-700 dark:bg-zinc-900/40',
+            'min-w-0 [overflow-wrap:anywhere]',
+            isUser ? 'max-w-[82%] overflow-hidden rounded-2xl' : 'w-full',
+            isUser && !mediaOnly && 'bg-message px-3.5 py-2.5 text-message-foreground',
+            isUser && images.length > 1 && 'w-96',
+            isUser && groupedWithPrev && 'rounded-tr-md',
+            isUser && groupedWithNext && 'rounded-br-md',
+            message.status === 'error' && 'rounded-xl border border-destructive/25 bg-destructive/5 px-3.5 py-2.5',
             editing && 'w-full max-w-xl',
             isHighlighted && 'message-glow',
           )}
@@ -297,9 +273,10 @@ function MessageItemImpl({
                 </div>
               )}
 
+              {!!images.length && <ImageGallery images={images} />}
               <MessageMentions value={mentions}>
                 <PartList
-                  parts={visibleParts}
+                  parts={images.length ? visibleParts.filter(p => p.type !== 'image_attachment') : visibleParts}
                   conversationId={message.conversationId}
                   isStreaming={message.status === 'streaming'}
                 />
@@ -314,75 +291,112 @@ function MessageItemImpl({
           )}
         </div>
 
-        {/* 操作工具栏 — 永远渲染占位，仅 hover 时可见。
-            放在 bubble 外避免历史/最新消息按钮数量不同导致 meta 行宽度抖动；
-            invisible 而非 hidden 是为了不让 hover 时 bubble 下方多出一行高度导致页面流动。 */}
         {!editing && (
-          <div
-            className={cn(
-              'flex gap-2 text-xs text-muted-foreground invisible group-hover:visible',
-              isUser && 'justify-end',
+          <div className={cn('flex h-6 items-center gap-2 text-[11px] text-muted-foreground/70 tabular-nums',
+            isUser && 'flex-row-reverse', groupedWithNext && 'h-5')}>
+            <span>{formatTime(message.createdAt)}</span>
+            {message.status === 'aborted' && <span className="rounded-full bg-muted px-2">已中止</span>}
+            {isBookmarked && (
+              <span className="text-amber-500" title="已收藏（导航书签）">
+                <Star className="size-3 fill-amber-400" />
+              </span>
             )}
-          >
-            <button
-              type="button"
-              onClick={() => setReplyTarget(message.conversationId, message.id)}
-              className="transition hover:text-foreground"
-              title="引用回复"
-            >
-              <CornerUpLeft className="size-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleTogglePin()}
-              disabled={busy || (!isPinned && pinnedCount >= PIN_LIMIT_PER_CONVERSATION)}
-              className={cn(
-                'transition disabled:opacity-30',
-                isPinned ? 'text-primary hover:text-primary/80' : 'hover:text-foreground',
-              )}
-              title={
-                isPinned
-                  ? '取消 pin（不再注入 LLM 上下文）'
-                  : pinnedCount >= PIN_LIMIT_PER_CONVERSATION
-                    ? `已达 ${PIN_LIMIT_PER_CONVERSATION} 条上限，请先取消其它 pin`
-                    : 'Pin 此消息（注入 LLM 长期上下文）'
-              }
-            >
-              <Pin className={cn('size-3.5', isPinned && 'fill-primary')} />
-            </button>
-            {showWithdrawAndEdit && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setEditing(true)}
-                  disabled={busy}
-                  className="transition hover:text-foreground disabled:opacity-30"
-                  title="编辑文字并重发（保留附件）"
-                >
-                  <Pencil className="size-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmWithdraw(true)}
-                  disabled={busy}
-                  className="transition hover:text-red-600 disabled:opacity-30"
-                  title="撤回此消息及之后的回复"
-                >
-                  <Trash2 className="size-3.5" />
-                </button>
-              </>
+            {isPinned && (
+              <span className="text-primary" title="已 pin（注入 LLM 长期上下文）">
+                <Pin className="size-3 fill-primary" />
+              </span>
             )}
-            {showRegenerate && (
+            {message.status === 'streaming' && (
+              <Loader2 className="size-3 animate-spin text-muted-foreground/70" />
+            )}
+            {/* Agent 消息的 token 用量小标，hover 看拆分 */}
+            {!isUser && message.usage && (
+              <span
+                className="cursor-help font-mono text-[10px] text-muted-foreground/60"
+                title={`新 Input: ${message.usage.inputTokens.toLocaleString()}\nOutput: ${message.usage.outputTokens.toLocaleString()}${message.usage.cacheReadTokens > 0 ? `\nCache 命中: ${message.usage.cacheReadTokens.toLocaleString()}` : ''}`}
+              >
+                {formatTokenShort(
+                  message.usage.inputTokens +
+                    message.usage.outputTokens +
+                    message.usage.cacheReadTokens,
+                )}{' '}
+                tok
+              </span>
+            )}
+            <div className="message-actions flex items-center gap-2 text-muted-foreground">
+              {copyText && <button type="button" title="复制正文" onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(copyText)
+                  setCopyStatus('已复制')
+                } catch {
+                  setCopyStatus('复制失败')
+                }
+              }}>
+                {copyStatus === '已复制' ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+              </button>}
+              {copyStatus && <span role="status" className={copyStatus === '已复制' ? 'sr-only' : 'text-destructive'}>
+                {copyStatus}
+              </span>}
               <button
                 type="button"
-                onClick={() => void handleRegenerate()}
-                disabled={busy}
-                className="transition hover:text-foreground disabled:opacity-30"
-                title="重新生成（删除当前回答，重新让 agent 回答最后一条提问）"
+                onClick={() => setReplyTarget(message.conversationId, message.id)}
+                className="transition hover:text-foreground"
+                title="引用回复"
               >
-                <RotateCcw className={cn('size-3.5', busy && 'animate-spin')} />
+                <CornerUpLeft className="size-3.5" />
               </button>
-            )}
+              <button
+                type="button"
+                onClick={() => void handleTogglePin()}
+                disabled={busy || (!isPinned && pinnedCount >= PIN_LIMIT_PER_CONVERSATION)}
+                className={cn(
+                  'transition disabled:opacity-30',
+                  isPinned ? 'text-primary hover:text-primary/80' : 'hover:text-foreground',
+                )}
+                title={
+                  isPinned
+                    ? '取消 pin（不再注入 LLM 上下文）'
+                    : pinnedCount >= PIN_LIMIT_PER_CONVERSATION
+                      ? `已达 ${PIN_LIMIT_PER_CONVERSATION} 条上限，请先取消其它 pin`
+                      : 'Pin 此消息（注入 LLM 长期上下文）'
+                }
+              >
+                <Pin className={cn('size-3.5', isPinned && 'fill-primary')} />
+              </button>
+              {showWithdrawAndEdit && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setEditing(true)}
+                    disabled={busy}
+                    className="transition hover:text-foreground disabled:opacity-30"
+                    title="编辑文字并重发（保留附件）"
+                  >
+                    <Pencil className="size-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmWithdraw(true)}
+                    disabled={busy}
+                    className="transition hover:text-red-600 disabled:opacity-30"
+                    title="撤回此消息及之后的回复"
+                  >
+                    <Trash2 className="size-3.5" />
+                  </button>
+                </>
+              )}
+              {showRegenerate && (
+                <button
+                  type="button"
+                  onClick={() => void handleRegenerate()}
+                  disabled={busy}
+                  className="transition hover:text-foreground disabled:opacity-30"
+                  title="重新生成（删除当前回答，重新让 agent 回答最后一条提问）"
+                >
+                  <RotateCcw className={cn('size-3.5', busy && 'animate-spin')} />
+                </button>
+              )}
+            </div>
           </div>
         )}
       </div>

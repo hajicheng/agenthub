@@ -2,15 +2,17 @@
 
 import { useEffect, useRef, useState } from 'react'
 
+import { isBashAttentionResult } from '@/components/chat/work-log/tool-values'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { backgroundTool, fetchToolLog } from '@/lib/api'
 import { useAppStore } from '@/stores/app-store'
 
-export function BashLiveOutput({ conversationId, callId, completion }: {
+export function BashLiveOutput({ conversationId, callId, completion, collapsed = false }: {
   conversationId: string
   callId: string
   completion?: { result: unknown; isError: boolean }
+  collapsed?: boolean
 }) {
   const live = useAppStore((s) => s.liveToolOutputByCallId[callId])
   const runId = useAppStore((s) => live?.runId ?? Object.values(s.messages).find((message) =>
@@ -19,20 +21,11 @@ export function BashLiveOutput({ conversationId, callId, completion }: {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [log, setLog] = useState<string | null>(null)
-  const [seconds, setSeconds] = useState(0)
   const terminal = useRef<HTMLPreElement>(null)
   const follow = useRef(true)
   const text = [live?.stdout, live?.stderr].filter(Boolean).join('\n')
   const result = completion?.result !== null && typeof completion?.result === 'object'
     ? completion.result as Record<string, unknown> : null
-
-  useEffect(() => {
-    if (completion) return
-    const started = Date.now()
-    const elapsed = live?.elapsedMs ?? 0
-    const timer = setInterval(() => setSeconds(Math.floor((elapsed + Date.now() - started) / 1000)), 1000)
-    return () => clearInterval(timer)
-  }, [completion, live?.elapsedMs])
 
   useEffect(() => {
     if (terminal.current && follow.current) terminal.current.scrollTop = terminal.current.scrollHeight
@@ -62,19 +55,28 @@ export function BashLiveOutput({ conversationId, callId, completion }: {
     }
   }
 
+  // 折叠态仅保留中止/转后台这类需要被看见的状态，其余收口到摘要行
+  if (collapsed && !isBashAttentionResult(completion)) return null
+
+  const hasActions = (!completion && Boolean(runId))
+    || result?.aborted === true
+    || result?.backgrounded === true
+    || Boolean(live || result?.logId)
+
+  if (completion && !hasActions && !error && log === null) return null
+
   return <div className="space-y-1" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>
     {!completion && <pre ref={terminal} data-testid="live-tool-output"
       onScroll={() => { const element = terminal.current; if (element) follow.current = element.scrollHeight - element.scrollTop - element.clientHeight < 40 }}
-      className="max-h-48 overflow-auto rounded border bg-background/70 p-2 font-mono text-[11px] whitespace-pre-wrap break-all">
+      className="max-h-48 overflow-auto rounded-md border border-border/60 bg-muted/40 px-2.5 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-all">
       {text || '等待命令输出…'}
     </pre>}
-    <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-      <span>{Math.round((typeof result?.elapsedMs === 'number' ? result.elapsedMs : Math.max(live?.elapsedMs ?? 0, seconds * 1000)) / 1000)} 秒</span>
+    {hasActions && <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
       {result?.aborted === true && <span>{result.action === 'pause' ? '运行已暂停' : '已由用户中止'}</span>}
       {result?.backgrounded === true && <span>已转后台运行</span>}
       {!completion && runId && <Button size="xs" variant="outline" disabled={busy} onClick={() => void transfer()}>转后台运行</Button>}
       {(live || result?.logId) && <Button size="xs" variant="ghost" onClick={() => void openLog()}>查看完整日志</Button>}
-    </div>
+    </div>}
     {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
     <Dialog open={log !== null} onOpenChange={(open) => { if (!open) setLog(null) }}>
       <DialogContent className="sm:max-w-3xl">

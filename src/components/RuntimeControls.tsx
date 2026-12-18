@@ -24,12 +24,12 @@ import { useAppStore } from '@/stores/app-store'
 
 const Diff = dynamic(() => import('react-diff-viewer-continued'), { ssr: false })
 const toolArgsSchema = z.record(z.string(), z.unknown())
-const approvalModes: Record<ApprovalMode, { label: string; detail: string }> = {
-  ask: { label: '逐项询问 / Ask', detail: '受控操作先由你批准，也可记住本会话授权。' },
-  auto: { label: '自动评审 / Auto', detail: '低风险操作可自动通过，其余交给你确认。' },
-  full: { label: '完全访问 / Full', detail: '普通受控操作直接执行，关键命令仍需人工批准。' },
+export const APPROVAL_MODES: Record<ApprovalMode, { label: string; shortLabel: string; detail: string }> = {
+  ask: { label: '逐项询问 / Ask', shortLabel: 'Ask', detail: '受控操作先由你批准，也可记住本会话授权。' },
+  auto: { label: '自动评审 / Auto', shortLabel: 'Auto', detail: '低风险操作可自动通过，其余交给你确认。' },
+  full: { label: '完全访问 / Full', shortLabel: 'Full', detail: '普通受控操作直接执行，关键命令仍需人工批准。' },
 }
-const noticeLabels: Record<GuardrailKind, string> = {
+export const GUARDRAIL_LABELS: Record<GuardrailKind, string> = {
   loop_warn: '工具反复返回相同结果，已提醒 Agent 调整做法。',
   loop_capped: '重复工具调用达到上限，Agent 正在收尾。',
   budget_warn: '本次运行已使用 80% 的 Token 预算。',
@@ -37,12 +37,18 @@ const noticeLabels: Record<GuardrailKind, string> = {
   dangling_repaired: '已修复中断的工具调用记录。',
 }
 
-export function RuntimePolicyControls({ conversation }: { conversation: ConversationWithMeta }) {
-  const mode = conversation.approvalMode ?? (conversation.fsWriteApprovalMode === 'auto' ? 'full' : 'ask')
+export function RuntimePolicyDialog({
+  conversation,
+  open,
+  onOpenChange,
+}: {
+  conversation: ConversationWithMeta
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}) {
   const upsert = useAppStore((s) => s.upsertConversation)
-  const [open, setOpen] = useState(false)
   const [grants, setGrants] = useState<ToolApprovalGrant[]>([])
-  const [budget, setBudget] = useState('')
+  const [budget, setBudget] = useState(() => String(conversation.runTokenBudget ?? ''))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const id = conversation.id
@@ -55,11 +61,11 @@ export function RuntimePolicyControls({ conversation }: { conversation: Conversa
     return () => { live = false }
   }, [id, open])
 
-  const savePolicy = async (patch: { approvalMode?: ApprovalMode; runTokenBudget?: number | null }) => {
+  const saveBudget = async () => {
     setBusy(true)
     setError('')
     try {
-      upsert(await updateRunPolicy(id, patch))
+      upsert(await updateRunPolicy(id, { runTokenBudget: budget ? Number(budget) : null }))
     } catch (err) {
       setError(String(err))
     } finally {
@@ -81,64 +87,100 @@ export function RuntimePolicyControls({ conversation }: { conversation: Conversa
   }
 
   return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>工具权限</DialogTitle>
+          <DialogDescription>管理本会话记住的工具授权和单次运行预算。</DialogDescription>
+        </DialogHeader>
+        <div className="flex items-end gap-2">
+          <label className="grid flex-1 gap-1 text-sm">
+            Token 预算
+            <Input type="number" min={1} value={budget} placeholder="使用全局预算" onChange={(event) => setBudget(event.target.value)} />
+          </label>
+          <Button variant="outline" disabled={busy || (budget !== '' && (!Number.isSafeInteger(Number(budget)) || Number(budget) < 1))}
+            onClick={() => void saveBudget()}>保存预算</Button>
+        </div>
+        <ul className="max-h-64 space-y-2 overflow-auto">
+          {grants.map((grant) => (
+            <li key={grant.id} className="flex items-center justify-between gap-2 rounded-md border p-2 text-sm">
+              <span className="min-w-0 break-all">{grant.toolName} · {grant.label}</span>
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => void revoke(grant.id)}>撤销</Button>
+            </li>
+          ))}
+        </ul>
+        {grants.length ? <Button variant="outline" disabled={busy} onClick={() => void revoke('all')}>撤销全部授权</Button>
+          : <p className="text-sm text-muted-foreground">没有已记住的工具授权。</p>}
+        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+export function RuntimePolicyControls({ conversation }: { conversation: ConversationWithMeta }) {
+  const mode = conversation.approvalMode ?? (conversation.fsWriteApprovalMode === 'auto' ? 'full' : 'ask')
+  const upsert = useAppStore((s) => s.upsertConversation)
+  const [open, setOpen] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const id = conversation.id
+
+  const savePolicy = async (patch: { approvalMode?: ApprovalMode; runTokenBudget?: number | null }) => {
+    setBusy(true)
+    setError('')
+    try {
+      upsert(await updateRunPolicy(id, patch))
+    } catch (err) {
+      setError(String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const revokeAll = async () => {
+    setBusy(true)
+    setError('')
+    try {
+      await revokeToolGrant(id, 'all')
+    } catch (err) {
+      setError(String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
     <>
       <DropdownMenu>
         <DropdownMenuTrigger disabled={busy}
           render={<Button type="button" variant="ghost" size="sm" aria-label="工具审批模式" className={mode === 'full' ? 'text-destructive' : ''} />}>
           <Shield className="size-4" />
-          {approvalModes[mode].label}
+          {APPROVAL_MODES[mode].label}
           <ChevronDown className="size-3 text-muted-foreground" />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-80">
           <DropdownMenuRadioGroup value={mode} onValueChange={(value) => void savePolicy({ approvalMode: value as ApprovalMode })}>
-            {(Object.keys(approvalModes) as ApprovalMode[]).map((choice) => (
+            {(Object.keys(APPROVAL_MODES) as ApprovalMode[]).map((choice) => (
               <DropdownMenuRadioItem key={choice} value={choice} closeOnClick className="min-h-12">
                 <span className="grid gap-0.5">
-                  <span className={choice === 'full' ? 'text-destructive' : ''}>{approvalModes[choice].label}</span>
-                  <span className="text-xs text-muted-foreground">{approvalModes[choice].detail}</span>
+                  <span className={choice === 'full' ? 'text-destructive' : ''}>{APPROVAL_MODES[choice].label}</span>
+                  <span className="text-xs text-muted-foreground">{APPROVAL_MODES[choice].detail}</span>
                 </span>
               </DropdownMenuRadioItem>
             ))}
           </DropdownMenuRadioGroup>
           <DropdownMenuSeparator />
-          <DropdownMenuItem onClick={() => void revoke('all')}>撤销本会话授权</DropdownMenuItem>
+          <DropdownMenuItem onClick={() => void revokeAll()}>撤销本会话授权</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
       <Button size="icon-sm" variant="ghost" aria-label="工具权限" title="工具权限" onClick={() => {
         setError('')
-        setBudget(String(conversation.runTokenBudget ?? ''))
         setOpen(true)
       }}>
         <SlidersHorizontal className="size-4" />
       </Button>
       {!open && error && <span role="alert" className="text-xs text-destructive">{error}</span>}
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>工具权限</DialogTitle>
-            <DialogDescription>管理本会话记住的工具授权和单次运行预算。</DialogDescription>
-          </DialogHeader>
-          <div className="flex items-end gap-2">
-            <label className="grid flex-1 gap-1 text-sm">
-              Token 预算
-              <Input type="number" min={1} value={budget} placeholder="使用全局预算" onChange={(event) => setBudget(event.target.value)} />
-            </label>
-            <Button variant="outline" disabled={busy || (budget !== '' && (!Number.isSafeInteger(Number(budget)) || Number(budget) < 1))}
-              onClick={() => void savePolicy({ runTokenBudget: budget ? Number(budget) : null })}>保存预算</Button>
-          </div>
-          <ul className="max-h-64 space-y-2 overflow-auto">
-            {grants.map((grant) => (
-              <li key={grant.id} className="flex items-center justify-between gap-2 rounded-md border p-2 text-sm">
-                <span className="min-w-0 break-all">{grant.toolName} · {grant.label}</span>
-                <Button size="sm" variant="ghost" disabled={busy} onClick={() => void revoke(grant.id)}>撤销</Button>
-              </li>
-            ))}
-          </ul>
-          {grants.length ? <Button variant="outline" disabled={busy} onClick={() => void revoke('all')}>撤销全部授权</Button>
-            : <p className="text-sm text-muted-foreground">没有已记住的工具授权。</p>}
-          {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
-        </DialogContent>
-      </Dialog>
+      {open && <RuntimePolicyDialog key={`${id}-${conversation.runTokenBudget ?? ''}`} conversation={conversation} open={open} onOpenChange={setOpen} />}
     </>
   )
 }
@@ -159,7 +201,7 @@ export function RuntimeNotices({ conversationId }: { conversationId: string }) {
   if (!notices.length && !approvals.length) return null
   return (
     <div className="max-h-[40vh] shrink-0 space-y-2 overflow-auto border-t px-3 py-2">
-      {notices.map(({ runId, kind }) => <p role="status" className="text-xs text-amber-800 dark:text-amber-300" key={`${runId}-${kind}`}>{noticeLabels[kind]}</p>)}
+      {notices.map(({ runId, kind }) => <p role="status" className="text-xs text-amber-800 dark:text-amber-300" key={`${runId}-${kind}`}>{GUARDRAIL_LABELS[kind]}</p>)}
       {approvals.map((approval) => <ToolApprovalCard key={approval.id} approval={approval} />)}
     </div>
   )

@@ -1,7 +1,11 @@
 'use client'
 
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import { grouped } from '@/lib/message-group'
 
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+
+import { ScrollToEndButton } from '@/components/chat/timeline/ScrollToEndButton'
+import { TimelineMinimap } from '@/components/chat/timeline/TimelineMinimap'
 import { MessageItem } from '@/components/message-item'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import type { MessageRow } from '@/db/schema'
@@ -11,10 +15,18 @@ import { useAppStore, useMessagesForConversation } from '@/stores/app-store'
 const STICKY_BOTTOM_THRESHOLD_PX = 120
 const STREAM_SCROLL_THROTTLE_MS = 80
 
-function MessageListImpl({ conversationId }: { conversationId: string }) {
+function MessageListImpl({
+  conversationId,
+  hideEmptyPlaceholder = false,
+}: {
+  conversationId: string
+  hideEmptyPlaceholder?: boolean
+}) {
   const messages = useMessagesForConversation(conversationId)
   const setMessagesForConversation = useAppStore((s) => s.setMessagesForConversation)
   const messageIdsByConv = useAppStore((s) => s.messageIdsByConv[conversationId])
+  const [scrollButtonConvId, setScrollButtonConvId] = useState<string | null>(null)
+  const showScrollToEnd = scrollButtonConvId === conversationId
 
   const { latestUserId, latestAgentId } = useMemo(() => {
     let userId: string | null = null
@@ -28,10 +40,13 @@ function MessageListImpl({ conversationId }: { conversationId: string }) {
     return { latestUserId: userId, latestAgentId: agentId }
   }, [messages])
 
+  const laneRef = useRef<HTMLDivElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
   const scrollFrameRef = useRef<number | null>(null)
   const scrollTimerRef = useRef<number | null>(null)
   const stickToBottomRef = useRef(true)
+  const autoScrollingRef = useRef(false)
+  const autoScrollTimerRef = useRef<number | null>(null)
   const initialScrolledConvRef = useRef<string | null>(null)
   const lastMessageIdRef = useRef<string | null>(null)
   const lastMessage = messages[messages.length - 1]
@@ -41,6 +56,14 @@ function MessageListImpl({ conversationId }: { conversationId: string }) {
   const lastMessagePartCount = lastMessage?.parts.length ?? 0
   const lastMessageContentLength = getMessageContentLength(lastMessage)
   const hasMessages = messages.length > 0
+
+  const clearAutoScrolling = useCallback(() => {
+    autoScrollingRef.current = false
+    if (autoScrollTimerRef.current !== null) {
+      window.clearTimeout(autoScrollTimerRef.current)
+      autoScrollTimerRef.current = null
+    }
+  }, [])
 
   const cancelScheduledScroll = useCallback(() => {
     if (scrollTimerRef.current !== null) {
@@ -77,26 +100,74 @@ function MessageListImpl({ conversationId }: { conversationId: string }) {
 
   useLayoutEffect(() => {
     stickToBottomRef.current = true
+    clearAutoScrolling()
     initialScrolledConvRef.current = null
     lastMessageIdRef.current = null
     cancelScheduledScroll()
-    return cancelScheduledScroll
-  }, [cancelScheduledScroll, conversationId])
+    return () => {
+      clearAutoScrolling()
+      cancelScheduledScroll()
+    }
+  }, [cancelScheduledScroll, clearAutoScrolling, conversationId])
+
+  const isStreamingAny = useMemo(
+    () => messages.some((m) => m.status === 'streaming'),
+    [messages],
+  )
+
+  const scrollToEndSmooth = useCallback(() => {
+    const viewport = viewportRef.current
+    if (!viewport) return
+    clearAutoScrolling()
+    stickToBottomRef.current = true
+    autoScrollingRef.current = true
+    setScrollButtonConvId(null)
+    viewport.scrollTo({ top: viewport.scrollHeight, behavior: 'smooth' })
+    autoScrollTimerRef.current = window.setTimeout(() => {
+      autoScrollingRef.current = false
+      autoScrollTimerRef.current = null
+      const el = viewportRef.current
+      if (!el) return
+      const near = isNearBottom(el)
+      stickToBottomRef.current = near
+      setScrollButtonConvId(!near && el.scrollHeight > el.clientHeight + STICKY_BOTTOM_THRESHOLD_PX ? conversationId : null)
+    }, 600)
+  }, [clearAutoScrolling, conversationId])
 
   useEffect(() => {
     const viewport = viewportRef.current
     if (!viewport) return
 
     const updateStickiness = () => {
-      stickToBottomRef.current = isNearBottom(viewport)
+      const near = isNearBottom(viewport)
+      if (autoScrollingRef.current) {
+        if (near) clearAutoScrolling()
+        return
+      }
+      stickToBottomRef.current = near
+      setScrollButtonConvId(
+        !near && viewport.scrollHeight > viewport.clientHeight + STICKY_BOTTOM_THRESHOLD_PX ? conversationId : null,
+      )
+    }
+
+    const cancelOnUserUpwardScroll = (event: WheelEvent) => {
+      if (event.deltaY < 0 && autoScrollingRef.current) clearAutoScrolling()
+    }
+    const cancelOnTouch = () => {
+      if (autoScrollingRef.current) clearAutoScrolling()
     }
 
     viewport.addEventListener('scroll', updateStickiness, { passive: true })
-    updateStickiness()
+    viewport.addEventListener('wheel', cancelOnUserUpwardScroll, { passive: true })
+    viewport.addEventListener('touchstart', cancelOnTouch, { passive: true })
+    const frame = window.requestAnimationFrame(updateStickiness)
     return () => {
       viewport.removeEventListener('scroll', updateStickiness)
+      viewport.removeEventListener('wheel', cancelOnUserUpwardScroll)
+      viewport.removeEventListener('touchstart', cancelOnTouch)
+      window.cancelAnimationFrame(frame)
     }
-  }, [conversationId, hasMessages])
+  }, [clearAutoScrolling, conversationId, hasMessages])
 
   useEffect(() => {
     if (messageIdsByConv) return
@@ -144,27 +215,46 @@ function MessageListImpl({ conversationId }: { conversationId: string }) {
     scheduleScrollToBottom,
   ])
 
+  useLayoutEffect(() => {
+    const lane = laneRef.current
+    if (!lane) return
+    const resize = new ResizeObserver(() => scheduleScrollToBottom())
+    resize.observe(lane, { box: 'border-box' })
+    return () => resize.disconnect()
+  }, [hasMessages, scheduleScrollToBottom])
+
   if (messages.length === 0) {
+    if (hideEmptyPlaceholder) return null
     return (
-      <div className="flex min-h-0 flex-1 items-center justify-center p-8 text-sm text-muted-foreground">
+      <div className="flex min-h-0 flex-1 items-center justify-center p-8 pb-[calc(var(--composer-inset,0px)+2rem)] text-sm text-muted-foreground">
         还没有消息，发一条试试。
       </div>
     )
   }
 
   return (
-    <ScrollArea className="min-h-0 flex-1" viewportRef={viewportRef}>
-      <div className="space-y-4 p-4">
-        {messages.map((m) => (
-          <MessageItem
-            key={m.id}
-            message={m}
-            isLatestUser={m.id === latestUserId}
-            isLatestAgent={m.id === latestAgentId}
-          />
-        ))}
-      </div>
-    </ScrollArea>
+    <>
+      <TimelineMinimap conversationId={conversationId} messages={messages} viewportRef={viewportRef} />
+      <ScrollArea className="topbar-scroll-fade min-h-0 flex-1" viewportRef={viewportRef}>
+        <div ref={laneRef} className="chat-content-lane pt-6 pb-[calc(var(--composer-inset,0px)+16px)]">
+          {messages.map((m, i) => (
+            <MessageItem
+              key={m.id}
+              message={m}
+              groupedWithPrev={grouped(messages[i - 1], m)}
+              groupedWithNext={grouped(messages[i], messages[i + 1])}
+              isLatestUser={m.id === latestUserId}
+              isLatestAgent={m.id === latestAgentId}
+            />
+          ))}
+        </div>
+      </ScrollArea>
+      <ScrollToEndButton
+        visible={showScrollToEnd}
+        streaming={isStreamingAny}
+        onClick={scrollToEndSmooth}
+      />
+    </>
   )
 }
 

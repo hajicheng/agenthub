@@ -19,6 +19,9 @@ const AGENTHUB_TOOL_LABELS = {
   report_task_result: '上报结果',
   fs_read: '读取文件',
   fs_write: '写入文件',
+  fs_list: '浏览目录',
+  fs_glob: '查找文件',
+  fs_grep: '搜索文本',
   bash: '执行命令',
   ask_user: '询问用户',
   list_background_tasks: '查看后台任务',
@@ -57,7 +60,7 @@ export function isBashToolName(toolName: string): boolean {
   return findAgentHubToolName(lower) === 'bash' || lower === 'bash'
 }
 
-function findAgentHubToolName(toolName: string): keyof typeof AGENTHUB_TOOL_LABELS | null {
+export function findAgentHubToolName(toolName: string): keyof typeof AGENTHUB_TOOL_LABELS | null {
   if (toolName in AGENTHUB_TOOL_LABELS) {
     return toolName as keyof typeof AGENTHUB_TOOL_LABELS
   }

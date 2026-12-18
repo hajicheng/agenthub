@@ -109,7 +109,7 @@ function PendingWriteCard({
     <div
       className={cn(
         'flex items-center gap-3 rounded-lg border bg-card px-3 py-2 text-xs shadow-sm transition',
-        isViewing && 'border-[#3370FF]/50 ring-1 ring-[#3370FF]/20',
+        isViewing && 'border-primary/50 ring-1 ring-primary/20',
       )}
     >
       <div className="flex shrink-0 items-center gap-2">
@@ -121,7 +121,7 @@ function PendingWriteCard({
         {isNew ? (
           <FilePlus2 className="size-4 text-emerald-600" />
         ) : (
-          <FilePenLine className="size-4 text-[#3370FF]" />
+          <FilePenLine className="size-4 text-primary" />
         )}
       </div>
 
@@ -169,7 +169,7 @@ function PendingWriteCard({
           size="sm"
           onClick={handleApprove}
           disabled={!!busy}
-          className="h-7 bg-[#3370FF] px-2.5 text-white hover:bg-[#2860e5]"
+          className="h-7 bg-primary px-2.5 text-white hover:bg-primary/90"
           title="应用"
         >
           {busy === 'approve' ? (
@@ -184,7 +184,7 @@ function PendingWriteCard({
   )
 }
 
-function countDiffLines(oldContent: string | null, newContent: string): { added: number; removed: number } {
+export function countDiffLines(oldContent: string | null, newContent: string): { added: number; removed: number } {
   const oldLines = oldContent === null ? [] : oldContent.split('\n')
   const newLines = newContent.split('\n')
   // 粗略统计：差集计数；够看小变更，复杂场景以 diff viewer 为准
