@@ -7,7 +7,7 @@ import shutil
 import sqlite3
 import time
 from contextlib import nullcontext
-from typing import Any
+from typing import Any, Literal
 
 from app.config import PIN_LIMIT_PER_CONVERSATION, get_workspaces_root
 from app.db.client import (
@@ -436,12 +436,71 @@ def _resolve_responder(conv: dict[str, Any]) -> str:
     return leads[0]["id"]
 
 
+def _resolve_mentioned_agents(
+    conn: sqlite3.Connection, conv: dict[str, Any], content: str, explicit_ids: list[str] | None = None,
+) -> list[str]:
+    if explicit_ids:
+        ids = list(dict.fromkeys(explicit_ids))
+        known = {row["id"] for row in conn.execute("SELECT id FROM agents")}
+        if not known.issuperset(ids):
+            raise ValueError("指定的 Agent 不存在")
+        return ids
+
+    if "@" not in content:
+        return []
+    # Quoted selections are context, not instructions to change the recipient.
+    body = re.sub(r"<quoted_selection\b[^>]*>.*?</quoted_selection>", " ", content, flags=re.S)
+    members = set(conv["agentIds"])
+    candidates = sorted(
+        conn.execute("SELECT id, name FROM agents WHERE name != ''"),
+        key=lambda row: (row["id"] not in members, -len(row["name"]), row["id"]),
+    )
+    found: dict[str, None] = {}
+    end = 0
+    for match in re.finditer(r"(?<!\S)@", body):
+        if match.start() < end:
+            continue
+        for row in candidates:
+            name = row["name"]
+            stop = match.end() + len(name)
+            if body[match.end():stop].lower() != name.lower():
+                continue
+            if stop < len(body) and not re.match(r"""[\s,.!?;:，。！？；：、…（）()【】\[\]{}<>《》“”‘’"']""", body[stop]):
+                continue
+            found[row["id"]] = None
+            end = stop
+            break
+    return list(found)
+
+
+def insert_user_message(conn: sqlite3.Connection, message: dict[str, Any]) -> None:
+    conn.execute(
+        """INSERT INTO messages (
+            id, conversation_id, role, agent_id, parts, status,
+            parent_message_id, mentioned_agent_ids, run_id, usage, created_at
+        ) VALUES (?, ?, 'user', NULL, ?, 'complete', ?, ?, NULL, NULL, ?)""",
+        (message["id"], message["conversationId"], json.dumps(message["parts"], ensure_ascii=False),
+         message["parentMessageId"], json.dumps(message.get("mentionedAgentIds") or []), message["createdAt"]),
+    )
+    conn.execute("UPDATE conversations SET updated_at = ? WHERE id = ?",
+                 (message["createdAt"], message["conversationId"]))
+
+
+def publish_user_message(message: dict[str, Any]) -> None:
+    event_bus.publish({
+        "type": "message.added", "conversationId": message["conversationId"],
+        "timestamp": message["createdAt"], "message": message,
+    })
+
+
 async def send_message(
     *,
     conversation_id: str,
     content: str = "",
     parent_message_id: str | None = None,
     attachment_ids: list[str] | None = None,
+    dispatch_mode: Literal["workflow", "chat"] | None = None,
+    mentioned_agent_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     conv = get_conversation(conversation_id)
     if not conv:
@@ -484,7 +543,32 @@ async def send_message(
         if deploy_intent is None and len(parts) == 1 and not parent_message_id and not attachment_ids
         else None
     )
-    responder = _resolve_responder(conv) if deploy_intent is None and workflow_intent is None else None
+    responder = None
+    workflow_input = None
+    mentions: list[str] = []
+    if deploy_intent is None and workflow_intent is None:
+        with db_read() as conn:
+            mentions = _resolve_mentioned_agents(conn, conv, content, mentioned_agent_ids)
+        if mentions:
+            responder = mentions[0]
+        elif dispatch_mode == "workflow" and not conv["workflowId"]:
+            raise ValueError("当前会话未绑定工作流，无法按编排执行")
+        elif conv["workflowId"] and dispatch_mode != "chat":
+            attachments = [part for part in parts if "attachmentId" in part]
+            if not parts:
+                raise ValueError("必须提供消息内容或当前会话的有效附件")
+            text = content if content.strip() else "请处理以下附件：" + ", ".join(
+                part["fileName"] for part in attachments
+            )
+            workflow_intent = {"target": conv["workflowId"], "inputText": text}
+            workflow_input = {
+                "text": text,
+                "triggerMessageId": message_id,
+                "attachmentIds": [part["attachmentId"] for part in attachments],
+                "parentMessageId": parent_message_id,
+            }
+        else:
+            responder = _resolve_responder(conv)
     msg_record = {
         "id": message_id,
         "conversationId": conversation_id,
@@ -493,37 +577,16 @@ async def send_message(
         "parts": parts,
         "status": "complete",
         "parentMessageId": parent_message_id,
-        "mentionedAgentIds": [],
+        "mentionedAgentIds": mentions,
         "runId": None,
         "usage": None,
         "createdAt": now,
     }
 
-    with db_tx() as conn:
-        conn.execute(
-            """INSERT INTO messages (
-                id, conversation_id, role, agent_id, parts, status,
-                parent_message_id, mentioned_agent_ids, run_id, usage, created_at
-            ) VALUES (?, ?, 'user', NULL, ?, 'complete', ?, ?, NULL, NULL, ?)""",
-            (
-                message_id,
-                conversation_id,
-                json.dumps(parts, ensure_ascii=False),
-                parent_message_id,
-                "[]",
-                now,
-            ),
-        )
-        conn.execute("UPDATE conversations SET updated_at = ? WHERE id = ?", (now, conversation_id))
-
-    event_bus.publish(
-        {
-            "type": "message.added",
-            "conversationId": conversation_id,
-            "timestamp": now,
-            "message": msg_record,
-        }
-    )
+    if workflow_input is None:
+        with db_tx() as conn:
+            insert_user_message(conn, msg_record)
+        publish_user_message(msg_record)
 
     if deploy_intent is not None:
         deploy = handle_deploy_command(
@@ -538,6 +601,8 @@ async def send_message(
             conversation_id=conversation_id,
             target=workflow_intent["target"],
             input_text=workflow_intent["inputText"],
+            input_data=workflow_input,
+            trigger_message=msg_record if workflow_input is not None else None,
             after_created_at=now,
         )
         return {"messageId": message_id, "runIds": [], "messages": [wf_res["message"]], "workflow": wf_res}
@@ -675,8 +740,6 @@ async def regenerate_latest_response(conversation_id: str) -> dict[str, Any]:
     if not conv:
         raise ValueError(f"Conversation not found: {conversation_id}")
 
-    responder = _resolve_responder(conv)
-
     with db_read() as conn:
         _check_workflows_settled(conn, conversation_id)
         latest_user_row = conn.execute(
@@ -688,6 +751,8 @@ async def regenerate_latest_response(conversation_id: str) -> dict[str, Any]:
     latest_user = row_to_message(latest_user_row)
 
     with db_read() as conn:
+        target = latest_user["mentionedAgentIds"][:1]
+        responder = _resolve_mentioned_agents(conn, conv, "", target)[0] if target else _resolve_responder(conv)
         running = conn.execute(
             "SELECT id FROM agent_runs WHERE conversation_id = ? AND started_at > ? AND status = 'running'",
             (conversation_id, latest_user["createdAt"]),
@@ -785,7 +850,15 @@ async def edit_and_resend_latest_user_message(
     conv = get_conversation(conversation_id)
     if not conv:
         raise ValueError(f"Conversation not found: {conversation_id}")
-    _resolve_responder(conv)
+    with db_read() as conn:
+        mentions = _resolve_mentioned_agents(conn, conv, trimmed)
+        was_chat = not orig["mentionedAgentIds"] and conn.execute(
+            """SELECT 1 FROM agent_runs WHERE conversation_id=? AND trigger_message_id=?
+               AND parent_run_id IS NULL AND COALESCE(request_id,'') NOT LIKE 'workflow:%' LIMIT 1""",
+            (conversation_id, message_id),
+        ).fetchone() is not None
+    if not mentions and (was_chat or not conv["workflowId"]):
+        _resolve_responder(conv)
     from app.runner.agent_runner import agent_runner
     with db_read() as conn:
         running = conn.execute("SELECT id FROM agent_runs WHERE conversation_id = ? AND state IN ('running', 'waiting_signal', 'sleeping', 'paused')",
@@ -802,6 +875,8 @@ async def edit_and_resend_latest_user_message(
         content=trimmed,
         parent_message_id=orig["parentMessageId"],
         attachment_ids=att_ids or None,
+        dispatch_mode="chat" if was_chat else None,
+        mentioned_agent_ids=mentions,
     )
     with db_tx() as conn:
         for run_id in sent["runIds"]:
@@ -814,4 +889,6 @@ async def edit_and_resend_latest_user_message(
         **withdrawn,
         "newMessage": row_to_message(new_row),
         "runIds": sent["runIds"],
+        "messages": sent.get("messages"),
+        "workflow": sent.get("workflow"),
     }

@@ -5,6 +5,7 @@ import { CornerDownLeft } from 'lucide-react'
 import { AgentAvatar } from '@/components/agent-avatar'
 import { cn } from '@/lib/utils'
 import type { SearchHit } from '@/shared/types'
+import { useAppStore } from '@/stores/app-store'
 
 function formatTime(ts: number): string {
   const d = new Date(ts)
@@ -21,6 +22,7 @@ export interface SearchResultItemProps {
 }
 
 export function SearchResultItem({ hit, active, onClick }: SearchResultItemProps) {
+  const agent = useAppStore((s) => hit.agentId ? s.agents[hit.agentId] : undefined)
   const sender = hit.role === 'user' ? '你' : hit.agentName ?? 'Agent'
 
   return (
@@ -37,7 +39,7 @@ export function SearchResultItem({ hit, active, onClick }: SearchResultItemProps
       }}
     >
       {hit.agentId ? (
-        <AgentAvatar agent={{ id: hit.agentId, name: hit.agentName ?? 'Agent' }} size="md" />
+        <AgentAvatar agent={agent ?? { id: hit.agentId, name: hit.agentName ?? 'Agent' }} size="md" />
       ) : (
         <div className="grid size-8 shrink-0 place-items-center rounded-full bg-primary/10 text-xs font-medium text-primary">
           你

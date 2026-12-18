@@ -23,6 +23,8 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 
 import { AttachmentChip, PendingAttachmentChip } from '@/components/attachment-chip'
+import { MentionMenu } from '@/components/mention-menu'
+import { detectMentionTrigger, findMentions, mentionOptions, type Mention } from '@/lib/agent-mentions'
 import { QuotedMessage } from '@/components/quoted-message'
 import { RuntimeQueue } from '@/components/RuntimeControls'
 import { SlashCommandHelpDialog } from '@/components/slash-command-help-dialog'
@@ -37,11 +39,13 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger,
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Textarea } from '@/components/ui/textarea'
 import type { AgentRow, ConversationWithMeta, MessageRow } from '@/db/schema'
 import {
+  MessageConflictError,
+  type MessageDispatchMode,
   abortRun,
   fetchRuntimeSnapshot,
   clearConversationHistory as clearConversationHistoryAPI,
@@ -54,6 +58,8 @@ import {
   updateQueueItem,
   uploadAttachment as uploadAttachmentAPI,
 } from '@/lib/api'
+import { controlWorkflowRun, fetchActiveWorkflowRuns } from '@/lib/ws/workflow-ws-service'
+import { useWorkflowStore } from '@/stores/workflow-store'
 import { getToolDisplayName } from '@/lib/tool-display'
 import { emitUiCommand } from '@/lib/ui-command-events'
 import type { QueuedRunInput, QueueMode, RunInputMode } from '@/shared/types'
@@ -74,7 +80,7 @@ const SLASH_COMMANDS: SlashCommandItem[] = [
     id: 'workflow',
     command: '/workflow',
     label: '触发工作流',
-    description: '已绑定会话可用 /workflow <任务>。也可用 /workflow <名称或 ID> -- <任务> 指定编排。',
+    description: '临时指定其他工作流运行：/workflow <名称或 ID> -- <任务>（已绑定会话直接发送即可执行）',
     icon: Workflow,
   },
   {
@@ -250,9 +256,14 @@ function safeFileName(value: string): string {
   return (cleaned || 'conversation').slice(0, 80)
 }
 
-function MessageInputImpl({ conversationId }: { conversationId: string }) {
+type ComposerProps = { conversationId: string; workflowName?: string }
+
+function MessageInputImpl({ conversationId, workflowName }: ComposerProps) {
   const [content, setContent] = useState('')
   const [slashTrigger, setSlashTrigger] = useState<SlashTrigger | null>(null)
+  const [mentionTrigger, setMentionTrigger] = useState<ReturnType<typeof detectMentionTrigger>>(null)
+  const [mentionIndex, setMentionIndex] = useState(0)
+  const [selectedMentions, setSelectedMentions] = useState<Mention[]>([])
   const [slashHighlight, setSlashHighlight] = useState(0)
   const [slashHelpOpen, setSlashHelpOpen] = useState(false)
   const [clearHistoryOpen, setClearHistoryOpen] = useState(false)
@@ -273,11 +284,24 @@ function MessageInputImpl({ conversationId }: { conversationId: string }) {
   const clearConversationHistory = useAppStore((s) => s.clearConversationHistory)
   const conversation = useAppStore((s) => s.conversations[conversationId])
   const agents = useAppStore((s) => s.agents)
+  const boundId = conversation?.workflowId ?? null
+  const [binding, setBinding] = useState(boundId)
+  const [dispatchMode, setDispatchMode] = useState<MessageDispatchMode>(boundId ? 'workflow' : 'chat')
+  if (binding !== boundId) {
+    setBinding(boundId)
+    setDispatchMode(boundId ? 'workflow' : 'chat')
+  }
+  const workflowMode = dispatchMode === 'workflow'
+  const activeWorkflow = useAppStore((s) => Object.values(s.workflowRuns).find((run) =>
+    run.conversationId === conversationId && ['queued', 'running', 'waiting_approval'].includes(run.status)))
+  const [cancelling, setCancelling] = useState(false)
+  const openCanvas = useWorkflowStore((s) => s.openConversationWorkflow)
+  const workflowLabel = workflowName ?? '关联编排'
   const runningRuns = useTopLevelRunningRuns(conversationId)
   // 委派待审批时，输入框接收用户的修改意见。
   const pendingPlan = usePendingPlanReviewForConversation(conversationId)
   const [revisionPlanId, setRevisionPlanId] = useState<string | null>(null)
-  const planReview = pendingPlan?.planId === revisionPlanId ? pendingPlan : null
+  const planReview = !workflowMode && pendingPlan?.planId === revisionPlanId ? pendingPlan : null
   const isRunning = runningRuns.length > 0 || pendingPlan !== null
   const activeRun = runningRuns.at(-1)
   const stopping = aborting || runningRuns.some((run) => run.state === 'stopping')
@@ -300,6 +324,19 @@ function MessageInputImpl({ conversationId }: { conversationId: string }) {
   const setReplyTarget = useAppStore((s) => s.setReplyTarget)
   const pendingQuote = useAppStore((s) => s.pendingQuoteForInput)
   const setPendingQuote = useAppStore((s) => s.setPendingQuote)
+  const options = useMemo(() => mentionTrigger && !planReview
+    ? mentionOptions(Object.values(agents), conversation?.agentIds ?? [], mentionTrigger.query)
+    : [], [agents, conversation?.agentIds, mentionTrigger, planReview])
+  const explicitCommand = !pending.length && !replyTargetId && !pendingQuote
+    && /^\/(?:workflow(?:\s|$)|deploy(?:\s+art_[0-9a-z]+)?$)/i.test(content.trim())
+  const mentionedAgentIds = useMemo(() => {
+    if (explicitCommand || planReview || !content.includes('@')) return []
+    const matches = findMentions(content, Object.values(agents), conversation?.agentIds, selectedMentions)
+    return [...new Set(matches.map(({ agent }) => agent.id))]
+  }, [agents, content, conversation?.agentIds, explicitCommand, planReview, selectedMentions])
+  const target = agents[mentionedAgentIds[0]]
+  const wrongAgent = !!target && isRunning && activeRun?.agentId !== target.id
+  const blocked = target ? wrongAgent : workflowMode && (!!activeWorkflow || isRunning)
 
   const restore = useCallback(async (items: QueuedRunInput[]) => {
     items = items.filter((item) => !restoredIds.current.has(item.id))
@@ -417,7 +454,15 @@ function MessageInputImpl({ conversationId }: { conversationId: string }) {
   }
 
   const updateInputTriggers = (text: string, cursor: number) => {
-    const next = detectSlashTrigger(text, cursor)
+    const slash = detectSlashTrigger(text, cursor)
+    const mention = detectMentionTrigger(text, cursor)
+    const next = slash && (!mention || slash.start > mention.start) ? slash : null
+    const complete = mention && selectedMentions.some(({ name }) => mention.query.startsWith(name + ' '))
+    const nextMention = next || complete ? null : mention
+    if (nextMention?.start !== mentionTrigger?.start || nextMention?.query !== mentionTrigger?.query) {
+      setMentionTrigger(nextMention)
+      setMentionIndex(0)
+    }
     setSlashTrigger((prev) => {
       if (prev === null && next === null) return prev
       if (prev && next && prev.start === next.start && prev.query === next.query) return prev
@@ -425,9 +470,23 @@ function MessageInputImpl({ conversationId }: { conversationId: string }) {
     })
   }
 
+  const selectMention = (agent: AgentRow) => {
+    if (!mentionTrigger) return
+    const { start, query } = mentionTrigger
+    const prefix = content.slice(0, start) + '@' + agent.name + ' '
+    setContent(prefix + content.slice(start + query.length + 1))
+    setSelectedMentions((prev) => [...prev.filter((item) => item.name !== agent.name), { id: agent.id, name: agent.name }])
+    setMentionTrigger(null)
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus()
+      textareaRef.current?.setSelectionRange(prefix.length, prefix.length)
+    })
+  }
+
   const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const value = e.target.value
     setContent(value)
+    if (selectedMentions.length) setSelectedMentions(selectedMentions.filter(({ name }) => value.includes('@' + name)))
     updateInputTriggers(value, e.target.selectionStart)
   }
 
@@ -463,6 +522,8 @@ function MessageInputImpl({ conversationId }: { conversationId: string }) {
   }
 
   const clearSlashCommandInput = () => {
+    setSelectedMentions([])
+    setMentionTrigger(null)
     setContent('')
     setSlashTrigger(null)
   }
@@ -594,7 +655,26 @@ function MessageInputImpl({ conversationId }: { conversationId: string }) {
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
-    if (!isRunning && slashTrigger && filteredSlashCommands.length > 0) {
+    if (options.length) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault()
+        const step = e.key === 'ArrowDown' ? 1 : -1
+        setMentionIndex((i) => (i + step + options.length) % options.length)
+        return
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault()
+        selectMention((options[mentionIndex] ?? options[0]).agent)
+        return
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        setMentionTrigger(null)
+        return
+      }
+    }
+    const deployWithContext = boundId && content.trim() === '/deploy' && (pending.length > 0 || replyTargetId || pendingQuote)
+    if (!isRunning && !deployWithContext && slashTrigger && filteredSlashCommands.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault()
         setSlashHighlight((i) => (i + 1) % filteredSlashCommands.length)
@@ -627,7 +707,7 @@ function MessageInputImpl({ conversationId }: { conversationId: string }) {
   }
 
   const submit = async () => {
-    if (stopping) return
+    if (stopping || blocked) return
     const text = content.trim()
     const hasAttachments = pending.length > 0
 
@@ -653,7 +733,7 @@ function MessageInputImpl({ conversationId }: { conversationId: string }) {
     setSendError(null)
 
     const exactSlashCommand = slashCommands.find((command) => command.id !== 'workflow' && command.command === text)
-    if (exactSlashCommand && !activeRun) {
+    if (exactSlashCommand && !activeRun && (!boundId || exactSlashCommand.id !== 'deploy')) {
       await executeSlashCommand(exactSlashCommand)
       return
     }
@@ -670,21 +750,21 @@ function MessageInputImpl({ conversationId }: { conversationId: string }) {
     }
     const attachmentIds = pending.map((attachment) => attachment.id)
     const clearSubmittedDraft = () => {
-      setContent('')
-      setSlashTrigger(null)
+      clearSlashCommandInput()
       clearPendingAttachments(conversationId)
       if (pendingQuote) setPendingQuote(null)
       if (replyTargetId) setReplyTarget(conversationId, null)
     }
     const restoreSubmittedDraft = () => {
       restoreText()
+      setSelectedMentions((prev) => [...selectedMentions, ...prev])
       for (const attachment of pending) addPendingAttachment(conversationId, attachment)
       const current = useAppStore.getState()
       if (current.activeConversationId === conversationId && pendingQuote && !current.pendingQuoteForInput) setPendingQuote(pendingQuote)
       if (replyTargetId && !current.replyTargetByConv[conversationId]) setReplyTarget(conversationId, replyTargetId)
     }
 
-    if (activeRun) {
+    if ((!workflowMode || target) && activeRun && !explicitCommand) {
       const mode: RunInputMode = protectedRun ? queueMode : 'interrupt'
       const fingerprint = JSON.stringify([activeRun.id, mode, finalContent, attachmentIds])
       if (queueRequest.current?.fingerprint !== fingerprint) {
@@ -715,6 +795,7 @@ function MessageInputImpl({ conversationId }: { conversationId: string }) {
       tempId,
       conversationId,
       content: finalContent,
+      mentionedAgentIds,
       parentMessageId: parentId,
       attachments: pending,
     })
@@ -726,6 +807,8 @@ function MessageInputImpl({ conversationId }: { conversationId: string }) {
         content: finalContent,
         parentMessageId: parentId,
         attachmentIds,
+        dispatchMode: boundId ? dispatchMode : undefined,
+        mentionedAgentIds: mentionedAgentIds.length ? mentionedAgentIds : undefined,
       })
       replaceLocalMessageId(tempId, result.messageId)
       upsertReturnedMessages(result.messages)
@@ -734,6 +817,9 @@ function MessageInputImpl({ conversationId }: { conversationId: string }) {
       removeMessages(conversationId, [tempId])
       restoreSubmittedDraft()
       setSendError(err instanceof Error ? err.message : String(err))
+      if (workflowMode && err instanceof MessageConflictError) {
+        void fetchActiveWorkflowRuns().then((events) => useAppStore.getState().applyEvents(events)).catch(() => {})
+      }
     } finally {
       setSending(false)
     }
@@ -868,6 +954,7 @@ function MessageInputImpl({ conversationId }: { conversationId: string }) {
         />
       )}
 
+      <MentionMenu options={options} highlightedIndex={mentionIndex} onHighlight={setMentionIndex} onSelect={selectMention} />
       <SlashCommandMenu
         commands={slashTrigger ? filteredSlashCommands : []}
         highlightedIndex={slashHighlight}
@@ -875,9 +962,30 @@ function MessageInputImpl({ conversationId }: { conversationId: string }) {
         onSelect={(command) => void executeSlashCommand(command)}
       />
 
+      {wrongAgent ? (
+        <p role="alert" className="mb-1 text-xs text-destructive">请先等待或停止当前回复后再 @ 其他 Agent</p>
+      ) : target && (
+        <p role="status" className="mb-1 text-xs text-primary">
+          本次将直连 {target.name} 回复{workflowMode ? '（跳过编排，下条恢复）' : ''}
+        </p>
+      )}
+      {workflowMode && activeWorkflow && <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+        <span role="status">{target ? '编排仍在运行' : '编排正在运行，可 @Agent 直连、停止编排或切回普通对话'}</span>
+        <Button size="sm" variant="destructive" disabled={cancelling} onClick={async () => {
+          setCancelling(true)
+          setSendError(null)
+          try {
+            await controlWorkflowRun(activeWorkflow.runId, 'cancel')
+          } catch (err) {
+            setSendError(err instanceof Error ? err.message : String(err))
+          } finally {
+            setCancelling(false)
+          }
+        }}><Square className="size-3" />{cancelling ? '正在停止…' : '停止编排'}</Button>
+      </div>}
       {sendError && <p role="alert" className="text-xs text-destructive">{sendError}</p>}
 
-      <div className="flex items-center gap-2">
+      <div className={boundId ? 'flex flex-wrap items-center gap-2 sm:flex-nowrap' : 'flex items-center gap-2'}>
         <Textarea
           ref={textareaRef}
           data-testid="composer-input"
@@ -886,15 +994,21 @@ function MessageInputImpl({ conversationId }: { conversationId: string }) {
           onSelect={handleSelect}
           onKeyDown={handleKeyDown}
           placeholder={
-            planReview
-              ? '对委派任务提修改意见，或在上方批准或拒绝…'
-              : isRunning
-                ? (protectedRun ? protectedSendModes[queueMode].detail : '输入可直接打断当前回复')
-                : isGroup
-                  ? '向主 Agent 发送消息，Enter 发送，Shift+Enter 换行'
-                  : '输入消息，Enter 发送，Shift+Enter 换行'
+            workflowMode
+              ? activeWorkflow
+                ? `编排「${workflowLabel}」正在运行中，可停止后重试或切回普通对话`
+                : isRunning
+                  ? '普通对话正在运行，请等待完成或先停止后再执行编排'
+                  : `按「${workflowLabel}」编排执行，Enter 发送，Shift+Enter 换行`
+              : planReview
+                ? '对委派任务提修改意见，或在上方批准或拒绝…'
+                : isRunning
+                  ? (protectedRun ? protectedSendModes[queueMode].detail : '输入可直接打断当前回复')
+                  : isGroup
+                    ? '向主 Agent 发送消息，Enter 发送，Shift+Enter 换行'
+                    : '输入消息，Enter 发送，Shift+Enter 换行'
           }
-          className="min-h-[44px] max-h-40 resize-none"
+          className="min-h-[44px] min-w-0 max-h-40 resize-none"
         />
 
         {/* 文件上传 */}
@@ -919,7 +1033,44 @@ function MessageInputImpl({ conversationId }: { conversationId: string }) {
           >
             <Paperclip className="size-4" />
           </Button>
-          {pendingPlan && (
+          {boundId && (
+            <DropdownMenu modal={false}>
+              <DropdownMenuTrigger render={<Button type="button" variant="ghost" size="sm"
+                className={workflowMode ? 'rounded-full bg-primary/10 text-primary' : 'rounded-full text-muted-foreground'} />}>
+                {workflowMode && <Workflow className="size-4" />}
+                <span className="max-w-[22vw] truncate sm:max-w-40">{workflowMode ? `编排: ${workflowLabel}` : '普通对话'}</span>
+                <ChevronDown className="size-3" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" side="top" className="w-72">
+                <DropdownMenuRadioGroup value={dispatchMode} onValueChange={(mode) => {
+                  setDispatchMode(mode as MessageDispatchMode)
+                  setRevisionPlanId(null)
+                  setSendError(null)
+                }}>
+                  <DropdownMenuRadioItem value="workflow" closeOnClick>
+                    <span className="grid gap-0.5">按编排执行（默认）
+                      <span className="text-xs text-muted-foreground">发送消息后直接按画布编排运行</span>
+                    </span>
+                  </DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value="chat" closeOnClick>
+                    <span className="grid gap-0.5">普通对话
+                      <span className="text-xs text-muted-foreground">仅在本会话内按普通聊天发送，不解绑工作流</span>
+                    </span>
+                  </DropdownMenuRadioItem>
+                </DropdownMenuRadioGroup>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={async () => {
+                  try {
+                    await openCanvas(boundId, conversationId)
+                    useAppStore.getState().setSidebarMode('orchestration')
+                  } catch (err) {
+                    setSendError(err instanceof Error ? err.message : String(err))
+                  }
+                }}>在画布中查看/编辑</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+          {!workflowMode && pendingPlan && (
             <Button type="button" variant="ghost" size="sm" aria-pressed={Boolean(planReview)}
               onClick={() => {
                 setRevisionPlanId(planReview ? null : pendingPlan.planId)
@@ -928,7 +1079,7 @@ function MessageInputImpl({ conversationId }: { conversationId: string }) {
               {planReview ? '取消修改' : '修改委派计划'}
             </Button>
           )}
-          {activeRun && protectedRun && !planReview && (
+          {!workflowMode && activeRun && protectedRun && !planReview && (
             <DropdownMenu modal={false}>
               <DropdownMenuTrigger render={<Button type="button" variant="ghost" size="sm" aria-label="运行中发送方式" />}>
                 {protectedSendModes[queueMode].label}
@@ -968,7 +1119,7 @@ function MessageInputImpl({ conversationId }: { conversationId: string }) {
         </>}
         <Button
           onClick={() => void submit()}
-          disabled={stopping || (!content.trim() && pending.length === 0) || sending || uploading.length > 0}
+          disabled={blocked || stopping || (!content.trim() && pending.length === 0) || sending || uploading.length > 0}
           size="icon"
           title="发送 (Enter)"
           data-testid="composer-send"
@@ -982,6 +1133,6 @@ function MessageInputImpl({ conversationId }: { conversationId: string }) {
 
 const ConversationComposer = memo(MessageInputImpl)
 
-export function MessageInput({ conversationId }: { conversationId: string }) {
-  return <ConversationComposer key={conversationId} conversationId={conversationId} />
+export function MessageInput(props: ComposerProps) {
+  return <ConversationComposer key={props.conversationId} {...props} />
 }

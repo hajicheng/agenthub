@@ -142,6 +142,12 @@ export function deleteWorkflow(id: string) {
   return workflowRequest(path(id), { method: 'DELETE' })
 }
 
+export async function controlWorkflowRun(runId: string, action: 'cancel') {
+  await workflowRequest(`/api/workflows/runs/${encodeURIComponent(runId)}/control`, {
+    method: 'POST', body: JSON.stringify({ action }),
+  })
+}
+
 export async function launchConversationWorkflow(id: string, conversationId: string, text: string) {
   return workflowRequest(`${path(id)}/runs`, { method: 'POST', body: JSON.stringify({ idempotencyKey: nanoid(), conversationId, input: { text } }) })
 }

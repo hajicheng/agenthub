@@ -1,10 +1,11 @@
 'use client'
 
-import { isValidElement, memo, useMemo, type ReactElement, type ReactNode } from 'react'
+import { Children, createContext, isValidElement, memo, useContext, useMemo, type ReactElement, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
 import { CodeBlock } from '@/components/code-block'
+import { findMentions, type Mention } from '@/lib/agent-mentions'
 import { splitMarkdownForStreaming } from '@/lib/markdown-blocks'
 import { cn } from '@/lib/utils'
 
@@ -16,16 +17,34 @@ interface MarkdownProps {
 
 const REMARK_PLUGINS = [remarkGfm]
 
-function createMarkdownComponents(streaming: boolean): Components {
+export const MessageMentions = createContext<Mention[]>([])
+
+function createMarkdownComponents(streaming: boolean, mentions?: Mention[]): Components {
+  const highlight = (children: ReactNode) => {
+    if (!mentions?.length) return children
+    return Children.map(children, (child) => {
+      if (typeof child !== 'string') return child
+      const result: ReactNode[] = []
+      let cursor = 0
+      for (const { start, end } of findMentions(child, mentions)) {
+        result.push(child.slice(cursor, start),
+          <mark key={start} className="rounded bg-primary/12 px-1 py-0.5 font-medium text-primary">
+            {child.slice(start, end)}
+          </mark>)
+        cursor = end
+      }
+      return [...result, child.slice(cursor)]
+    })
+  }
   return {
-    h1: ({ children }) => <h1 className="mt-2 mb-1 text-lg font-semibold">{children}</h1>,
-    h2: ({ children }) => <h2 className="mt-2 mb-1 text-base font-semibold">{children}</h2>,
-    h3: ({ children }) => <h3 className="mt-2 mb-1 text-sm font-semibold">{children}</h3>,
-    h4: ({ children }) => <h4 className="mt-2 mb-1 text-sm font-semibold">{children}</h4>,
-    p: ({ children }) => <p className="my-1.5 leading-6">{children}</p>,
+    h1: ({ children }) => <h1 className="mt-2 mb-1 text-lg font-semibold">{highlight(children)}</h1>,
+    h2: ({ children }) => <h2 className="mt-2 mb-1 text-base font-semibold">{highlight(children)}</h2>,
+    h3: ({ children }) => <h3 className="mt-2 mb-1 text-sm font-semibold">{highlight(children)}</h3>,
+    h4: ({ children }) => <h4 className="mt-2 mb-1 text-sm font-semibold">{highlight(children)}</h4>,
+    p: ({ children }) => <p className="my-1.5 leading-6">{highlight(children)}</p>,
     ul: ({ children }) => <ul className="my-1.5 list-disc space-y-0.5 pl-5">{children}</ul>,
     ol: ({ children }) => <ol className="my-1.5 list-decimal space-y-0.5 pl-5">{children}</ol>,
-    li: ({ children }) => <li className="leading-6">{children}</li>,
+    li: ({ children }) => <li className="leading-6">{highlight(children)}</li>,
     a: ({ href, children }) => (
       <a
         href={href}
@@ -36,8 +55,8 @@ function createMarkdownComponents(streaming: boolean): Components {
         {children}
       </a>
     ),
-    strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
-    em: ({ children }) => <em className="italic">{children}</em>,
+    strong: ({ children }) => <strong className="font-semibold">{highlight(children)}</strong>,
+    em: ({ children }) => <em className="italic">{highlight(children)}</em>,
     blockquote: ({ children }) => (
       <blockquote className="my-1.5 border-l-2 border-muted-foreground/30 pl-3 italic text-muted-foreground">
         {children}
@@ -82,7 +101,7 @@ function createMarkdownComponents(streaming: boolean): Components {
       </th>
     ),
     td: ({ children }) => (
-      <td className="border-b border-foreground/10 px-2 py-1 align-top">{children}</td>
+      <td className="border-b border-foreground/10 px-2 py-1 align-top">{highlight(children)}</td>
     ),
   }
 }
@@ -97,10 +116,13 @@ const MarkdownBlock = memo(function MarkdownBlock({
   content: string
   streaming: boolean
 }) {
+  const mentions = useContext(MessageMentions)
+  const components = useMemo(() => mentions.length ? createMarkdownComponents(streaming, mentions)
+    : streaming ? STREAMING_COMPONENTS : STATIC_COMPONENTS, [mentions, streaming])
   return (
     <ReactMarkdown
       remarkPlugins={REMARK_PLUGINS}
-      components={streaming ? STREAMING_COMPONENTS : STATIC_COMPONENTS}
+      components={components}
     >
       {content}
     </ReactMarkdown>

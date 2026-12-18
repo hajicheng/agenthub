@@ -11,7 +11,9 @@ from app.config import get_workspaces_root
 from app.db.client import db_read, db_tx, parse_json
 from app.runner.agent_runner import agent_runner
 from app.runner.run_queue import now_ms, publish
-from app.services.conversation_service import create_conversation, workflow_conversation_roster
+from app.services.conversation_service import (
+    create_conversation, insert_user_message, publish_user_message, workflow_conversation_roster,
+)
 from app.services.event_bus import event_bus
 from app.services.fs_service import get_workspace_for_conversation
 from app.services.settings_service import get_app_settings
@@ -84,7 +86,7 @@ class WorkflowEngine:
     def start(self, workflow_id: str, token: str, data: dict, *, conversation_id: str | None = None,
               workspace_path: str | None = None, node_id: str | None = None,
               trigger_type: str | None = None, parent_run_id: str | None = None,
-              call_stack: tuple[str, ...] = ()) -> str:
+              call_stack: tuple[str, ...] = (), trigger_message: dict | None = None) -> str:
         new_workspace: Path | None = None
         try:
             with db_tx() as db:
@@ -99,6 +101,19 @@ class WorkflowEngine:
                             or (conversation_id and prior['conversation_id'] != conversation_id)):
                         raise repo.Conflict('Run request ID is already in use')
                     return prior['id']
+
+                if trigger_message is not None:
+                    if not conversation_id or trigger_message['conversationId'] != conversation_id:
+                        raise ValueError('Workflow trigger conversation mismatch')
+                    if db.execute("""SELECT 1 FROM workflow_runs WHERE conversation_id=?
+                                   AND status IN ('queued','running','waiting_approval') LIMIT 1""",
+                                  (conversation_id,)).fetchone():
+                        raise RuntimeError('当前会话已有正在运行的编排，请等待完成或先停止后再发送')
+                    if db.execute("""SELECT 1 FROM agent_runs WHERE conversation_id=? AND status='running'
+                                   AND parent_run_id IS NULL AND COALESCE(request_id,'') NOT LIKE 'workflow:%'
+                                   LIMIT 1""", (conversation_id,)).fetchone():
+                        raise RuntimeError('普通对话正在运行，请等待完成或先停止后再执行编排')
+                    insert_user_message(db, trigger_message)
 
                 json.dumps(data, allow_nan=False)
                 workflow = repo.get_workflow(workflow_id, transaction=db)
@@ -133,6 +148,8 @@ class WorkflowEngine:
                 except OSError:
                     logger.warning('Unable to remove uncommitted workflow workspace for %s', conversation_id)
             raise
+        if trigger_message is not None:
+            publish_user_message(trigger_message)
         self._launch(run_id, plan, node_id)
         return run_id
 

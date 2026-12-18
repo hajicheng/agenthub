@@ -223,7 +223,7 @@ def test_canvas_approval_resumes_a_waiting_node_idempotently(client, monkeypatch
         assert next(row for row in completed['nodeRuns'] if row['node_id'] == 'work')['attempt'] == 1
 
 
-def test_chat_binding_only_launches_a_workflow_on_explicit_request(client):
+def test_chat_binding_allows_chat_override_and_manual_launch(client):
     workflow = 'wf-chat'
     saved = client.post('/api/workflows', json={'id': workflow, 'name': 'Bound workflow',
         'nodes': [node('start', 'start'), node('done', 'output')], 'edges': [edge('start', 'done')]})
@@ -233,8 +233,8 @@ def test_chat_binding_only_launches_a_workflow_on_explicit_request(client):
     conversation_id = created.json()['conversation']['id']
     bound = client.put(f'/api/conversations/{conversation_id}/workflow', json={'workflowId': workflow})
     assert bound.json()['conversation']['workflowId'] == workflow
-    normal = client.post(f'/api/conversations/{conversation_id}/messages', json={'content': '你好'})
-    assert normal.status_code in (200, 201, 202)
+    normal = client.post(f'/api/conversations/{conversation_id}/messages', json={'content': '你好', 'dispatchMode': 'chat'})
+    assert normal.status_code == 202 and normal.json()['runIds']
     assert client.get(f'/api/workflows/{workflow}/snapshot').json()['activeRun'] is None
     launch = client.post(f'/api/workflows/{workflow}/runs', json={
         'idempotencyKey': 'bound-run', 'conversationId': conversation_id, 'input': {'text': 'Explicit run'},

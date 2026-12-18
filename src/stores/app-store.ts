@@ -44,6 +44,7 @@ interface AppState {
   // ─── 实体 ──────────────────────────────────────────
   conversations: Record<string, ConversationWithMeta>
   agents: Record<string, AgentRow>
+  providerIcons: Record<string, string | undefined>
   messages: Record<string, MessageRow>
   artifacts: Record<string, ArtifactRow>
 
@@ -193,6 +194,7 @@ interface AppState {
     content: string
     parentMessageId?: string | null
     attachments?: AttachmentRow[]
+    mentionedAgentIds?: string[]
   }): void
   replaceLocalMessageId(tempId: string, realId: string): void
 
@@ -204,6 +206,7 @@ export const useAppStore = create<AppState>()(
   immer((set) => ({
     conversations: {},
     agents: {},
+    providerIcons: {},
     messages: {},
     artifacts: {},
     messageIdsByConv: {},
@@ -590,7 +593,7 @@ export const useAppStore = create<AppState>()(
       }, 2000)
     },
 
-    addLocalUserMessage: ({ tempId, conversationId, content, parentMessageId, attachments }) =>
+    addLocalUserMessage: ({ tempId, conversationId, content, parentMessageId, attachments, mentionedAgentIds }) =>
       set((s) => {
         const parts: MessagePart[] = []
         if (content) parts.push({ type: 'text', content })
@@ -621,7 +624,7 @@ export const useAppStore = create<AppState>()(
           parts,
           status: 'complete',
           parentMessageId: parentMessageId ?? null,
-          mentionedAgentIds: [],
+          mentionedAgentIds: mentionedAgentIds ?? [],
           runId: null,
           usage: null,
           createdAt: Date.now(),

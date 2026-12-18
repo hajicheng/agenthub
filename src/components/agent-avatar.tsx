@@ -1,82 +1,57 @@
 'use client'
 
-import { cn } from '@/lib/utils'
+import { Bot, ClipboardList, CodeXml, Network, Palette, ScanSearch } from 'lucide-react'
 
-/**
- * AgentAvatar — 统一的 Agent 头像渲染。Monogram + 哈希配色（Linear/Notion 风格）。
- *
- * 不再使用 emoji，让产品看起来不那么「AI 工具感」。
- */
+import { TargetIcon } from '@/components/skills/TargetIcon'
+import { providerIcon } from '@/components/workflow/provider-logo'
+import { cn } from '@/lib/utils'
+import { useAppStore } from '@/stores/app-store'
 
 interface AgentAvatarProps {
-  agent: { id: string; name: string }
+  agent: { id: string; name: string; adapterName?: string; providerInstanceId?: string | null; isOrchestrator?: boolean }
   size?: 'xs' | 'sm' | 'md' | 'lg'
   className?: string
 }
 
-const SIZE_CLASS: Record<NonNullable<AgentAvatarProps['size']>, string> = {
-  xs: 'size-5 text-[10px]',
-  sm: 'size-7 text-[11px]',
-  md: 'size-8 text-xs',
-  lg: 'size-9 text-sm',
+const SIZE_CLASS = { xs: 'size-5', sm: 'size-7', md: 'size-8', lg: 'size-9' }
+const ROLES: Record<string, React.ReactNode> = {
+  ag_orchestrator: <Network />,
+  ag_pm: <ClipboardList />,
+  ag_designer: <Palette />,
+  ag_frontend: <CodeXml />,
+  ag_reviewer: <ScanSearch />,
 }
 
-// 10 色调色板，饱和度统一，白字 contrast 足够
-const PALETTE = [
-  'bg-rose-500',
-  'bg-orange-500',
-  'bg-amber-600',
-  'bg-emerald-500',
-  'bg-teal-500',
-  'bg-sky-500',
-  'bg-indigo-500',
-  'bg-violet-500',
-  'bg-fuchsia-500',
-  'bg-slate-600',
-]
-
-function hashIndex(id: string, mod: number) {
-  let h = 5381
-  for (let i = 0; i < id.length; i++) {
-    h = ((h << 5) + h + id.charCodeAt(i)) | 0
-  }
-  return Math.abs(h) % mod
-}
-
-export function getMonogram(name: string): string {
-  const trimmed = name.trim()
-  if (!trimmed) return '?'
-  const first = trimmed[0]
-  // CJK / 韩文：1 字
-  if (/[㐀-鿿가-힯]/.test(first)) {
-    return first
-  }
-  // 英文：词首字母组合，最多 2 个
-  const words = trimmed.split(/[\s\-_/]+/).filter(Boolean)
-  if (words.length >= 2) {
-    return (words[0][0] + words[1][0]).toUpperCase()
-  }
-  return trimmed.slice(0, 2).toUpperCase()
-}
-
-export function getAgentColor(agentId: string): string {
-  return PALETTE[hashIndex(agentId, PALETTE.length)]
+function nameIcon(name: string) {
+  const key = name.trim().toLowerCase().replace(/[ _]+/g, '-')
+  if (key === 'claudecode' || key === 'claude') return 'claude'
+  return providerIcon(key) ?? providerIcon('acp-registry', key)
 }
 
 export function AgentAvatar({ agent, size = 'md', className }: AgentAvatarProps) {
-  const color = getAgentColor(agent.id)
-  const text = getMonogram(agent.name)
+  const roleId = agent.isOrchestrator ? 'ag_orchestrator' : agent.id
+  const instanceIcon = useAppStore((s) =>
+    agent.providerInstanceId ? s.providerIcons[agent.providerInstanceId] : undefined,
+  )
+  const icon = instanceIcon ?? providerIcon(agent.adapterName)
+    ?? (!agent.adapterName || agent.adapterName === 'external' ? nameIcon(agent.name) : undefined)
 
   return (
-    <div
+    <span
+      role="img"
+      aria-label={agent.name}
       className={cn(
-        'flex shrink-0 select-none items-center justify-center rounded-full font-semibold text-white',
+        'inline-flex shrink-0 select-none items-center justify-center rounded-full',
         SIZE_CLASS[size],
-        color,
+        icon ? 'bg-background' : 'bg-muted text-muted-foreground [&>svg]:size-3/5',
         className,
       )}
     >
-      {text}
-    </div>
+      {icon ? (
+        <TargetIcon icon={icon} className="size-3/4 [&_img]:size-full" />
+      ) : (
+        Object.hasOwn(ROLES, roleId) ? ROLES[roleId] : <Bot />
+      )}
+    </span>
   )
 }

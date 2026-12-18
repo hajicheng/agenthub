@@ -206,44 +206,60 @@ def _save_system_notice(conversation_id: str, text: str, *, after_created_at: in
 
 
 def handle_workflow_command(*, conversation_id: str, target: str, input_text: str,
+                            input_data: dict[str, Any] | None = None, trigger_message_id: str | None = None,
+                            trigger_message: dict[str, Any] | None = None,
                             after_created_at: int | None = None) -> dict[str, Any]:
-    workflows = repo.list_workflows()
-    if not workflows:
-        msg = _save_system_notice(conversation_id, '当前没有可用的工作流，请先在编排画布中创建。',
-                                  after_created_at=after_created_at)
-        return {'kind': 'empty', 'message': msg, 'runId': None}
-
-    chosen = None
-    if not target:
-        with db_read() as db:
-            row = db.execute('SELECT workflow_id FROM conversations WHERE id=?', (conversation_id,)).fetchone()
-        bound_id = row[0] if row else None
-        if bound_id:
-            chosen = next((wf for wf in workflows if wf['id'] == bound_id), None)
-        if not chosen:
-            listing = '\n'.join(f"- `{wf['name']}` (`{wf['id']}`)" for wf in workflows)
-            msg = _save_system_notice(
-                conversation_id,
-                f'请指定要运行的工作流：`/workflow <名称或ID> [输入]`\n\n可用工作流：\n{listing}',
-                after_created_at=after_created_at,
-            )
-            return {'kind': 'list', 'message': msg, 'runId': None}
+    if trigger_message is not None:
+        trigger_message_id = trigger_message['id']
+    if trigger_message_id:
+        try:
+            chosen = repo.get_workflow(target)
+        except LookupError as exc:
+            raise ValueError('绑定的工作流已不存在') from exc
     else:
-        needle = target.lower()
-        chosen = (
-            next((wf for wf in workflows if wf['id'].lower() == needle or wf['name'].lower() == needle), None)
-            or next((wf for wf in workflows if needle in wf['name'].lower() or needle in wf['id'].lower()), None)
-        )
-        if not chosen:
-            listing = ', '.join(f"`{wf['name']}`" for wf in workflows)
-            msg = _save_system_notice(conversation_id, f'未找到工作流「{target}」。可用工作流：{listing}',
+        workflows = repo.list_workflows()
+        if not workflows:
+            msg = _save_system_notice(conversation_id, '当前没有可用的工作流，请先在编排画布中创建。',
                                       after_created_at=after_created_at)
-            return {'kind': 'not_found', 'message': msg, 'runId': None}
+            return {'kind': 'empty', 'message': msg, 'runId': None}
+        chosen = None
+        if not target:
+            with db_read() as db:
+                row = db.execute('SELECT workflow_id FROM conversations WHERE id=?', (conversation_id,)).fetchone()
+            bound_id = row[0] if row else None
+            if bound_id:
+                chosen = next((wf for wf in workflows if wf['id'] == bound_id), None)
+            if not chosen:
+                listing = '\n'.join(f"- `{wf['name']}` (`{wf['id']}`)" for wf in workflows)
+                msg = _save_system_notice(
+                    conversation_id,
+                    f'请指定要运行的工作流：`/workflow <名称或ID> [输入]`\n\n可用工作流：\n{listing}',
+                    after_created_at=after_created_at,
+                )
+                return {'kind': 'list', 'message': msg, 'runId': None}
+        else:
+            needle = target.lower()
+            chosen = (
+                next((wf for wf in workflows if wf['id'].lower() == needle or wf['name'].lower() == needle), None)
+                or next((wf for wf in workflows if needle in wf['name'].lower() or needle in wf['id'].lower()), None)
+            )
+            if not chosen:
+                listing = ', '.join(f"`{wf['name']}`" for wf in workflows)
+                msg = _save_system_notice(conversation_id, f'未找到工作流「{target}」。可用工作流：{listing}',
+                                          after_created_at=after_created_at)
+                return {'kind': 'not_found', 'message': msg, 'runId': None}
 
     try:
-        run_id = workflow_engine.start(chosen['id'], f'cmd:{uuid4().hex}', {'text': input_text},
-                                       conversation_id=conversation_id, trigger_type='message')
+        token = f'msg:{trigger_message_id}' if trigger_message_id else f'cmd:{uuid4().hex}'
+        payload = {'text': input_text, **(input_data or {})}
+        run_id = workflow_engine.start(chosen['id'], token, payload,
+                                       conversation_id=conversation_id, trigger_type='message',
+                                       trigger_message=trigger_message)
     except Exception as exc:
+        if trigger_message is not None:
+            if isinstance(exc, RuntimeError):
+                raise
+            raise ValueError(f"启动工作流「{chosen['name']}」失败：{exc}") from exc
         msg = _save_system_notice(conversation_id, f"启动工作流「{chosen['name']}」失败：{exc}",
                                   after_created_at=after_created_at)
         return {'kind': 'error', 'message': msg, 'runId': None}

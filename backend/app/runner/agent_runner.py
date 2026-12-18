@@ -1025,12 +1025,12 @@ class AgentRunner:
             if isinstance(adapter, ExternalProviderAdapter):
                 inp.external_message_id = new_message_id()
                 inp.workspace_mode = effective_workspace["mode"]
-                inp.sandbox_required = bool((isolated_cwd or path) and workspace["mode"] == "sandbox")
+                inp.sandbox_required = bool(isolated_cwd and workspace["mode"] == "sandbox")
                 if mode_override is None:
                     with db_read() as db:
                         inp.approval_mode = db.execute("SELECT approval_mode FROM conversations WHERE id=?",
                                                        (conversation_id,)).fetchone()[0]
-                inp.approval_mode = workflow_approval_mode(inp.approval_mode, workspace["mode"], bool(isolated_cwd or path))
+                inp.approval_mode = workflow_approval_mode(inp.approval_mode, workspace["mode"], bool(isolated_cwd))
                 inp.provider_events = asyncio.Queue()
                 ctx = ToolContext(conversation_id, inp.workspace_path, inp.agent_id, run_id, abort_event,
                                   delegate_task, inp.external_message_id)

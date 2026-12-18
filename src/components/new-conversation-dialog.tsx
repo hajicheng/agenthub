@@ -310,7 +310,7 @@ export function NewConversationDialog({
 
         <DialogFooter>
           <div className="mr-auto text-xs text-muted-foreground">
-            {selectedWorkflow ? '参与 Agent 由编排自动关联' : decidingWorkflow ? null
+            {selectedWorkflow ? '创建后发消息默认按此编排执行' : decidingWorkflow ? null
               : needsLead ? '群聊需要选择一位主 Agent（Orchestrator）'
                 : `已选 ${selected.size} 位 · 将创建${mode === 'single' ? '单聊' : '群聊'}`}
           </div>

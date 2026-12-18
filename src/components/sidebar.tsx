@@ -5,6 +5,7 @@ import dynamic from 'next/dynamic'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { AgentAvatar } from '@/components/agent-avatar'
+import { providerIcon } from '@/components/workflow/provider-logo'
 import { ThemeToggle } from '@/components/theme-toggle'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
@@ -26,6 +27,7 @@ import {
   togglePinConversation as togglePinConversationAPI,
 } from '@/lib/api'
 import { subscribeUiCommand } from '@/lib/ui-command-events'
+import { fetchWorkflowProviders } from '@/lib/ws/workflow-ws-service'
 import { cn } from '@/lib/utils'
 import type { AgentRow, ConversationRow } from '@/db/schema'
 import { useAppStore, useConversationList, useUnreadCount, type SidebarMode } from '@/stores/app-store'
@@ -134,7 +136,16 @@ export function Sidebar() {
 
   useEffect(() => {
     fetchConversations().then(setConversations).catch(console.error)
-    fetchAgents().then(setAgents).catch(console.error)
+    fetchAgents().then(async (list) => {
+      setAgents(list)
+      if (!list.some((agent) => agent.providerInstanceId)) return
+      const { instances, externalCatalog } = await fetchWorkflowProviders()
+      const providerIcons = Object.fromEntries(instances.map(({ id, driverKind }) => {
+        const entry = externalCatalog.find((item) => item.providerInstanceId === id)
+        return [id, providerIcon(driverKind, entry?.acpAgentId)]
+      }))
+      useAppStore.setState({ providerIcons })
+    }).catch(console.error)
   }, [setConversations, setAgents])
 
   useEffect(() => {

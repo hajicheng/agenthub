@@ -3,6 +3,7 @@ import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from threading import Barrier
 from uuid import uuid4
 
 import pytest
@@ -163,6 +164,146 @@ def test_bound_conversation_uses_slash_task_and_allows_explicit_workflow_targets
 
     missing = client.post(endpoint, json={'content': '/workflow missing-workflow -- check'})
     assert missing.json()['workflow']['kind'] == 'not_found'
+
+
+def test_message_dispatch_defaults_and_conflicts(client):
+    save(client, 'dispatch', [agent('a')])
+    cid = client.post('/api/conversations', json={'mode': 'single', 'agentIds': ['ag_frontend']}).json()['conversation']['id']
+    url = f'/api/conversations/{cid}'
+    for mode in ('invalid', 'workflow', []):
+        assert client.post(url + '/messages', json={'content': 'test', 'dispatchMode': mode}).status_code == 400
+    client.put(url + '/workflow', json={'workflowId': 'dispatch'}).raise_for_status()
+    deploy = client.post(url + '/messages', json={'content': '/deploy'}).json()
+    assert 'deploy' in deploy
+    first = client.post(url + '/messages', json={'content': 'first'})
+    assert first.status_code == 202 and first.json()['runIds'] == []
+    run = first.json()['workflow']['runId']
+    wait_for_run(client, 'dispatch', run, 'completed')
+    with db_tx() as db:
+        row = db.execute('SELECT * FROM workflow_runs WHERE id=?', (run,)).fetchone()
+        assert row['trigger_type'] == 'message'
+        assert row['idempotency_key'] == 'msg:' + first.json()['messageId']
+        assert json.loads(row['input_json'])['text'] == 'first'
+        db.execute("UPDATE workflow_runs SET status='running' WHERE id=?", (run,))
+    conflict = client.post(url + '/messages', json={'content': 'duplicate'})
+    assert conflict.status_code == 409
+    with db_tx() as db:
+        assert db.execute("SELECT COUNT(*) FROM messages WHERE conversation_id=? AND role='user'", (cid,)).fetchone()[0] == 2
+        db.execute("UPDATE workflow_runs SET status='completed' WHERE id=?", (run,))
+    upload = client.post(url + '/attachments', files={'file': ('spec.md', b'test', 'text/markdown')})
+    attachment = upload.raise_for_status().json()['attachment']['id']
+    result = client.post(url + '/messages', json={
+        'content': ' ', 'dispatchMode': 'workflow', 'attachmentIds': [attachment, 'missing'],
+        'parentMessageId': first.json()['messageId'],
+    }).raise_for_status().json()
+    run = result['workflow']['runId']
+    wait_for_run(client, 'dispatch', run, 'completed')
+    with db_read() as db:
+        payload = json.loads(db.execute('SELECT input_json FROM workflow_runs WHERE id=?', (run,)).fetchone()[0])
+    assert payload == {'text': '请处理以下附件：spec.md', 'attachmentIds': [attachment],
+                       'parentMessageId': first.json()['messageId'], 'triggerMessageId': result['messageId']}
+
+
+def test_concurrent_dispatch_commits_one_message_and_run(client, monkeypatch):
+    from app.services.conversation_service import send_message
+    from app.workflow.workflow_engine import workflow_engine
+
+    save(client, 'race', [agent('a')])
+    cid = client.post('/api/conversations', json={'workflowId': 'race'}).json()['conversation']['id']
+    barrier = Barrier(2, timeout=5)
+    start = workflow_engine.start
+
+    def concurrent_start(*args, **kwargs):
+        barrier.wait()
+        return start(*args, **kwargs)
+
+    def submit(text):
+        try:
+            return asyncio.run(send_message(conversation_id=cid, content=text))
+        except RuntimeError as exc:
+            assert '正在运行的编排' in str(exc)
+            return None
+
+    monkeypatch.setattr(workflow_engine, 'start', concurrent_start)
+    monkeypatch.setattr(workflow_engine, '_launch', lambda *args: None)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(submit, ['first', 'second']))
+    assert results.count(None) == 1
+    winner = next(result for result in results if result)
+    run_id = winner['workflow']['runId']
+    with db_read() as db:
+        assert [r[0] for r in db.execute("SELECT id FROM messages WHERE conversation_id=? AND role='user'", (cid,))] == [winner['messageId']]
+        assert [r[0] for r in db.execute('SELECT id FROM workflow_runs WHERE conversation_id=?', (cid,))] == [run_id]
+    url = f'/api/workflows/runs/{run_id}/control'
+    assert client.post(url, json={'action': 'resume'}).status_code == 422
+    assert client.post(url, json={'action': 'cancel'}).status_code == 202
+    assert client.post(url, json={'action': 'cancel'}).status_code == 409
+    assert client.post('/api/workflows/runs/missing/control', json={'action': 'cancel'}).status_code == 404
+
+
+def test_failed_dispatch_rolls_back_trigger_and_run(client, monkeypatch):
+    from app.workflow import repository
+
+    save(client, 'rollback-message', [agent('a')])
+    cid = client.post('/api/conversations', json={'workflowId': 'rollback-message'}).json()['conversation']['id']
+    create_run = repository.create_run
+
+    def fail_after_insert(db, *args, **kwargs):
+        create_run(db, *args, **kwargs)
+        assert db.in_transaction
+        assert db.execute("SELECT 1 FROM messages WHERE conversation_id=? AND role='user'", (cid,)).fetchone()
+        raise ValueError('failed to prepare node')
+
+    monkeypatch.setattr(repository, 'create_run', fail_after_insert)
+    response = client.post(f'/api/conversations/{cid}/messages', json={'content': 'rollback'})
+    assert response.status_code == 400 and 'failed to prepare node' in response.text
+    with db_read() as db:
+        assert not db.execute('SELECT 1 FROM messages WHERE conversation_id=?', (cid,)).fetchone()
+        assert not db.execute('SELECT 1 FROM workflow_runs WHERE conversation_id=?', (cid,)).fetchone()
+
+
+def test_bound_chat_keeps_mode_on_edit_and_blocks_default_workflow(client, monkeypatch):
+    from app.runner.agent_runner import agent_runner
+
+    save(client, 'chat-mode', [agent('a')])
+    cid = client.post('/api/conversations', json={'workflowId': 'chat-mode'}).json()['conversation']['id']
+    url = f'/api/conversations/{cid}/messages'
+    monkeypatch.setattr(agent_runner, '_schedule', lambda row: None)
+    sent = client.post(url, json={'dispatchMode': 'chat', 'content': 'chat'}).json()
+    blocked = client.post(url, json={'content': 'workflow'})
+    assert blocked.status_code == 409 and '普通对话' in blocked.text
+    with db_tx() as db:
+        db.execute("UPDATE agent_runs SET state='completed',status='complete' WHERE id=?", (sent['runIds'][0],))
+    result = client.post(f"/api/messages/{sent['messageId']}/edit", json={
+        'conversationId': cid, 'content': 'edited',
+    }).raise_for_status().json()
+    assert result['runIds'] and result['workflow'] is None
+
+
+def test_external_group_dispatch_and_edit_without_orchestrator(client, monkeypatch):
+    async def reply(*args, **kwargs):
+        return {'text': 'ok', 'artifactIds': []}
+
+    monkeypatch.setattr('app.workflow.workflow_engine.execute_agent', reply)
+    nodes = []
+    for kind in ('codex', 'claude-code-cli'):
+        instance = client.post('/api/providers/instances', json={'driverKind': kind, 'displayName': kind}).raise_for_status().json()['instance']
+        aid = client.post(f"/api/providers/{instance['id']}/ensure-agent").json()['agent']['id']
+        nodes.append(node(kind, 'agent', agentId=aid))
+    save(client, 'external-group', nodes)
+    conv = client.post('/api/conversations', json={'workflowId': 'external-group'}).raise_for_status().json()['conversation']
+    # New groups get a lead automatically. Simulate a pre-existing external-only roster.
+    with db_tx() as db:
+        db.execute('UPDATE conversations SET agent_ids=? WHERE id=?',
+                   (json.dumps([n['data']['agentId'] for n in nodes]), conv['id']))
+    chat = client.post(f"/api/conversations/{conv['id']}/messages", json={'content': 'chat', 'dispatchMode': 'chat'})
+    assert chat.status_code == 400 and 'Orchestrator' in chat.text
+    sent = client.post(f"/api/conversations/{conv['id']}/messages", json={'content': 'first'}).raise_for_status().json()
+    wait_for_run(client, 'external-group', sent['workflow']['runId'], 'completed')
+    edited = client.post(f"/api/messages/{sent['messageId']}/edit", json={'conversationId': conv['id'], 'content': 'second'})
+    result = edited.raise_for_status().json()
+    assert result['runIds'] == [] and result['messages'] == [result['workflow']['message']]
+    wait_for_run(client, 'external-group', result['workflow']['runId'], 'completed')
 
 
 def test_default_duplicate_and_create_conversation(client):

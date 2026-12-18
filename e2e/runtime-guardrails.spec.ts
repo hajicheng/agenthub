@@ -73,6 +73,35 @@ async function chooseQueueMode(page: Page, label: RegExp) {
   await expect(page.getByRole('menu', { name: '运行中发送方式' })).toBeHidden()
 }
 
+test('绑定会话切回编排时仍可中止普通对话并阻止并发发送', async ({ page, request }) => {
+  test.setTimeout(120_000)
+  const model = await scriptedProvider(['Streaming chat'], { holdFirst: true })
+  try {
+    const url = await openRunChat(page, request, model.baseUrl, 'Switch dispatch mode')
+    const id = `wf-switch-${Date.now()}`
+    const nodes = [{ id: 'agent', position: { x: 0, y: 0 }, data: { kind: 'agent', title: 'Mock', agentId: 'ag_e2e_mock' } }]
+    expect((await request.post('/api/workflows', { data: { id, name: '切换测试', nodes, edges: [] } })).ok()).toBeTruthy()
+    expect((await request.put(`${url}/workflow`, { data: { workflowId: id } })).ok()).toBeTruthy()
+    await page.getByRole('button', { name: '编排: 切换测试' }).click()
+    await page.getByRole('menuitemradio', { name: /普通对话/ }).click()
+    await send(page, 'Start chat')
+    await expect(page.getByText('Streaming chat')).toBeVisible()
+    await page.getByRole('button', { name: '普通对话', exact: true }).click()
+    await page.getByRole('menuitemradio', { name: /按编排执行/ }).click()
+    await send(page, '@E2E Mock change agent')
+    await expect(page.getByText('请先等待或停止当前回复后再 @ 其他 Agent')).toBeVisible()
+    await expect(page.getByTestId('composer-input')).toHaveValue('@E2E Mock change agent')
+    await send(page, 'Next workflow')
+    await expect(page.getByTestId('composer-input')).toHaveValue('Next workflow')
+    await expect(page.getByTestId('composer-send')).toBeDisabled()
+    await expect(page.getByRole('button', { name: '暂停运行' })).toBeVisible()
+    await page.getByTestId('composer-abort').click()
+    await expect(page.getByTestId('composer-send')).toBeEnabled()
+  } finally {
+    await model.close()
+  }
+})
+
 test('纯流式回复时直接发送会打断，并保留半截回复', async ({ page, request }) => {
   const model = await scriptedProvider(['Partial reply before interruption', 'Reply for the new turn'], { holdFirst: true })
   try {

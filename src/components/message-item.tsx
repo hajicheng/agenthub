@@ -6,6 +6,7 @@ import { memo, useMemo, useState } from 'react'
 
 import { AgentInfoPopover } from '@/components/agent-info-popover'
 import { EditMessageInput } from '@/components/edit-message-input'
+import { MessageMentions } from '@/components/markdown'
 import { PartList } from '@/components/message-parts'
 import { QuotedMessage } from '@/components/quoted-message'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
@@ -97,6 +98,10 @@ function MessageItemImpl({
   const upsertMessage = useAppStore((s) => s.upsertMessage)
 
   const isUser = message.role === 'user'
+  const mentionAgents = useAppStore((s) => isUser && message.mentionedAgentIds.length ? s.agents : null)
+  const mentions = useMemo(() => mentionAgents
+    ? message.mentionedAgentIds.map((id) => mentionAgents[id]).filter(Boolean)
+    : [], [mentionAgents, message.mentionedAgentIds])
   const name = isUser ? '我' : message.role === 'system' ? '系统' : agent?.name ?? 'Unknown'
   const showWithdrawAndEdit = isUser && isLatestUser
   const showRegenerate = !isUser && isLatestAgent && message.status !== 'streaming'
@@ -153,6 +158,7 @@ function MessageItemImpl({
       removeMessages(message.conversationId, result.deletedMessageIds)
       if (result.deletedArtifactIds.length > 0) removeArtifacts(result.deletedArtifactIds)
       upsertMessage(result.newMessage)
+      result.messages?.forEach(upsertMessage)
       setEditing(false)
     } catch (err) {
       console.error('[MessageItem] edit failed', err)
@@ -291,11 +297,13 @@ function MessageItemImpl({
                 </div>
               )}
 
-              <PartList
-                parts={visibleParts}
-                conversationId={message.conversationId}
-                isStreaming={message.status === 'streaming'}
-              />
+              <MessageMentions value={mentions}>
+                <PartList
+                  parts={visibleParts}
+                  conversationId={message.conversationId}
+                  isStreaming={message.status === 'streaming'}
+                />
+              </MessageMentions>
               {Array.from(delegationCallIds, (callId) => (
                 <DispatchPlanCard key={callId} message={message} dispatch={dispatch} callId={callId} />
               ))}

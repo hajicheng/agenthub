@@ -138,7 +138,7 @@ async def group(monkeypatch):
 
 async def send(client, url):
     response = await client.post(
-        f"{url}/messages", json={"content": "Review my project", "mentionedAgentIds": ["ag_pm"]},
+        f"{url}/messages", json={"content": "Review my project"},
     )
     assert response.status_code == 202
     return response.json()
@@ -360,9 +360,9 @@ async def test_worker_outside_roster_is_rejected_without_review(group, monkeypat
 
 
 @pytest.mark.asyncio
-async def test_regeneration_ignores_saved_legacy_worker_mentions(group, monkeypatch):
+async def test_regeneration_uses_saved_worker_mentions_and_edit_restores_lead(group, monkeypatch):
     client, url, events = group
-    _, worker = install_adapters(monkeypatch, ["Initial reply", "Regenerated reply", "Edited reply"])
+    _, worker = install_adapters(monkeypatch, ["Initial reply", "Edited reply"])
     sent = await send(client, url)
     await next_event(events, "run.end", runId=sent["runIds"][0])
     with db_tx() as conn:
@@ -372,7 +372,7 @@ async def test_regeneration_ignores_saved_legacy_worker_mentions(group, monkeypa
     response = await client.post(f"{url}/regenerate")
     assert response.status_code == 200
     new_run_id, = response.json()["runIds"]
-    assert (await next_event(events, "run.start", runId=new_run_id))["agentId"] == "ag_orchestrator"
+    assert (await next_event(events, "run.start", runId=new_run_id))["agentId"] == "ag_pm"
     assert (await next_event(events, "run.end", runId=new_run_id))["status"] == "complete"
     edited = await client.post(
         f"/api/messages/{sent['messageId']}/edit",
@@ -382,4 +382,4 @@ async def test_regeneration_ignores_saved_legacy_worker_mentions(group, monkeypa
     edited_run_id, = edited.json()["runIds"]
     assert (await next_event(events, "run.start", runId=edited_run_id))["agentId"] == "ag_orchestrator"
     assert (await next_event(events, "run.end", runId=edited_run_id))["status"] == "complete"
-    assert worker.inputs == []
+    assert [item.agent_id for item in worker.inputs] == ["ag_pm"]

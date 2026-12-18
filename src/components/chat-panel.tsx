@@ -75,6 +75,7 @@ export function ChatPanel() {
   const [addOpen, setAddOpen] = useState(false)
   const [filesOpen, setFilesOpen] = useState(false)
   const [artifactsOpen, setArtifactsOpen] = useState(false)
+  const [binding, setBinding] = useState<{ id: string; name: string }>()
   const conversationId = conv?.id
   const setRuntimeSnapshot = useAppStore((s) => s.setRuntimeSnapshot)
 
@@ -244,7 +245,7 @@ export function ChatPanel() {
             <FolderOpen className="size-4" />
           </Button>
           <ConversationOutline conversationId={conv.id} />
-          <ConversationWorkflow key={`workflow:${conv.id}`} conversation={conv} />
+          <ConversationWorkflow key={`workflow:${conv.id}`} conversation={conv} onBinding={setBinding} />
           <Button
             size="icon-sm"
             variant="ghost"
@@ -316,7 +317,7 @@ export function ChatPanel() {
           <PendingBashCommandsPanel conversationId={conv.id} />
           <PendingWritesPanel conversationId={conv.id} />
           <RuntimeNotices conversationId={conv.id} />
-          <MessageInput conversationId={conv.id} />
+          <MessageInput conversationId={conv.id} workflowName={binding && binding.id === conv.workflowId ? binding.name : undefined} />
         </>
       ) : isDiffTabId(activeTab) ? (
         <PendingWriteDiffTab conversationId={conv.id} pendingId={diffTabPendingId(activeTab)} />

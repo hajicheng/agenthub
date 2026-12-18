@@ -92,7 +92,7 @@ it('preselects the default, allows opting out, and resets the form on cancel', a
   await loadEffects()
   let view = render()
   expect(getSelect(view).props.value).toBe(workflow.id)
-  expect(elements(view).some((element) => element.props.children === '参与 Agent 由编排自动关联')).toBe(true)
+  expect(elements(view).some((element) => element.props.children === '创建后发消息默认按此编排执行')).toBe(true)
 
   getSelect(view).props.onChange!({ target: { value: '' } })
   view = render()

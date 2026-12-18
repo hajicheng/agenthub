@@ -132,8 +132,18 @@ async def post_message(conv_id: str, request: Request) -> JSONResponse:
         body: dict[str, Any] = await request.json()
     except Exception:
         return JSONResponse({"error": "Invalid body"}, status_code=400)
-    content = str(body.get("content") or "") if isinstance(body, dict) else ""
-    att_ids = body.get("attachmentIds") if isinstance(body, dict) else None
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "Invalid body"}, status_code=400)
+    content = str(body.get("content") or "")
+    mentioned_ids = body.get("mentionedAgentIds", [])
+    if not isinstance(mentioned_ids, list) or not all(isinstance(i, str) for i in mentioned_ids):
+        return JSONResponse({"error": "Invalid mentionedAgentIds"}, status_code=400)
+    dispatch_mode = body.get("dispatchMode")
+    if dispatch_mode not in (None, "workflow", "chat"):
+        return JSONResponse({"error": "Invalid dispatchMode"}, status_code=400)
+    att_ids = body.get("attachmentIds")
+    if att_ids is not None and (not isinstance(att_ids, list) or not all(isinstance(i, str) for i in att_ids)):
+        return JSONResponse({"error": "Invalid attachmentIds"}, status_code=400)
     if not content.strip() and not att_ids:
         return JSONResponse({"error": "必须提供 content 或 attachmentIds 之一"}, status_code=400)
     try:
@@ -142,9 +152,13 @@ async def post_message(conv_id: str, request: Request) -> JSONResponse:
             content=content,
             parent_message_id=body.get("parentMessageId"),
             attachment_ids=att_ids,
+            dispatch_mode=dispatch_mode,
+            mentioned_agent_ids=mentioned_ids,
         )
         return JSONResponse(res, status_code=202)
-    except Exception as exc:
+    except RuntimeError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
 
 

@@ -1,5 +1,6 @@
 import json
 from contextlib import contextmanager
+from typing import Literal
 
 from fastapi import APIRouter, Header, HTTPException, Request, WebSocket
 from pydantic import BaseModel, Field, field_validator
@@ -29,6 +30,18 @@ def workflow_errors():
 
 class Binding(BaseModel):
     workflowId: str | None
+
+
+class RunControl(BaseModel):
+    action: Literal['cancel']
+
+
+@router.post('/workflows/runs/{run_id}/control', status_code=202)
+async def control_run(run_id: str, body: RunControl) -> dict:
+    with workflow_errors():
+        run = repo.read_run(run_id)
+        workflow_engine.control(run['workflow_id'], run_id, body.action, None, None)
+        return {'runId': run_id, 'action': body.action}
 
 
 @router.get('/workflows')

@@ -1,3 +1,5 @@
+import { z } from 'zod'
+
 import type {
   AgentRow,
   AgentRunRow,
@@ -39,7 +41,7 @@ export interface ArtifactListItem {
   createdAt: number
 }
 
-async function json<T>(req: Promise<Response>): Promise<T> {
+async function json<T>(req: Promise<Response> | Response): Promise<T> {
   const res = await req
   if (!res.ok) {
     const body = await res.text()
@@ -479,7 +481,11 @@ export async function clearConversationHistory(
   )
 }
 
+export type MessageDispatchMode = 'workflow' | 'chat'
+
 export interface SendMessageBody {
+  dispatchMode?: MessageDispatchMode
+  mentionedAgentIds?: string[]
   content: string
   parentMessageId?: string
   attachmentIds?: string[]
@@ -489,20 +495,26 @@ export interface SendMessageResult {
   messageId: string
   runIds: string[]
   messages?: MessageRow[]
+  workflow?: { kind: string; workflowId?: string; runId: string | null; message: MessageRow }
   deploy?: DeployConversationResult
 }
+
+export class MessageConflictError extends Error {}
 
 export async function sendMessage(
   conversationId: string,
   body: SendMessageBody,
 ): Promise<SendMessageResult> {
-  return json<SendMessageResult>(
-    fetch(`/api/conversations/${conversationId}/messages`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    }),
-  )
+  const response = await fetch(`/api/conversations/${conversationId}/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  if (response.status === 409) {
+    const { error } = z.object({ error: z.string() }).parse(await response.json())
+    throw new MessageConflictError(error)
+  }
+  return json<SendMessageResult>(response)
 }
 
 export type DeployConversationResult =
@@ -608,6 +620,8 @@ export async function withdrawMessage(
 }
 
 export interface EditAndResendResult extends WithdrawResult {
+  messages?: MessageRow[] | null
+  workflow?: SendMessageResult['workflow'] | null
   newMessage: MessageRow
   runIds: string[]
 }

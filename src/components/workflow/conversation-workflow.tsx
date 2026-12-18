@@ -13,7 +13,10 @@ import { launchConversationWorkflow, listWorkflows, workflowRequest } from '@/li
 import { useAppStore } from '@/stores/app-store'
 import { useWorkflowStore } from '@/stores/workflow-store'
 
-export function ConversationWorkflow({ conversation }: { conversation: ConversationWithMeta }) {
+export function ConversationWorkflow({ conversation, onBinding }: {
+  conversation: ConversationWithMeta
+  onBinding?: (binding: { id: string; name: string }) => void
+}) {
   const [open, setOpen] = useState(false)
   const [workflows, setWorkflows] = useState<WorkflowDocument[]>([])
   const [id, setId] = useState('')
@@ -49,6 +52,9 @@ export function ConversationWorkflow({ conversation }: { conversation: Conversat
 
   const bound = workflows.find((item) => item.id === workflowId)
   const boundName = bound?.name ?? cachedWorkflow?.name
+  useEffect(() => {
+    if (workflowId && boundName) onBinding?.({ id: workflowId, name: boundName })
+  }, [workflowId, boundName, onBinding])
   const isDefault = bound?.isDefault ?? cachedWorkflow?.isDefault
   const editHint = isDefault ? '全局默认编排，修改会影响引用它的会话。'
     : reuseCount > 1 ? `${reuseCount} 个会话正在复用此编排，修改会同步生效。`

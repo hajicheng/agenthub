@@ -2,6 +2,69 @@ import { expect, test } from '@playwright/test'
 
 test.describe.configure({ timeout: 120_000 })
 
+test('绑定会话默认执行编排，停止后可切回普通对话并解绑', async ({ page, request }) => {
+  const id = `wf-dispatch-${Date.now()}`
+  const nodes = [
+    { id: 'start', position: { x: 0, y: 0 }, data: { kind: 'start', title: '开始' } },
+    { id: 'gate', position: { x: 320, y: 0 }, data: { kind: 'human_gate', title: '确认', gateMode: 'approve', gatePrompt: '确认？' } },
+    { id: 'agent', position: { x: 640, y: 0 }, data: { kind: 'agent', title: 'Mock', agentId: 'ag_e2e_mock' } },
+    { id: 'end', position: { x: 960, y: 0 }, data: { kind: 'output', title: '结果' } },
+  ]
+  const edges = nodes.slice(1).map(({ id: target }, i) => ({ id: 'edge' + i, source: nodes[i].id, target }))
+  expect((await request.post('/api/workflows', { data: { id, name: '发送测试', nodes, edges } })).status()).toBe(201)
+  await page.goto('/')
+  await page.getByRole('button', { name: '新建对话' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel('工作流编排').selectOption(id)
+  await expect(dialog.getByText('创建后发消息默认按此编排执行')).toBeVisible()
+  await dialog.getByRole('button', { name: '创建', exact: true }).click()
+  const input = page.getByTestId('composer-input')
+  await expect(input).toHaveAttribute('placeholder', /按「发送测试」编排执行/)
+  await input.fill('执行测试')
+  await input.press('Enter')
+  const stop = page.getByRole('button', { name: '停止编排' })
+  await expect(stop).toBeVisible()
+  await input.fill('test@example.com')
+  const menu = page.getByRole('listbox', { name: '选择 Agent' })
+  await expect(menu).toBeHidden()
+  await input.fill('@')
+  await expect(menu.getByRole('option').first()).toContainText('E2E Mock')
+  await expect(menu.getByRole('option').first()).toHaveAttribute('aria-selected', 'true')
+  await input.press('ArrowDown')
+  await expect(menu.getByRole('option').nth(1)).toHaveAttribute('aria-selected', 'true')
+  await input.press('ArrowUp')
+  await expect(menu.getByRole('option').first()).toHaveAttribute('aria-selected', 'true')
+  await input.press('Enter')
+  await expect(input).toHaveValue('@E2E Mock ')
+  await input.pressSequentially('direct question')
+  await expect(page.getByText(/本次将直连 E2E Mock 回复/)).toBeVisible()
+  const direct = page.waitForResponse((res) => res.url().endsWith('/messages') && res.request().method() === 'POST')
+  await input.press('Enter')
+  const reply = await direct
+  expect(reply.request().postDataJSON().mentionedAgentIds).toEqual(['ag_e2e_mock'])
+  expect((await reply.json()).runIds).toHaveLength(1)
+  await expect(page.locator('mark').filter({ hasText: '@E2E Mock' })).toBeVisible()
+  await expect(page.getByTestId('composer-abort')).toHaveCount(0)
+  await expect(stop).toBeVisible()
+  await input.fill('保留草稿')
+  await expect(page.getByTestId('composer-send')).toBeDisabled()
+  const cancellation = page.waitForResponse((res) => /\/api\/workflows\/runs\/[^/]+\/control$/.test(res.url()))
+  await stop.click()
+  expect((await cancellation).status()).toBe(202)
+  await expect(page.getByTestId('composer-send')).toBeEnabled()
+  await page.getByRole('button', { name: '编排: 发送测试' }).click()
+  await page.getByRole('menuitemradio', { name: /普通对话/ }).click()
+  const sent = page.waitForResponse((res) => res.url().endsWith('/messages') && res.request().method() === 'POST')
+  await input.press('Enter')
+  expect((await (await sent).json()).runIds).toHaveLength(1)
+  await page.getByRole('button', { name: '运行工作流 · 发送测试' }).click()
+  await dialog.getByRole('combobox').selectOption('')
+  await dialog.getByRole('button', { name: '解除绑定' }).click()
+  await expect(dialog.getByText('已解除绑定')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('button', { name: '普通对话' })).toHaveCount(0)
+})
+
 test('画布运行工作流并在刷新后恢复节点状态与输出', async ({ page, request }) => {
   const id = `wf-e2e-${Date.now()}`
   const title = '端到端工作流'
