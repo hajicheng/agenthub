@@ -7,6 +7,7 @@ from fastapi import APIRouter, File, UploadFile
 from fastapi.responses import JSONResponse, Response
 
 from app.services.attachment_service import (
+    RASTER_MIMES,
     delete_attachment,
     get_attachment,
     get_attachment_absolute_path,
@@ -46,7 +47,7 @@ async def download_attachment(att_id: str) -> Response:
     if not abs_path:
         return JSONResponse({"error": "File missing on disk"}, status_code=410)
     data = Path(abs_path).read_bytes()
-    disp_type = "inline" if row["kind"] == "image" else "attachment"
+    disp_type = "inline" if row["kind"] == "image" and row["mimeType"] in RASTER_MIMES and not row["fileName"].lower().endswith(".svg") else "attachment"
     disposition = f"{disp_type}; filename*=UTF-8''{quote(row['fileName'])}"
     return Response(
         content=data,
@@ -54,6 +55,7 @@ async def download_attachment(att_id: str) -> Response:
         headers={
             "Content-Length": str(len(data)),
             "Content-Disposition": disposition,
+            "X-Content-Type-Options": "nosniff",
             "Cache-Control": "private, max-age=3600",
         },
     )

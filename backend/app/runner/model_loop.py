@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
 from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing
 from dataclasses import dataclass, field, replace
-from pathlib import Path
 from typing import Any
 
 from app.adapters.types import AdapterInput
@@ -14,7 +12,7 @@ from app.ids import new_message_id, new_tool_call_id
 from app.runner.guardrails import GuardrailsConfig, sanitize_messages_for_provider
 from app.runner.run_queue import now_ms
 from app.services.artifact_service import get_artifact
-from app.services.attachment_service import get_attachment_absolute_path
+from app.adapters.multimodal import build_openai_user_content, load_attachments
 from app.services.hitl_approval import authorize_tool
 from app.tools.registry import tool_registry
 from app.tools.types import ToolContext, ToolResult
@@ -37,24 +35,15 @@ def tool_message(call_id: str, result: ToolResult) -> dict:
     }
 
 
-def render_user_parts(parts: list[dict], *, vision: bool) -> str | list[dict]:
+def render_user_parts(parts: list[dict], *, conversation_id: str, vision: bool) -> str | list[dict]:
     text = "\n".join(part["content"] for part in parts if part["type"] == "text")
     attachments = [part for part in parts if part["type"] in ("image_attachment", "file_attachment")]
     if attachments:
         text += "\n\nAttachments (read_attachment): " + ", ".join(
             f"{part['fileName']} ({part['attachmentId']})" for part in attachments
         )
-    content = [{"type": "text", "text": text}]
-    if vision:
-        for part in [part for part in attachments if part["type"] == "image_attachment"][:5]:
-            path = get_attachment_absolute_path(part["attachmentId"])
-            if path:
-                try:
-                    data = base64.b64encode(Path(path).read_bytes()).decode("ascii")
-                except OSError:
-                    continue
-                content.append({"type": "image_url", "image_url": {"url": f"data:{part['mimeType']};base64,{data}"}})
-    return content if len(content) > 1 else text
+    items = load_attachments(conversation_id, [part["attachmentId"] for part in attachments])
+    return build_openai_user_content(text, items, supports_vision=vision)
 
 
 async def run_model_loop(
@@ -95,7 +84,7 @@ async def run_model_loop(
             if runtime:
                 runtime.begin_model(
                     turn, messages, usage, mid,
-                    lambda parts: render_user_parts(parts, vision=inp.supports_vision),
+                    lambda parts: render_user_parts(parts, conversation_id=inp.conversation_id, vision=inp.supports_vision),
                 )
             notice, budget_warning = runtime.model_notice() if runtime else (None, False)
             capped = bool(runtime and runtime.stop_reason)

@@ -84,7 +84,7 @@ async def _run_round(run: dict, attempt: dict, agent_id: str, prompt: str, budge
                      round_key: str | None, run_ids: list[str], schema: dict | None) -> str:
     run_id = agent_runner.start_workflow_node(node_run_id=attempt['id'], agent_id=agent_id,
                                              conversation_id=run['conversation_id'], prompt=prompt,
-                                             round_key=round_key, output_schema=schema)
+                                             attachment_ids=attempt.get("attachmentIds"), round_key=round_key, output_schema=schema)
     run_ids.append(run_id)  # recorded immediately so failed/timed-out rounds still count toward usage
     changed()
     loop = asyncio.get_running_loop()

@@ -1,6 +1,5 @@
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import { PassThrough } from "node:stream";
 import { forkSession, getSessionInfo, query } from "@anthropic-ai/claude-agent-sdk";
 import { createApprovalGate } from "./approvals.mjs";
@@ -71,7 +70,7 @@ async function runTurn(p) {
     const content = [{ type: "text", text: p.prompt }];
     for (const image of p.images || []) {
       content.push({ type: "image", source: { type: "base64", media_type: image.mimeType,
-        data: (await readFile(image.path)).toString("base64") } });
+        data: image.data } });
     }
     source.write(userMessage(content));
     for await (const msg of q) {
@@ -126,7 +125,9 @@ async function dispatch(method, p) {
       return {};
     case "turn.steer":
       if (!inputs) throw new Error("No active Claude turn");
-      inputs.write(userMessage(p.text));
+      inputs.write(userMessage([{ type: "text", text: p.text }, ...(p.images || []).map(image => ({
+        type: "image", source: { type: "base64", media_type: image.mimeType, data: image.data },
+      }))]));
       return {};
     case "turn.interrupt":
       await current?.interrupt();

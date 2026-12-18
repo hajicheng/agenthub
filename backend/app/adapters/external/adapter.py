@@ -1,10 +1,13 @@
 import asyncio
 import json
+import os
 import time
 from collections.abc import AsyncIterator
 from contextlib import suppress
 from contextlib import aclosing
 
+from app.adapters.multimodal import prepare_images
+from app.services.workspace_utils import is_path_within
 from app.adapters.external.rpc import RpcError
 from app.adapters.external.acp import ACP_KINDS
 from app.adapters.external.acp_stream import stream_acp
@@ -139,12 +142,23 @@ class ExternalProviderAdapter:
         prompt = inp.prompt if resume or not inp.history else (
             "<conversation_history>\n" + json.dumps(inp.history, ensure_ascii=False)[-64000:]
             + "\n</conversation_history>\n" + inp.prompt)
-        images = []
-        for attachment in inp.attachments:
-            if attachment.kind == "image" and inp.supports_vision:
-                images.append({"type": "localImage", "path": attachment.abs_path})
-            else:
-                prompt += "\nAttachment: " + attachment.abs_path
+        def turn_input(text, attachments, *, steering=False):
+            # Cursor and Muse accept images at turn start, but their steering bridges forward only text.
+            vision = inp.supports_vision and not (steering and kind_name in ("cursor", "muse"))
+            text, encoded = prepare_images(text, attachments, vision)
+            if codex:
+                root = os.path.realpath(inp.workspace_path)
+                images = []
+                for attachment, data in encoded:
+                    path = os.path.realpath(attachment.abs_path)
+                    if is_path_within(path, root):
+                        images.append({"type": "localImage", "path": path})
+                    else:
+                        images.append({"type": "image", "url": f"data:{attachment.mime_type};base64,{data}"})
+                return text, images
+            return text, [{"data": data, "mimeType": a.mime_type} for a, data in encoded]
+
+        prompt, images = turn_input(prompt, inp.attachments)
         if codex:
             sandbox_policy = {"type": "readOnly"}
             if options["sandbox"] == "workspace-write":
@@ -163,8 +177,7 @@ class ExternalProviderAdapter:
             binary = claude_binary(session.instance.config.binaryPath) if kind_name == "claude-code-cli" else session.instance.config.binaryPath
             res = await client.call("turn.start", {"cwd": inp.workspace_path, "threadId": thread, "resume": resume,
                 "prompt": prompt, "instructions": with_current_time(inp.system_prompt), "model": inp.model_id,
-                "images": [{"path": a.abs_path, "mimeType": a.mime_type} for a in inp.attachments
-                           if a.kind == "image" and inp.supports_vision],
+                "images": images,
                 "sandbox": policy_workspace_mode == "sandbox",
                 "approvalMode": inp.approval_mode, "launchArgs": session.instance.config.launchArgs,
                 "effort": inp.provider_options.get("reasoningEffort"),
@@ -185,14 +198,15 @@ class ExternalProviderAdapter:
                 await asyncio.sleep(0.25)
                 if not inp.next_steer or not (item := inp.next_steer()):
                     continue
-                item_id, text = item
+                item_id, text, attachments = item
                 delivered = False
                 try:
+                    text, extra = turn_input(text, attachments, steering=True)
                     if codex:
                         await client.call("turn/steer", {"threadId": thread, "expectedTurnId": turn,
-                                                        "input": [{"type": "text", "text": text}]})
+                                                        "input": [{"type": "text", "text": text}, *extra]})
                     else:
-                        await client.call("turn.steer", {"text": text})
+                        await client.call("turn.steer", {"text": text, "images": extra})
                     delivered = True
                 finally:
                     inp.finish_steer(item_id, delivered)

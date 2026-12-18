@@ -489,7 +489,7 @@ for raw in sys.stdin:
         await client.close()
 
 
-async def test_opencode_sse_order_nonblocking_approval_and_uri(tmp_path):
+async def test_opencode_sse_order_nonblocking_approval_and_uri(tmp_path, monkeypatch):
     import socket
     from contextlib import nullcontext
     import uvicorn
@@ -510,7 +510,7 @@ async def test_opencode_sse_order_nonblocking_approval_and_uri(tmp_path):
         order.append("prompt")
         body = await request.json()
         file_parts = [p for p in body["parts"] if p.get("type") == "file"]
-        assert file_parts and file_parts[0]["url"].startswith("file:///")
+        assert file_parts and file_parts[0]["url"] == "data:image/png;base64,iVBORw0KGgo="
         return JSONResponse({}, status_code=204)
 
     @app.post("/api/session/oc_1/abort")
@@ -540,6 +540,7 @@ async def test_opencode_sse_order_nonblocking_approval_and_uri(tmp_path):
         client = await OpenCodeClient.connect(f"http://127.0.0.1:{port}")
         img = tmp_path / "shot.png"
         img.write_bytes(b"\x89PNG\r\n\x1a\n")
+        monkeypatch.setattr("app.adapters.multimodal.get_attachment_absolute_path", lambda key: str(img))
         approval_started = asyncio.Event()
         approval_cancelled = asyncio.Event()
 
@@ -557,7 +558,7 @@ async def test_opencode_sse_order_nonblocking_approval_and_uri(tmp_path):
         abort = asyncio.Event()
         inp = AdapterInput(
             "ag", "conv", "run", "hi", str(tmp_path), "sys", None, None, None, [],
-            attachments=[SimpleNamespace(kind="image", mime_type="image/png", abs_path=str(img))],
+            attachments=[SimpleNamespace(id="att", file_name=img.name, kind="image", mime_type="image/png", abs_path=str(img))],
             supports_vision=True,
         )
         inp.external_session = SimpleNamespace(
@@ -622,7 +623,7 @@ import {{ evaluateMuseAuth, buildMuseTurnPayload }} from './scripts/provider-bri
 
 const curMsg = await buildCursorMessage({{
   prompt: 'hello', instructions: 'be helpful',
-  images: [{{ path: {json.dumps(str(img))}, mimeType: 'image/png' }}],
+  images: [{{ data: Buffer.from('pngbytes').toString('base64'), mimeType: 'image/png' }}],
 }});
 assert.equal(curMsg.role, 'user');
 assert.match(curMsg.content[0].text, /be helpful/);
@@ -636,10 +637,11 @@ assert.equal(evaluateMuseAuth(null, [], {{ MUSE_API_KEY: 'k' }}), true);
 
 const musePayload = await buildMuseTurnPayload({{
   threadId: 's1', prompt: 'hi', instructions: 'sys',
-  images: [{{ path: {json.dumps(str(img))}, mimeType: 'image/png' }}],
+  images: [{{ data: Buffer.from('pngbytes').toString('base64'), mimeType: 'image/png' }}],
 }});
 assert.match(musePayload.prompt, /sys/);
 assert.equal(musePayload.images[0].mimeType, 'image/png');
+assert.equal(musePayload.images[0].data, Buffer.from('pngbytes').toString('base64'));
 process.exit(0);
 """
     subprocess.run([node, "--input-type=module", "-e", check], cwd=REPO_ROOT, check=True, timeout=10)

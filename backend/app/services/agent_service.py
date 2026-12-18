@@ -71,7 +71,7 @@ def create_custom_agent(
         "toolNames": list(args.get("toolNames") or []) if adapter_name == "custom" else [],
         "isBuiltin": False,
         "isOrchestrator": False,
-        "supportsVision": bool(args.get("supportsVision", False)),
+        "supportsVision": bool(args.get("supportsVision", True)),
         "createdAt": int(time.time() * 1000),
     }
 

@@ -14,7 +14,7 @@ from app.adapters.types import AdapterInput
 from app.db.client import db_read, db_tx
 from app.runner.run_queue import now_ms
 from app.runner.run_queue import persist_queued_message, publish, publish_queue
-from app.services.attachment_service import get_attachment_absolute_path
+from app.adapters.multimodal import load_attachments
 from app.services.provider_instances import (
     CLAUDE_PROVIDER_KEYS,
     NewInstance, continuation_key, inherited_account_identity, provider_instances, runtime_env, unpack, validate_instance,
@@ -181,14 +181,14 @@ class ExternalSessionManager:
                 AND agent_id=? AND provider_instance_id=? AND continuation_key=? AND session_scope_key=?""",
                 (turn, now_ms(), inp.conversation_id, inp.agent_id, session.instance_id, session.identity, inp.session_scope_key))
 
-    def next_steer(self, run_id: str) -> tuple[str, str] | None:
+    def next_steer(self, run_id: str):
         with db_tx() as db:
             row = db.execute("""SELECT * FROM run_message_queue WHERE run_id=? AND status='queued'
                 AND mode='steer' ORDER BY position LIMIT 1""", (run_id,)).fetchone()
             if row:
-                paths = [get_attachment_absolute_path(a) for a in json.loads(row["attachments_json"])]
+                items = load_attachments(row["conversation_id"], json.loads(row["attachments_json"]))
                 db.execute("UPDATE run_message_queue SET status='sending' WHERE id=?", (row["id"],))
-                return row["id"], row["content"] + "".join("\nAttachment: " + p for p in paths if p)
+                return row["id"], row["content"], items
 
     def finish_steer(self, run_id: str, item_id: str, delivered: bool) -> None:
         with db_tx() as db:

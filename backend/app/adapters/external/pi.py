@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
 import os
 import re
@@ -14,6 +13,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from app.adapters.multimodal import prepare_images
 from app.adapters.external.rpc import RpcError
 from app.adapters.runtime_context import with_current_time
 from app.adapters.types import AdapterInput
@@ -511,14 +511,8 @@ async def stream_pi(inp: AdapterInput, abort: asyncio.Event, event: Callable[...
         prompt += "<conversation_history>\n" + json.dumps(inp.history, ensure_ascii=False)[-64000:] + "\n</conversation_history>\n"
     prompt += inp.prompt
 
-    images: list[dict[str, str]] = []
-    for att in inp.attachments:
-        if att.kind == "image" and inp.supports_vision:
-            data = base64.b64encode(Path(att.abs_path).read_bytes()).decode("ascii")
-            images.append({"type": "image", "data": data, "mimeType": att.mime_type})
-        else:
-            prompt += "\nAttachment: " + att.abs_path
-
+    prompt, encoded = prepare_images(prompt, inp.attachments, inp.supports_vision)
+    images = [{"type": "image", "data": data, "mimeType": a.mime_type} for a, data in encoded]
     payload: dict[str, Any] = {"message": prompt}
     if images:
         payload["images"] = images
@@ -535,10 +529,12 @@ async def stream_pi(inp: AdapterInput, abort: asyncio.Event, event: Callable[...
             await asyncio.sleep(0.25)
             if not inp.next_steer or not (item := inp.next_steer()):
                 continue
-            item_id, text = item
+            item_id, text, attachments = item
             delivered = False
             try:
-                await client.command("steer", {"message": text})
+                text, encoded = prepare_images(text, attachments, inp.supports_vision)
+                await client.command("steer", {"message": text, "images": [
+                    {"type": "image", "mimeType": a.mime_type, "data": data} for a, data in encoded]})
                 delivered = True
             except (RpcError, TimeoutError):
                 return

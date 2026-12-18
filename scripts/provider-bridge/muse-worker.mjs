@@ -1,6 +1,5 @@
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import { spawnMspConnection } from "@muse-code/sdk";
 
 const replies = new Map();
@@ -193,7 +192,7 @@ export async function buildMuseTurnPayload(p) {
     payload.images = [];
     for (const img of images) {
       payload.images.push({
-        data: (await readFile(img.path)).toString("base64"),
+        data: img.data,
         mimeType: img.mimeType,
       });
     }

@@ -5,6 +5,7 @@ import json
 from collections.abc import AsyncIterator
 from contextlib import suppress
 
+from app.adapters.multimodal import prepare_images
 from app.adapters.external.acp import AcpSessionRuntime, prompt_blocks
 from app.adapters.external.rpc import RpcError
 from app.adapters.runtime_context import with_current_time
@@ -199,10 +200,10 @@ async def stream_acp(inp: AdapterInput, abort: asyncio.Event, event) -> AsyncIte
         while runtime.can_steer:
             await asyncio.sleep(0.25)
             if inp.next_steer and (item := inp.next_steer()):
-                item_id, text = item
+                item_id, text, attachments = item
                 delivered = False
                 try:
-                    await runtime.steer(text)
+                    await runtime.steer(prepare_images(text, attachments, False)[0])
                     delivered = True
                 except (RpcError, TimeoutError):
                     return

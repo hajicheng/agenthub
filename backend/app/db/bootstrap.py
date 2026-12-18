@@ -41,7 +41,7 @@ DDL: list[str] = [
         tool_names TEXT NOT NULL,
         is_builtin INTEGER NOT NULL DEFAULT 0,
         is_orchestrator INTEGER NOT NULL DEFAULT 0,
-        supports_vision INTEGER NOT NULL DEFAULT 0,
+        supports_vision INTEGER NOT NULL DEFAULT 1,
         created_at INTEGER NOT NULL
     )""",
     """CREATE TABLE IF NOT EXISTS conversations (
@@ -455,7 +455,7 @@ def bootstrap_database(conn: sqlite3.Connection) -> None:
     _safe_alter(conn, "ALTER TABLE app_settings ADD COLUMN allow_cross_conversation_write INTEGER NOT NULL DEFAULT 0")
     _safe_alter(conn, "ALTER TABLE run_message_queue ADD COLUMN agent_delivery_json TEXT")
     for column in (
-        "worktree_path TEXT", "delegate_scope TEXT", "output_schema_json TEXT", "structured_output_json TEXT",
+        "input_attachment_ids_json TEXT", "worktree_path TEXT", "delegate_scope TEXT", "output_schema_json TEXT", "structured_output_json TEXT",
         "stop_reason TEXT", "request_id TEXT", "checkpoint_json TEXT", "trace_context_json TEXT",
         "restart_count INTEGER NOT NULL DEFAULT 0", "wake_at INTEGER", "override_prompt TEXT",
         "parent_queue_run_id TEXT", "waiting_signal_key TEXT", "rollback_snapshot_json TEXT", "paused_at INTEGER",
@@ -536,4 +536,8 @@ def bootstrap_database(conn: sqlite3.Connection) -> None:
         updated = list(dict.fromkeys([*tools, *additions]))
         if updated != tools:
             conn.execute("UPDATE agents SET tool_names = ? WHERE id = ?", (json.dumps(updated), row[0]))
+    user_version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if user_version < 1:
+        conn.execute("UPDATE agents SET supports_vision = 1 WHERE adapter_name = 'external' AND supports_vision = 0")
+        conn.execute("PRAGMA user_version = 1")
     conn.commit()

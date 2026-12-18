@@ -129,7 +129,7 @@ export async function buildCursorMessage(p) {
   for (const image of images) {
     content.push({
       type: "image",
-      data: (await readFile(image.path)).toString("base64"),
+      data: image.data,
       mimeType: image.mimeType,
     });
   }

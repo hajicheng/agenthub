@@ -1,17 +1,16 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
 from collections.abc import AsyncIterator
 from contextlib import aclosing
-from pathlib import Path
 from typing import Any
 
 from openai import AsyncOpenAI
 
 from app.adapters.runtime_context import with_current_time
-from app.adapters.types import AdapterAttachment, AdapterInput
+from app.adapters.multimodal import build_openai_user_content
+from app.adapters.types import AdapterInput
 from app.observability import openai_usage, trace_step
 from app.runner.model_loop import ModelTurn, run_model_loop
 from app.services.settings_service import get_effective_api_key
@@ -19,7 +18,6 @@ from app.tools.registry import tool_registry
 
 DEFAULT_DEEPSEEK_BASE_URL = "https://api.deepseek.com/v1"
 DEFAULT_VOLCANO_ARK_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
-MAX_IMAGES_PER_MESSAGE = 5
 
 
 def _resolve_client_config(
@@ -49,19 +47,6 @@ def _resolve_client_config(
     raise ValueError(f'CustomAgentAdapter does not support provider "{provider}"')
 
 
-def _build_multimodal_content(prompt: str, images: list[AdapterAttachment]) -> list[dict[str, Any]]:
-    blocks: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
-    for img in images:
-        try:
-            b64 = base64.b64encode(Path(img.abs_path).read_bytes()).decode("ascii")
-            blocks.append(
-                {"type": "image_url", "image_url": {"url": f"data:{img.mime_type};base64,{b64}"}}
-            )
-        except Exception:
-            pass
-    return blocks
-
-
 class CustomAgentAdapter:
     name = "custom"
 
@@ -72,8 +57,7 @@ class CustomAgentAdapter:
         api_key, base_url = _resolve_client_config(inp.model_provider, inp.api_key, inp.api_base_url)
         client = AsyncOpenAI(api_key=api_key, base_url=base_url, max_retries=2)
         tools = tool_registry.resolve(inp.tool_names, can_delegate=inp.delegate_task is not None)
-        images = [item for item in inp.attachments if item.kind == "image"][:MAX_IMAGES_PER_MESSAGE]
-        content = _build_multimodal_content(inp.prompt, images) if inp.supports_vision and images else inp.prompt
+        content = build_openai_user_content(inp.prompt, inp.attachments, supports_vision=inp.supports_vision)
 
         async def generate(messages: list[dict], allowed: bool, result: ModelTurn) -> AsyncIterator[tuple[str, str]]:
             payload = [

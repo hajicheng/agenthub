@@ -35,7 +35,17 @@ _OBSERVATION_PREVIEW_LIMIT = 50_000
 _NON_ERROR_STATES = ("waiting_signal", "sleeping", "paused", "rolled_back", "backgrounded", "timed_out", "cancelled")
 
 
+_IMAGE_DATA = re.compile(r"data:(image/[a-z0-9.+-]+);base64,([a-z0-9+/]+={0,2})", re.I)
+
+
+def _image_label(match: re.Match) -> str:
+    encoded = match[2]
+    size = len(encoded) * 3 // 4 - encoded.count("=")
+    return f"[image:{match[1]},{size}B]"
+
+
 def redact_diagnostic(text: str, secrets: tuple[str, ...]) -> str:
+    text = _IMAGE_DATA.sub(_image_label, text)
     for secret in secrets:
         text = text.replace(secret, _REDACTED)
     return _SECRET_TEXT.sub(_REDACTED, text)
@@ -47,6 +57,12 @@ def _content_preview(value: object, secrets: tuple[str, ...]) -> object:
 
     def sanitize(item: object) -> object:
         if isinstance(item, dict):
+            if item.get("type") == "image_url" and isinstance(item.get("image_url"), dict):
+                uri = item["image_url"].get("url")
+                if isinstance(uri, str) and (match := _IMAGE_DATA.fullmatch(uri)):
+                    return _image_label(match)
+            if isinstance(item.get("data"), str) and item.get("mimeType", "") in ("image/png", "image/jpeg", "image/webp", "image/gif"):
+                return {"type": "image", "omitted": True}
             if item.get("type") in ("image", "image_url", "base64", "thinking", "redacted_thinking"):
                 return {"type": item["type"], "omitted": True}
             return {

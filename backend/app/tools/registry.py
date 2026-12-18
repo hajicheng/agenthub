@@ -149,7 +149,7 @@ async def _read_attachment_handler(args: dict[str, Any], ctx: ToolContext) -> To
     if att["kind"] == "image":
         return ToolResult(
             ok=True,
-            value={"fileName": att["fileName"], "mimeType": att["mimeType"], "note": "Image attachment"},
+            value={"fileName": att["fileName"], "mimeType": att["mimeType"], "size": att["size"], "note": "Image metadata only. Ask the user to resend with vision enabled if the image is unavailable."},
         )
     try:
         text = Path(abs_path).read_text(encoding="utf-8", errors="replace")
@@ -528,6 +528,7 @@ class ToolRegistry:
                         "worktreeBaseRef": {"type": "string", "minLength": 1, "description": "Local Git ref, defaults to HEAD"},
                         "timeoutMs": {"type": "integer", "minimum": 1, "maximum": 45000, "default": 45000},
                         "outputSchema": {"type": "object", "description": "Draft 2020-12 schema for submit_output"},
+                        "attachmentIds": {"type": "array", "items": {"type": "string"}, "description": "Conversation attachments, defaults to trigger attachments. Pass [] to exclude."},
                         "artifactIds": {"type": "array", "items": {"type": "string"}, "description": "Conversation artifacts the worker should use"},
                     },
                     "required": ["agentId", "task"],

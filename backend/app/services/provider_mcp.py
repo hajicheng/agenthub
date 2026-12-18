@@ -19,10 +19,11 @@ from app.runner.run_queue import publish
 from app.services.agent_output_service import protect_mcp_token
 from app.services.artifact_service import get_artifact
 from app.services.hitl_approval import authorize_tool
+from app.adapters.multimodal import encode_image, load_attachments
 from app.tools.registry import tool_registry
 from app.tools.types import OUTPUT_TOOL_NAMES, TASK_TOOL_NAMES, ToolContext, ToolResult
 
-TOOLS = [*OUTPUT_TOOL_NAMES, *TASK_TOOL_NAMES, "send_to_agent", "submit_output", "write_artifact", "read_artifact", "deploy_artifact", "deploy_workspace", "ask_user"]
+TOOLS = ["read_attachment", *OUTPUT_TOOL_NAMES, *TASK_TOOL_NAMES, "send_to_agent", "submit_output", "write_artifact", "read_artifact", "deploy_artifact", "deploy_workspace", "ask_user"]
 
 
 class AgentHubLocalMcpServer:
@@ -84,8 +85,15 @@ class AgentHubLocalMcpServer:
                     self.emit("artifact.create", artifact=get_artifact(result.value["artifactId"]))
                 elif name.startswith("deploy_"):
                     self.emit("deploy.status", deployment=result.value)
-            return {"content": [{"type": "text", "text": json.dumps(result.value if result.ok else result.error,
-                                                                    ensure_ascii=False)}], "isError": not result.ok}
+            value = result.value if result.ok else result.error
+            content = []
+            if result.ok and name == "read_attachment" and isinstance(checked, dict) and isinstance(value, dict):
+                for item in load_attachments(self.ctx.conversation_id, [str(checked.get("attachmentId", "")).strip()]):
+                    if data := encode_image(item):
+                        value = {**value, "note": "Image included in the following content block."}
+                        content.append({"type": "image", "mimeType": item.mime_type, "data": data})
+            content.insert(0, {"type": "text", "text": json.dumps(value, ensure_ascii=False)})
+            return {"content": content, "isError": not result.ok}
 
     async def dispatch(self, frame: dict) -> dict:
         method = frame.get("method")

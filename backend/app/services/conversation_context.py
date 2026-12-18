@@ -3,11 +3,14 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from app.adapters.multimodal import build_openai_user_content, load_attachments
 from app.db.client import db_read, parse_json, row_to_message
 from app.observability import trace_step
 
 
-def estimate_tokens(text: str) -> int:
+def estimate_tokens(text: str | list[dict]) -> int:
+    if isinstance(text, list):
+        return sum(1200 if part.get("type") == "image_url" else estimate_tokens(part.get("text", "")) for part in text)
     return max(1, len(text) // 3)
 
 
@@ -34,6 +37,9 @@ def build_history_for(
     exclude_message_id: str | None = None,
     after_created_at: int | None = None,
     max_tokens: int = 24000,
+    supports_vision: bool = False,
+    max_history_images: int = 4,
+    max_history_image_turns: int = 3,
     isolated: bool = False,
     exclude_run_id: str | None = None,
     inherited_run_id: str | None = None,
@@ -72,6 +78,7 @@ def build_history_for(
                 text = extract_text_from_parts(row_to_message(row)["parts"])
                 if text:
                     chat_msgs.append({"role": "assistant", "content": text})
+    image_turns = []
     inserted_inheritance = False
     for m in messages:
         if exclude_message_id and m["id"] == exclude_message_id:
@@ -100,6 +107,8 @@ def build_history_for(
             continue
         if m["role"] == "user":
             chat_msgs.append({"role": "user", "content": text})
+            if supports_vision and (ids := [p["attachmentId"] for p in m["parts"] if p["type"] == "image_attachment"]):
+                image_turns.append((chat_msgs[-1], ids))
         elif m["role"] == "agent":
             if m["agentId"] == current_agent_id:
                 chat_msgs.append({"role": "assistant", "content": text})
@@ -107,11 +116,23 @@ def build_history_for(
                 name = agent_names.get(m["agentId"] or "", m["agentId"] or "Agent")
                 chat_msgs.append({"role": "user", "content": f"[{name}]: {text}"})
 
+    max_history_image_turns = min(max_history_image_turns, 3)
+    remaining = min(max_history_images, 4)
+    for message, ids in reversed(image_turns):
+        if remaining <= 0 or max_history_image_turns <= 0:
+            break
+        items = load_attachments(conversation_id, ids[:remaining])
+        content = build_openai_user_content(message["content"], items, supports_vision=True)
+        message["content"] = content
+        if isinstance(content, list):
+            remaining -= len(content) - 1
+        max_history_image_turns -= 1
+
     # Trim from oldest to stay within token budget
     total = 0
     kept: list[dict[str, Any]] = []
     for item in reversed(chat_msgs):
-        t = estimate_tokens(str(item.get("content") or "") + str(item.get("tool_calls") or ""))
+        t = estimate_tokens(item.get("content") or "") + len(str(item.get("tool_calls") or "")) // 3
         if total + t > max_tokens and kept:
             break
         kept.append(item)

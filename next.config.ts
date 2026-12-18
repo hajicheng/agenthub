@@ -6,6 +6,7 @@ const BACKEND_ORIGIN =
 const nextConfig: NextConfig = {
   output: 'standalone',
   experimental: {
+    proxyClientMaxBodySize: '25mb',
     optimizePackageImports: ['lucide-react', '@base-ui/react', '@radix-ui/react-tabs'],
   },
 

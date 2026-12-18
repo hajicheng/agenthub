@@ -19,6 +19,8 @@ _MIME_MAP = {
     ".jpeg": "image/jpeg",
     ".gif": "image/gif",
     ".webp": "image/webp",
+    ".bmp": "image/bmp",
+    ".avif": "image/avif",
     ".svg": "image/svg+xml",
     ".txt": "text/plain",
     ".md": "text/markdown",
@@ -26,6 +28,9 @@ _MIME_MAP = {
     ".pdf": "application/pdf",
     ".csv": "text/csv",
 }
+
+
+RASTER_MIMES = {"image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/avif"}
 
 
 def _sanitize_ext(file_name: str) -> str:
@@ -64,13 +69,17 @@ def upload_attachment(
     ext = _sanitize_ext(file_name)
     stored_name = f"{att_id}{ext}"
     abs_path = os.path.abspath(os.path.join(upload_dir, stored_name))
-    if not is_path_within(abs_path, workspace["rootPath"]):
+    if not is_path_within(os.path.realpath(abs_path), os.path.realpath(workspace["rootPath"])):
         raise PermissionError("Path traversal detected")
 
     Path(abs_path).write_bytes(content)
 
-    mime_type = content_type or _MIME_MAP.get(ext, "application/octet-stream")
-    kind = "image" if mime_type.startswith("image/") else "file"
+    mime_type = (content_type or "application/octet-stream").split(";")[0].strip().lower()
+    if mime_type == "image/jpg":
+        mime_type = "image/jpeg"
+    if mime_type == "application/octet-stream" or ext == ".svg":
+        mime_type = _MIME_MAP.get(ext, mime_type)
+    kind = "image" if mime_type in RASTER_MIMES else "file"
     now = int(time.time() * 1000)
     row = {
         "id": att_id,
@@ -128,7 +137,7 @@ def get_attachment_absolute_path(attachment_id: str) -> str | None:
         return None
     workspace = row_to_workspace(ws_row)
     abs_path = os.path.abspath(os.path.join(workspace["rootPath"], row["filePath"]))
-    if not is_path_within(abs_path, workspace["rootPath"]):
+    if not is_path_within(os.path.realpath(abs_path), os.path.realpath(workspace["rootPath"])):
         return None
     return abs_path if os.path.isfile(abs_path) else None
 

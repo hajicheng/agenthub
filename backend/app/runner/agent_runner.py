@@ -31,7 +31,7 @@ from app.services.external_sessions import external_sessions
 from app.services.hitl_approval import workflow_approval_mode
 from app.services.provider_mcp import AgentHubLocalMcpServer
 from app.services.provider_requests import RuntimeRequests
-from app.services.attachment_service import get_attachment_absolute_path
+from app.adapters.multimodal import load_attachments
 from app.services.context_compaction_service import (
     get_latest_context_summary,
     render_conversation_summary_block,
@@ -91,6 +91,9 @@ class AgentRunner:
                 conn.execute("UPDATE agent_runs SET output_schema_json=? WHERE id=?",
                              (json.dumps(output_schema, ensure_ascii=False), row["id"]))
             if delegation:
+                if delegation.attachmentIds is not None:
+                    conn.execute("UPDATE agent_runs SET input_attachment_ids_json=? WHERE id=?",
+                                 (json.dumps(delegation.attachmentIds), row["id"]))
                 if delegation.isolation == "worktree" and not tree:
                     raise ValueError("Worktree delegation requires a prepared checkout")
                 tree = tree or {}
@@ -111,7 +114,7 @@ class AgentRunner:
         return row["id"]
 
     def start_workflow_node(self, *, node_run_id: str, agent_id: str, conversation_id: str, prompt: str,
-                            round_key: str | None = None, output_schema: dict | None = None) -> str:
+                            attachment_ids: list[str] | None = None, round_key: str | None = None, output_schema: dict | None = None) -> str:
         with db_tx() as conn:
             node = conn.execute(
                 "SELECT status,agent_run_id,worktree_path FROM workflow_node_runs WHERE id=?", (node_run_id,),
@@ -129,6 +132,12 @@ class AgentRunner:
             if output_schema is not None:
                 conn.execute("UPDATE agent_runs SET output_schema_json=? WHERE id=?",
                              (json.dumps(output_schema, ensure_ascii=False), row["id"]))
+            if attachment_ids:
+                if (not isinstance(attachment_ids, list) or not all(isinstance(key, str) for key in attachment_ids)
+                        or len(resolve_input_attachments(conn, conversation_id, attachment_ids)) != len(attachment_ids)):
+                    raise ValueError("Invalid workflow attachmentIds")
+                conn.execute("UPDATE agent_runs SET input_attachment_ids_json=? WHERE id=?",
+                             (json.dumps(attachment_ids), row["id"]))
             conn.execute("UPDATE messages SET run_id=? WHERE id=?", (row["id"], trigger_id))
             conn.execute("UPDATE agent_runs SET worktree_path=? WHERE id=?", (node["worktree_path"], row["id"]))
             conn.execute("UPDATE workflow_node_runs SET agent_run_id=? WHERE id=?", (row["id"], node_run_id))
@@ -766,6 +775,7 @@ class AgentRunner:
 
         try:
             with db_read() as conn:
+                selection = conn.execute("SELECT input_attachment_ids_json FROM agent_runs WHERE id=?", (run_id,)).fetchone()
                 ag_row = conn.execute("SELECT * FROM agents WHERE id = ?", (agent_id,)).fetchone()
                 ws_row = conn.execute("SELECT * FROM workspaces WHERE conversation_id = ?", (conversation_id,)).fetchone()
                 msg_row = conn.execute(
@@ -788,21 +798,11 @@ class AgentRunner:
             observation.input = prompt
             if agent.get("apiKey"):
                 observation.secrets = (agent["apiKey"],)
-            attachments: list[AdapterAttachment] = []
-            if override_prompt is None:
-                for p in trigger_msg["parts"]:
-                    if p.get("type") in ("image_attachment", "file_attachment"):
-                        abs_p = get_attachment_absolute_path(p["attachmentId"])
-                        if abs_p:
-                            attachments.append(
-                                AdapterAttachment(
-                                    id=p["attachmentId"],
-                                    file_name=p["fileName"],
-                                    mime_type=p["mimeType"],
-                                    kind="image" if p["type"] == "image_attachment" else "file",
-                                    abs_path=abs_p,
-                                )
-                            )
+            ids = (json.loads(selection[0]) if selection and selection[0] else
+                   [p["attachmentId"] for p in trigger_msg["parts"] if p.get("type") in ("image_attachment", "file_attachment")])
+            attachments = load_attachments(conversation_id, ids)
+            if attachments and not any(p.get("type") == "text" and p["content"].strip() for p in trigger_msg["parts"]) and override_prompt is None:
+                prompt = ("请查看我上传的图片。" if any(a.kind == "image" for a in attachments) else "请查看我上传的附件。") + "\n" + prompt
 
             outcome: dict[str, Any] = {}
             if agent["isOrchestrator"] and not parent_run_id and workflow is None:
@@ -897,7 +897,9 @@ class AgentRunner:
                 effective_tool_names.append("read_skill")
 
         source_id, inherited = (None, []) if isolated else build_resumed_tool_context(conversation_id, agent["id"], run_id)
+        vision = bool(agent.get("supportsVision", True))
         history = build_history_for(
+            supports_vision=vision and agent["adapterName"] in ("custom", "claude-code"),
             isolated=isolated,
             conversation_id=conversation_id,
             current_agent_id=agent["id"],
@@ -930,7 +932,7 @@ class AgentRunner:
             attachments=attachments,
             history=history,
             model_provider=agent.get("modelProvider"),
-            supports_vision=bool(agent.get("supportsVision")),
+            supports_vision=vision,
             delegate_task=delegate_task,
             runtime=DurableRuntime(run_id, conversation_id),
         )
@@ -1125,6 +1127,10 @@ class AgentRunner:
                 if not artifact or artifact["conversationId"] != conversation_id:
                     return ToolResult(ok=False, error=f"Artifact is unavailable in this conversation: {artifact_id}")
 
+            if request.attachmentIds:
+                with db_read() as conn:
+                    if len(resolve_input_attachments(conn, conversation_id, request.attachmentIds)) != len(request.attachmentIds):
+                        return ToolResult(ok=False, error="Invalid conversation attachmentIds")
             child_prompt = request.task
             external = isinstance(adapter_registry.get_adapter(agent), ExternalProviderAdapter)
             if external and dispatch_id == message_id:

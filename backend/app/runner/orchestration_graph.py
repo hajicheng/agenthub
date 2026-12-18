@@ -25,6 +25,7 @@ class DelegationRequest(BaseModel):
 
     agentId: NonEmptyText
     task: NonEmptyText
+    attachmentIds: list[NonEmptyText] | None = None
     artifactIds: list[NonEmptyText] = Field(default_factory=list)
     mode: Literal["sync", "async"] = "sync"
     isolation: Literal["shared", "worktree"] = "shared"

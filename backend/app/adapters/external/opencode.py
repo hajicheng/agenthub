@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from app.adapters.multimodal import prepare_images
 from app.adapters.external.rpc import RpcError
 from app.adapters.runtime_context import with_current_time
 from app.adapters.types import AdapterInput
@@ -541,12 +542,10 @@ async def stream_opencode(inp: AdapterInput, abort: asyncio.Event, event: Callab
     if inp.history and not resumed:
         prompt = ("<conversation_history>\n" + json.dumps(inp.history, ensure_ascii=False)[-64000:]
                   + "\n</conversation_history>\n" + prompt)
-    prompt_parts: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
-    for att in inp.attachments:
-        if att.kind == "image" and inp.supports_vision:
-            prompt_parts.append({"type": "file", "mime": att.mime_type, "url": Path(att.abs_path).resolve().as_uri()})
-        else:
-            prompt_parts[0]["text"] += "\nAttachment: " + att.abs_path
+    prompt, images = prepare_images(prompt, inp.attachments, inp.supports_vision)
+    prompt_parts = [{"type": "text", "text": prompt}]
+    prompt_parts.extend({"type": "file", "mime": a.mime_type, "url": f"data:{a.mime_type};base64,{data}"}
+                        for a, data in images)
 
     model = _split_opencode_model(inp.model_id)
     variant = None

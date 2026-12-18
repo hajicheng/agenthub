@@ -414,6 +414,8 @@ class WorkflowEngine:
                 if not workspace or os.path.realpath(get_effective_cwd(workspace)) != os.path.realpath(run['workspace_path']):
                     raise ValueError('Conversation workspace changed after the workflow started')
                 prompt = render_prompt(node.data.prompt or '', values, upstream, input_data)
+                if not any(plan.nodes[k].data.kind == 'agent' for k in plan.ancestors[key]):
+                    attempt = {**attempt, 'attachmentIds': input_data.get('attachmentIds', [])}
                 snapshot['prompt'] = prompt
                 if model_id := (node.data.modelId or '').strip():
                     snapshot['modelId'] = model_id

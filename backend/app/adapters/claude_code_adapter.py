@@ -8,6 +8,7 @@ from contextlib import aclosing
 from anthropic import AsyncAnthropic
 
 from app.adapters.runtime_context import with_current_time
+from app.adapters.multimodal import VISION_SAFE_MIMES, build_openai_user_content
 from app.adapters.types import AdapterInput
 from app.observability import anthropic_usage, trace_step
 from app.runner.model_loop import ModelTurn, run_model_loop
@@ -33,10 +34,12 @@ def anthropic_messages(messages: list[dict]) -> list[dict]:
             blocks = [{"type": "text", "text": content}] if isinstance(content, str) and content else []
             if isinstance(content, list):
                 for block in content:
-                    if block["type"] == "text":
+                    if block["type"] == "text" and block["text"].strip():
                         blocks.append(block)
                     elif block["type"] == "image_url":
-                        header, data = block["image_url"]["url"].split(",", 1)
+                        header, _, data = block["image_url"]["url"].partition(",")
+                        if not data or header not in {f"data:{mime};base64" for mime in VISION_SAFE_MIMES}:
+                            continue
                         blocks.append({"type": "image", "source": {
                             "type": "base64", "media_type": header[5:].split(";")[0], "data": data,
                         }})
@@ -108,6 +111,7 @@ class ClaudeCodeAdapter:
                         block.model_dump() for block in final.content
                     ]}
 
-            async with aclosing(run_model_loop(inp, abort_event, model_id, inp.prompt, [tool.name for tool in tools], generate)) as stream:
+            content = build_openai_user_content(inp.prompt, inp.attachments, supports_vision=inp.supports_vision)
+            async with aclosing(run_model_loop(inp, abort_event, model_id, content, [tool.name for tool in tools], generate)) as stream:
                 async for event in stream:
                     yield event

@@ -248,6 +248,30 @@ def test_chat_binding_allows_chat_override_and_manual_launch(client):
         assert owned['root_path'] == owned['workspace_path'] and owned['workspace_mode'] == 'sandbox'
 
 
+def test_workflow_entry_receives_images(client, monkeypatch):
+    received = []
+    original = MockAdapter.stream
+
+    async def capture(self, inp, aborted):
+        received.append([a.id for a in inp.attachments])
+        async for event in original(self, inp, aborted):
+            yield event
+
+    monkeypatch.setattr(MockAdapter, 'stream', capture)
+    workflow = 'wf-images'
+    saved = client.post('/api/workflows', json={'id': workflow, 'name': 'Images',
+        'nodes': [node('start', 'start'), node('one', 'agent', agentId='ag_frontend'),
+                  node('two', 'agent', agentId='ag_frontend'), node('done', 'output')],
+        'edges': [edge('start', 'one'), edge('one', 'two'), edge('two', 'done')]})
+    assert saved.status_code == 201
+    cid = client.post('/api/conversations', json={'mode': 'single', 'agentIds': ['ag_frontend']}).json()['conversation']['id']
+    att = client.post(f'/api/conversations/{cid}/attachments', files={'file': ('a.png', b'png', 'image/png')}).json()['attachment']
+    launch = client.post(f'/api/workflows/{workflow}/runs', json={'idempotencyKey': 'images', 'conversationId': cid,
+        'input': {'text': 'Look', 'attachmentIds': [att['id']]}})
+    wait_for_run(client, workflow, launch.json()['runId'], 'completed')
+    assert received == [[att['id']], []]
+
+
 def test_parallel_write_nodes_share_an_exclusive_workspace_lease(client, monkeypatch):
     original = MockAdapter.stream
     active = peak = 0

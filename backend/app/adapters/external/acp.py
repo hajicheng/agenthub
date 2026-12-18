@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import json
 import re
 from contextlib import suppress
@@ -8,6 +7,7 @@ from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from app.adapters.multimodal import prepare_images
 from app.adapters.external.rpc import RpcError, StdioClient
 from app.config import REPO_ROOT
 from app.services.env_policy import build_sandbox_env
@@ -349,13 +349,8 @@ class AcpSessionRuntime:
 
 
 def prompt_blocks(inp, prompt: str, client: AcpClient) -> list[dict]:
+    vision = inp.supports_vision and client.capabilities.get("promptCapabilities", {}).get("image")
+    prompt, images = prepare_images(prompt, inp.attachments, vision)
     blocks = [{"type": "text", "text": prompt}]
-    for attachment in inp.attachments:
-        path = Path(attachment.abs_path)
-        if (attachment.kind == "image" and inp.supports_vision and path.stat().st_size <= 10 * 1024 * 1024
-                and client.capabilities.get("promptCapabilities", {}).get("image")):
-            blocks.append({"type": "image", "mimeType": attachment.mime_type,
-                           "data": base64.b64encode(path.read_bytes()).decode("ascii")})
-        else:
-            blocks.append({"type": "text", "text": f"Attachment: {path}"})
+    blocks.extend({"type": "image", "mimeType": a.mime_type, "data": data} for a, data in images)
     return blocks
