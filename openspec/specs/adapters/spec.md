@@ -80,3 +80,12 @@ CodexAdapter MUST set `CODEX_HOME` and `CODEX_SQLITE_HOME` to AgentHub-managed d
 - **WHEN** AgentHub starts Codex SDK
 - **THEN** the child runtime does not read the user's `~/.codex` config
 - **AND** AgentHub per-agent settings determine key and base URL.
+
+### Requirement: Claude Code CLI provider inheritance
+
+The Claude Code CLI bridge MUST limit inherited user settings to Anthropic credentials, endpoint and model mappings. It MUST skip inheritance in isolated mode or with explicit connection overrides and MUST NOT persist inherited credentials.
+
+#### Scenario: User switches Claude Code provider with CC Switch
+- **WHEN** an inherited provider is probed or starts another run
+- **THEN** the bridge uses the current provider settings and avoids reusing a process bound to different settings
+- **AND** the model catalog shows distinct configured model IDs when available.

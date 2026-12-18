@@ -242,6 +242,7 @@ export interface ProviderSnapshot {
 ### 5.2 Claude Code (`claude-code-cli`)
 
 - **运行方式**：通过 Node SDK Bridge 调用 `@anthropic-ai/claude-agent-sdk` 的 `query()`，驱动本机 `claude` CLI（支持用户自定义 `binaryPath`、环境变量与 `CLAUDE_CONFIG_DIR` 隔离/继承开关）。
+- **复用本机登录态**：Claude Code CLI 在探测和每次运行前读取用户 `settings.json` 的 `env`，仅继承 Anthropic 认证、服务地址和模型映射。独立隔离、显式密钥或单独指定连接配置时跳过继承。自定义地址要求 HTTPS 或本机 HTTP，并须配套认证。继承的密钥不写入 AgentHub 数据库。CC Switch 切换后，运行器按新配置选择进程与会话，打开工作流模型菜单会重新探测。节点显式指定的模型仍优先。
 - **协议映射**：
   - `permissionMode` 与 AgentHub 审批模式映射：
     - `ask` → `default` + `canUseTool` 回调挂起至 `HitlApprovalService`；
