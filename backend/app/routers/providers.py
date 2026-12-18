@@ -19,7 +19,9 @@ from app.services.acp_registry import acp_registry
 from app.services import antigravity_installation
 from app.runner.run_queue import now_ms
 from app.services.event_bus import event_bus
-from app.services.provider_instances import NewInstance, detect_local_drivers, external_catalog, provider_instances, runtime_env, unpack
+from app.services.provider_instances import (
+    NewInstance, claude_models, detect_local_drivers, external_catalog, provider_instances, runtime_env, unpack,
+)
 from app.services.workspace_utils import is_path_safe
 
 def local_management(request: Request):
@@ -189,9 +191,12 @@ async def probe(instance_id: str, body: ProbeRequest | None = None):
         secrets=probe_secrets,
     ) as obs:
         try:
-            client = await driver.open(instance, cwd, runtime_env(instance_id, instance))
+            env = runtime_env(instance_id, instance)
+            client = await driver.open(instance, cwd, env)
             try:
                 snapshot.update(await driver.probe(client, cwd, instance))
+                if instance.driverKind == "claude-code-cli":
+                    snapshot["models"] = claude_models(env) or snapshot["models"]
                 snapshot["status"] = "ready" if snapshot["auth"]["authenticated"] else "unauthenticated"
             finally:
                 await client.close()

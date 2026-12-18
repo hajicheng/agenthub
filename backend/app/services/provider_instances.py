@@ -237,6 +237,43 @@ class ProviderInstanceManager:
                 raise LookupError("Provider instance not found")
 
 
+CLAUDE_MODELS = ("ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                 "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_REASONING_MODEL")
+CLAUDE_CONNECTION = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL")
+CLAUDE_PROVIDER_KEYS = (*CLAUDE_MODELS, *CLAUDE_CONNECTION)
+
+
+def _claude_settings(directory: Path, instance: NewInstance) -> dict[str, str]:
+    # Never pair an inherited credential with an independently configured endpoint.
+    if instance.config.apiBaseUrl or any(k.upper() in CLAUDE_CONNECTION for k in instance.env):
+        return {}
+    try:
+        settings = json.loads((directory / "settings.json").read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        raise ValueError("无法读取 Claude Code settings.json，请检查本机配置") from exc
+    source = settings.get("env", {}) if isinstance(settings, dict) else None
+    if not isinstance(source, dict):
+        raise ValueError("Claude Code settings.json 的 env 配置无效")
+    values = {k: source[k].strip() for k in CLAUDE_PROVIDER_KEYS
+              if isinstance(source.get(k), str) and source[k].strip()}
+    if url := values.get("ANTHROPIC_BASE_URL"):
+        parsed = urlsplit(url)
+        if not parsed.hostname or parsed.username or parsed.password or not (
+            parsed.scheme == "https" or parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1", "::1")
+        ):
+            raise ValueError("Claude Code 服务地址必须使用 HTTPS 或本机地址")
+        if not (values.get("ANTHROPIC_AUTH_TOKEN") or values.get("ANTHROPIC_API_KEY")):
+            raise ValueError("Claude Code 自定义服务缺少认证信息，请检查本机供应商配置")
+    return values
+
+
+def claude_models(env: dict[str, str]) -> list[dict]:
+    models = dict.fromkeys(env[k] for k in CLAUDE_MODELS if env.get(k))
+    return [{"id": model, "name": model, "isDefault": model == env.get("ANTHROPIC_MODEL")} for model in models]
+
+
 def runtime_env(instance_id: str, instance: NewInstance) -> dict[str, str]:
     root = (get_data_dir() / "providers").resolve()
     home_name = {
@@ -278,6 +315,9 @@ def runtime_env(instance_id: str, instance: NewInstance) -> dict[str, str]:
             env["OPENAI_API_KEY"] = instance.apiKey
     elif instance.driverKind == "claude-code-cli":
         env["CLAUDE_CONFIG_DIR"] = str(Path(instance.config.homePath or Path.home() / ".claude") if inherit else home)
+        if inherit:
+            for key, value in _claude_settings(Path(env["CLAUDE_CONFIG_DIR"]), instance).items():
+                env.setdefault(key, value)
         if instance.apiKey:
             env["ANTHROPIC_API_KEY"] = instance.apiKey
         if instance.config.apiBaseUrl:

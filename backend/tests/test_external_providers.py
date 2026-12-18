@@ -15,7 +15,7 @@ from app.adapters.external.drivers import CodexDriver, codex_policy, launcher, l
 from app.adapters.external.rpc import RpcError, StdioClient
 from app.adapters.types import AdapterInput
 from app.db.bootstrap import DDL, bootstrap_database
-from app.services.provider_instances import NewInstance, continuation_key, runtime_env
+from app.services.provider_instances import NewInstance, claude_models, continuation_key, runtime_env
 from app.services.provider_mcp import AgentHubLocalMcpServer
 from app.services.provider_requests import RuntimeRequests
 from app.tools.types import ToolContext
@@ -98,6 +98,18 @@ def test_windows_launcher_resolves_executable_without_using_shell(tmp_path):
     assert launcher(str(shim)) == [str(target)]
 
 
+async def test_rpc_timeout_identifies_method():
+    import os
+
+    client = await StdioClient.start([sys.executable, "-c", "import sys; sys.stdin.read()"],
+                                     str(REPO_ROOT), dict(os.environ))
+    try:
+        with pytest.raises(TimeoutError, match="turn.start"):
+            await client.call("turn.start", timeout=0.05)
+    finally:
+        await client.close()
+
+
 async def test_rpc_retains_bounded_redacted_stderr():
     import os
 
@@ -128,6 +140,8 @@ class ReplayClient:
 
     async def call(self, method, params, **kwargs):
         self.calls.append((method, params))
+        if method == "turn.interrupt":
+            return {}
         if method == self.handle["method"]:
             return self.handle["result"]
         if method in ("thread/resume", "thread.resume"):
@@ -179,6 +193,24 @@ async def test_driver_replay(kind, resume):
     assert next(ev for ev in events if ev["type"] == "part.delta")["delta"]["text"] == "hello"
     assert events[-1]["type"] == "message.end"
     assert ("handoff-history" in json.dumps(client.calls[-1][1])) == (not resume)
+
+
+async def test_claude_authentication_failure_is_actionable():
+    client = ReplayClient("claude-code-cli")
+    client.diagnostic = lambda message, **kwargs: message
+    for frame in [{"type": "assistant", "error": "authentication_failed", "message": {"content": []}},
+                  {"type": "result", "subtype": "success", "is_error": True}]:
+        client.notifications.put_nowait({"method": "runtime.event", "params": frame})
+    inp = AdapterInput("ag", "conv", "run", "request", ".", "instructions", None, None, None, [])
+    inp.external_session = SimpleNamespace(client=client, instance=NewInstance(
+        driverKind="claude-code-cli", displayName="Claude"), native_thread=None, instance_id="pi")
+    inp.provider_events = asyncio.Queue()
+    inp.external_message_id = "msg"
+    inp.mcp_server = SimpleNamespace(token="run-token")
+    inp.mcp_url = "http://127.0.0.1/mcp"
+    with pytest.raises(RpcError, match="Claude Code 认证失败"):
+        async for _ in ExternalProviderAdapter().stream(inp, asyncio.Event()):
+            pass
 
 
 async def test_mcp_transport_and_run_scope():
@@ -256,6 +288,33 @@ async def test_codex_probe_paginates_model_list():
     instance = NewInstance(driverKind="codex", displayName="Fixture", config={"binaryPath": sys.executable})
     models = (await CodexDriver().probe(Paginated(), ".", instance))["models"]
     assert [m["id"] for m in models] == ["gpt-5.4", "gpt-6.2-sol"]
+
+
+def test_claude_switch_and_isolation(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTHUB_DATA_DIR", str(tmp_path / "data"))
+    settings = tmp_path / "settings.json"
+    instance = NewInstance(driverKind="claude-code-cli", displayName="Claude", config={"homePath": str(tmp_path)})
+    values = {"ANTHROPIC_AUTH_TOKEN": "fixture-token", "ANTHROPIC_BASE_URL": "https://example.test/anthropic",
+              "ANTHROPIC_MODEL": "pro[1m]", "ANTHROPIC_DEFAULT_OPUS_MODEL": "pro[1m]",
+              "ANTHROPIC_DEFAULT_HAIKU_MODEL": "flash", "NODE_OPTIONS": "ignored"}
+    settings.write_text(json.dumps({"env": values}), encoding="utf-8-sig")
+    env = runtime_env("pi_test", instance)
+    assert env["ANTHROPIC_AUTH_TOKEN"] == "fixture-token" and "NODE_OPTIONS" not in env
+    assert claude_models(env) == [{"id": "pro[1m]", "name": "pro[1m]", "isDefault": True},
+                                  {"id": "flash", "name": "flash", "isDefault": False}]
+    assert "fixture-token" not in instance.model_dump_json()
+    settings.write_text(json.dumps({"env": {"ANTHROPIC_AUTH_TOKEN": "new-token", "ANTHROPIC_MODEL": "other"}}))
+    updated = runtime_env("pi_test", instance)
+    assert updated["ANTHROPIC_AUTH_TOKEN"] == "new-token" and "ANTHROPIC_BASE_URL" not in updated
+    assert [m["id"] for m in claude_models(updated)] == ["other"]
+    instance.config.apiBaseUrl = "https://override.test"
+    assert "ANTHROPIC_AUTH_TOKEN" not in runtime_env("pi_test", instance)
+    instance.config.apiBaseUrl = None
+    instance.apiKey = "explicit"
+    assert "ANTHROPIC_AUTH_TOKEN" not in runtime_env("pi_test", instance)
+    instance.apiKey = None
+    instance.config.homeMode = "isolated"
+    assert "ANTHROPIC_MODEL" not in runtime_env("pi_test", instance)
 
 
 def test_codex_default_inherit_user_copies_only_auth_json(tmp_path, monkeypatch):

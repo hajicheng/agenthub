@@ -94,6 +94,8 @@ class StdioClient:
         try:
             await self.send({"id": key, "method": method, "params": params or {}})
             return await asyncio.wait_for(future, timeout)
+        except TimeoutError as exc:
+            raise TimeoutError(f"等待外部 Agent 响应超时（{method}，{timeout:g} 秒）") from exc
         finally:
             self.pending.pop(key, None)
 

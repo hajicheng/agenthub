@@ -175,6 +175,7 @@ class ExternalProviderAdapter:
                 inp.record_turn(turn)
 
         parts = {}
+        claude_auth_failed = False
         message_ids = {}
         incoming = asyncio.create_task(client.notifications.get())
         local = asyncio.create_task(inp.provider_events.get())
@@ -263,6 +264,8 @@ class ExternalProviderAdapter:
                                 if kind in block:
                                     delta = ((message_ids.get(p.get("parent_tool_use_id")), raw["index"], kind), kind, block[kind])
                     elif typ == "assistant":
+                        if kind_name == "claude-code-cli" and p.get("error") == "authentication_failed":
+                            claude_auth_failed = True
                         for b in p["message"]["content"]:
                             if b["type"] == "tool_use":
                                 yield event("tool.call", callId=b["id"], toolName=b["name"], args=b["input"])
@@ -306,6 +309,8 @@ class ExternalProviderAdapter:
                             inp.record_usage(p.get("rateLimit"))
                     elif typ == "result":
                         if p.get("is_error") or (p.get("subtype") and p["subtype"] != "success"):
+                            if claude_auth_failed:
+                                raise RpcError("Claude Code 认证失败，请在「设置 → 本机 Agent」检查登录状态和服务配置。")
                             raise RpcError(client.diagnostic("Provider turn failed: " + "; ".join(p.get("errors") or []),
                                                              include_stderr=True))
                         usage = p.get("usage") or {}

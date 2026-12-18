@@ -13,7 +13,9 @@ import { useWorkflowAgentConfig } from './workflow-agent-config'
 const approvalLabels = { ask: '询问', auto: '自动', full: '完全授权' } as const
 const optionClass = 'flex w-full items-center rounded-md px-2 py-1.5 text-left text-xs hover:bg-white/10 focus-visible:outline-white'
 
-function Pill({ label, children, accessibleName }: { label: string; children: (close: () => void) => ReactNode; accessibleName: string }) {
+function Pill({ label, children, accessibleName, onOpen }: {
+  label: string; children: (close: () => void) => ReactNode; accessibleName: string; onOpen?: () => void
+}) {
   const [open, setOpen] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
 
@@ -25,7 +27,10 @@ function Pill({ label, children, accessibleName }: { label: string; children: (c
     trigger.current?.focus()
   }
 
-  return <Popover open={open} onOpenChange={setOpen}>
+  return <Popover open={open} onOpenChange={(next) => {
+    setOpen(next)
+    if (next) onOpen?.()
+  }}>
     <PopoverTrigger ref={trigger} onKeyDown={handleEscape} aria-label={accessibleName} title={label}
       className="inline-flex h-7 min-w-0 items-center gap-1 rounded-full border border-white/12 bg-white/[0.06] px-2.5 text-xs text-white/85 hover:bg-white/12">
       <span className="truncate">{label}</span><ChevronDown className="size-3 shrink-0 text-white/50" />
@@ -53,7 +58,7 @@ function ManualModelField({ modelId, onApply }: { modelId: string | null | undef
 
 export function WorkflowRuntimePills({ node }: { node: WorkflowNode }) {
   const { data } = node
-  const { models, defaultModelId, modelId, effortLevels, effort, instanceId, snapshot } = useWorkflowAgentConfig(data)
+  const { models, defaultModelId, modelId, effortLevels, effort, instanceId, snapshot, provider } = useWorkflowAgentConfig(data)
   const update = useWorkflowStore((s) => s.updateNodeData)
   const probe = useWorkflowStore((s) => s.probeProvider)
   const [probing, setProbing] = useState(false)
@@ -92,7 +97,8 @@ export function WorkflowRuntimePills({ node }: { node: WorkflowNode }) {
   }
 
   return <>
-    <Pill label={modelId || '默认模型'} accessibleName="选择模型">
+    <Pill label={modelId || '默认模型'} accessibleName="选择模型"
+      onOpen={() => { if (provider?.driverKind === 'claude-code-cli' && !probing) void refresh() }}>
       {(close) => <>
         <button className={optionClass} type="button" onClick={() => chooseModel(null, close)}>
           默认（继承 Agent）

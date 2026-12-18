@@ -16,6 +16,7 @@ from app.runner.run_queue import now_ms
 from app.runner.run_queue import persist_queued_message, publish, publish_queue
 from app.services.attachment_service import get_attachment_absolute_path
 from app.services.provider_instances import (
+    CLAUDE_PROVIDER_KEYS,
     NewInstance, continuation_key, inherited_account_identity, provider_instances, runtime_env, unpack, validate_instance,
 )
 from app.services.settings_service import get_effective_api_key
@@ -77,10 +78,14 @@ class ExternalSessionManager:
         cwd = str(Path(inp.workspace_path).resolve(strict=True))
         if not is_path_safe(cwd):
             raise ValueError("Unsafe provider workspace")
-        identity = continuation_key(instance, cwd, {
-            "options": inp.provider_options, "model": inp.model_id,
-            "account": inherited_account_identity(instance),
-        })
+        options = {"options": inp.provider_options, "model": inp.model_id,
+                   "account": inherited_account_identity(instance)}
+        env = None
+        if instance.driverKind == "claude-code-cli":
+            # Hash the same settings snapshot used to launch the bridge, even on cache hits.
+            env = runtime_env(instance_id, instance)
+            options["claude"] = {k: env[k] for k in CLAUDE_PROVIDER_KEYS if k in env}
+        identity = continuation_key(instance, cwd, options)
         key = (inp.conversation_id, inp.agent_id, instance_id, identity, inp.session_scope_key)
         with db_read() as db:
             row = db.execute("""SELECT native_thread_id FROM provider_sessions WHERE conversation_id=? AND agent_id=?
@@ -98,7 +103,8 @@ class ExternalSessionManager:
         scope = command_scopes.get(inp.run_id)
         scope.check()
         if client is None:
-            env = runtime_env(instance_id, instance)
+            if env is None:
+                env = runtime_env(instance_id, instance)
             if instance.driverKind == "pi":
                 mcp_srv = getattr(inp, "mcp_server", None)
                 client = await DRIVERS["pi"].open(
