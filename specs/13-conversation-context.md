@@ -66,7 +66,7 @@ export async function buildHistoryFor(
 `parts` 可能含 `text` / `image_attachment` / `file_attachment`：
 
 - `text` → 拼到 content 文本
-- `image_attachment` → **Phase A 用占位文本** `[图片附件: <fileName>]`；Phase D / 多模态升级时再考虑从 DB 重新读 base64 注入 multimodal blocks（成本高，且大多时候用户后续 prompt 已经文本描述过图片内容）
+- `image_attachment` → 内置视觉模型回填最近 3 条含图用户消息，总计至多 4 张，每张按 1200 tokens 估算。更早、不可读或超限图片保留带 ID 的文本引用。
 - `file_attachment` → 占位文本 `[文件附件: <fileName>]`
 
 输出：
@@ -168,9 +168,7 @@ const history = await buildHistoryFor(agent.id, args.conversationId, {
 
 ### ClaudeCodeAdapter
 
-**忽略** `input.history`，因为它已经通过 `previousSessionId` resume 走 SDK 内部 session 续接（见 `claude-code-adapter.ts:50` 的 `claudeSessions` map）。spec 13 不重复实现这条路径。
-
-未来 Phase E 会把 sessionId 从内存 map 挪到 DB 持久化，但仍走 SDK 续接、不走 `input.history`。
+内置 Anthropic 适配器把历史文本和图片转换为 Anthropic 内容块。外部 Claude CLI 和 Codex 优先复用原生会话，新会话仅注入文本历史。
 
 ### MockAdapter
 
@@ -324,7 +322,6 @@ compact 成功后，service 额外写一条 `role='system'` 的提示消息，�
 
 | 项目 | 不做的理由 |
 |---|---|
-| **多模态 image 重传** | 老 user message 里的 image_attachment 现在只放占位文本，不重新读 base64。99% 场景用户已经在新 prompt 里复述过 |
 | **thinking part 回传** | 一律丢。OpenAI 不支持回传 reasoning，DeepSeek 等模型回传也无意义 |
 | **artifact 全文注入** | 永远只放 `[产物: title (id=art_xxx)]` 占位，agent 用 `read_artifact` 按需取 |
 | **跨 conversation 记忆** | 不做。每个 conversation 是独立 sandbox |

@@ -200,6 +200,7 @@ agent_runs {
   trace_context_json  text JSON
   restart_count       int NOT NULL default 0
   wake_at             int
+  input_attachment_ids_json text  // 委派和工作流节点显式选定的附件 ID，NULL 继承触发消息，[] 排除附件
   override_prompt     text
   output_schema_json text JSON          // 可选的 Draft 2020-12 Schema
   structured_output_json text JSON      // 已校验的提交值，SQL NULL 表示未提交

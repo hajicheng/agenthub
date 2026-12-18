@@ -196,3 +196,11 @@ AgentHub SHALL identify agent senders, enforce both workspace and approval ceili
 - **WHEN** an asynchronous child asks a question
 - **THEN** a deduplicated wake reaches the parent and is withdrawn on resolution or termination
 - **AND** responding to an approval through the question tool fails without changing its state.
+
+### Requirement: Scoped image access
+
+Local MCP read_attachment SHALL return bounded image blocks only for safe conversation uploads. delegate_task accepts optional attachmentIds. Omission inherits trigger attachments and [] opts out. Workflow entry agents inherit input attachmentIds.
+
+#### Scenario: A user sends a screenshot
+- **WHEN** a user sends a supported screenshot without text
+- **THEN** other conversations cannot access the upload.

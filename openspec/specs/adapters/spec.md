@@ -89,3 +89,11 @@ The Claude Code CLI bridge MUST limit inherited user settings to Anthropic crede
 - **WHEN** an inherited provider is probed or starts another run
 - **THEN** the bridge uses the current provider settings and avoids reusing a process bound to different settings
 - **AND** the model catalog shows distinct configured model IDs when available.
+
+### Requirement: Bounded image delivery
+
+Vision-enabled adapters SHALL accept PNG, JPEG, GIF and WebP up to 5 MiB each and five images per turn, including supported steering inputs. New agents default to vision enabled. Explicit false disables direct delivery.
+
+#### Scenario: A user sends a screenshot
+- **WHEN** a user sends a supported screenshot without text
+- **THEN** the adapter supplies nonempty prompt text and an image block.

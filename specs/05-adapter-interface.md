@@ -92,7 +92,7 @@ interface AdapterInput {
   // 跨 run 对话历史（OpenAI ChatMessage 格式），不含当前触发消息。
   // 由 AgentRunner 通过 conversation-context.buildHistoryFor 序列化，详见 Spec 13。
   // - CustomAgentAdapter：拼到 [system, ...history, currentUser] 中间
-  // - ClaudeCodeAdapter / CodexAdapter：忽略（走 SDK 自己的 session resume）
+  // - ClaudeCodeAdapter 转换历史图片块，外部 Provider 优先使用原生会话
   // - MockAdapter：忽略
   history?: ChatCompletionMessageParam[]
 
@@ -461,3 +461,9 @@ class AgentRegistry {
 - Spec 06：Orchestrator 给子 agent 拼 prompt 时也走 CustomAgentAdapter（Orchestrator 本身也是一个 custom agent）
 - Spec 07：toolNames 引用的工具定义
 - Spec 08：agents.api_key / api_base_url 字段；app_settings 表（全局 key 兜底）
+
+## 图片传递限制
+
+若纯文本模型拒绝图片请求（例如返回 HTTP 400 并提示不支持图片输入），请在该 Agent 的配置中关闭「识图」，再重新发送。Cursor 和 Muse 的运行中插话通过文本传递附件 ID，模型可调用 Local MCP 的 read_attachment 读取。正常发起新轮次仍可直传图片。
+
+新建 Agent 默认开启识图，保留显式关闭。单次直传最多 5 张，每张最多 5 MiB，仅接受 PNG、JPEG、GIF、WebP。读取前校验会话归属和工作区真实路径。SVG 只作文件下载。纯图片消息补充非空文本，未直传时保留附件 ID 供 read_attachment 使用。Codex 和 Claude CLI 插话同步传递图片。外部 Provider 通过宿主读取图片，OpenCode 使用 data URI。

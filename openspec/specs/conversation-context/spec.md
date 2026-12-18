@@ -54,3 +54,11 @@ The next top-level turn for the same agent SHALL inherit bounded paired assistan
 #### Scenario: A user sends continue after two completed reads and an interruption
 - **WHEN** a user sends continue after two completed reads and an interruption
 - **THEN** the next provider payload contains both reads and their results within the history budget.
+
+### Requirement: Recent image history
+
+Built-in vision models SHALL receive up to four images across the latest three image-bearing user turns, estimated at 1200 tokens each. Older images retain text references.
+
+#### Scenario: A user sends a screenshot
+- **WHEN** a user sends a supported screenshot without text
+- **THEN** the next vision turn includes the screenshot within budget.

@@ -32,7 +32,7 @@ interface Agent {
 
   isBuiltin: boolean            // 内置（不可删；可改）
   isOrchestrator: boolean       // 标记为协调者；同会话最多 1 个
-  supportsVision: boolean       // 决定是否把图片附件以 multimodal 投递（详见 Spec 05）
+  supportsVision: boolean       // 新建默认 true，显式 false 关闭直传。决定是否把图片附件以 multimodal 投递（详见 Spec 05）
 
   createdAt: number             // unix ms
 }

@@ -66,3 +66,11 @@ Composer SHALL expose pause, stopping and rollback controls. Bash cards SHALL di
 #### Scenario: The main run ends after a command handoff
 - **WHEN** the main run ends after a command handoff
 - **THEN** the task remains visible in the drawer and the composer accepts a new message.
+
+### Requirement: Chat timeline and uploads
+
+Chat SHALL support picking, dropping and pasting images, visible retryable errors, an in-app gallery and grouped messages in a centered reading column.
+
+#### Scenario: A user sends a screenshot
+- **WHEN** a user sends a supported screenshot without text
+- **THEN** the timeline shows a preview with a keyboard-accessible lightbox.

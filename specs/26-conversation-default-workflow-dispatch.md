@@ -84,6 +84,7 @@ flowchart TD
       "parentMessageId": parent_message_id,
   }
   ```
+- 无上游 Agent 的入口 Agent 节点加载本会话附件，后续节点不重复注入。覆盖提示词不影响附件传递。
 - 若用户仅发送附件未输入文字（`content.strip() == ""` 且 `valid_attachment_ids` 非空），`effective_text` 自动拼接附件文件名列表（如 `"请处理以下附件：design.png, spec.md"`），避免入口 Agent 收到空输入。
 
 ---
