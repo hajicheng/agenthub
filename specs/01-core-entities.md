@@ -100,7 +100,7 @@ interface Message {
 
   status: 'streaming' | 'complete' | 'error' | 'aborted'
   parentMessageId?: string      // 回复 / 引用关系
-  mentionedAgentIds: string[]   // 历史提及元数据
+  mentionedAgentIds: string[]   // 按正文顺序去重的提及目标，首项决定本轮直连 Agent
 
   runId?: string                // role === 'agent' 时，由哪个 AgentRun 产生
   createdAt: number
@@ -252,7 +252,7 @@ interface AgentRun {
 - 一次 run 可能产生多条 Message（thinking → tool_use → 文本输出 → artifact_ref）
 - 隔离运行在服务端记录 worktree_path，工具、审批及外部会话使用该目录。普通运行沿用会话工作区。此路径不加入流式事件。
 - Orchestrator 的子 run `parentRunId` 必须指向其父 run
-- 同一 `triggerMessageId` 可能触发多个并行 run（群聊多 @ 场景）
+- 单条用户消息包含多个 @ 时只直连首个有效 Agent，详见 Spec 27
 
 ---
 

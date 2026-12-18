@@ -300,7 +300,7 @@ CREATE INDEX IF NOT EXISTS idx_wf_node_runs_run ON workflow_node_runs(workflow_r
 - 验收：现有 IM 对话、审批、流式渲染、断线重连补发与 `resync` 全量回归通过。
 
 ### Phase 1：画布 WebSocket + `WorkflowEngine` MVP
-- 会话绑定用于「运行工作流」入口的默认选项。普通发送沿用聊天流程。画布独立启动时创建执行会话承载消息、产物、审批与工作区；选择已有会话时继承其工作区与审批策略。
+- 按 [Spec 26](./26-conversation-default-workflow-dispatch.md)，绑定工作流的会话默认按编排发送，可在输入框切回普通对话。未绑定会话沿用聊天流程。画布独立启动时创建执行会话承载消息、产物、审批与工作区；选择已有会话时继承其工作区与审批策略。
 - 工作流库由 `GET/POST /api/workflows` 和 `DELETE /api/workflows/{id}` 提供。会话绑定通过 `PUT /api/conversations/{id}/workflow` 更新，显式启动通过 `POST /api/workflows/{id}/runs` 进入同一调度器。
 - 数据库迁移：新增 `workflows` / `workflow_runs` / `workflow_node_runs`，扩展 `conversations.workflow_id` 与 `provider_sessions.session_scope_key`。
 - 实现 `WS /api/ws/workflows/{workflowId}` 与前端 `WorkflowWsAdapter`（`init` + 操作队列 + 乐观锁），替换 `workflow-store.ts` 的 `localStorage` 持久化。

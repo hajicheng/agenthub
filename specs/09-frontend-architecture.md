@@ -256,7 +256,7 @@ app/page.tsx
 
 **API 调用**：
 - 撤回：`POST /api/messages/[id]/withdraw` → service 物理删除 message + 触发的所有 agent message + artifact + agent_runs（详见 Spec 03）
-- 编辑：`POST /api/messages/[id]/edit` → service 先撤回再用新 content 调 `sendMessage`（保留原 mentionedAgentIds / parentMessageId / attachmentIds —— inline 编辑不允许改 @ 和附件）
+- 编辑：`POST /api/messages/[id]/edit` → service 先撤回再用新 content 调 `sendMessage`（保留 parentMessageId 和 attachmentIds，按 Spec 27 从新正文重新解析 mentionedAgentIds）
 
 **store 同步**：API 返回 `{ deletedMessageIds, deletedArtifactIds, [newMessageId, runIds] }`。前端 `removeMessages(convId, ids)` + `removeArtifacts(ids)` 批量删本地状态。新触发的 run + message 走正常 WebSocket 流入 store，无需特殊处理。
 

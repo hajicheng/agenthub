@@ -98,7 +98,7 @@ message.parts = [
 
 ### 3.6 Orchestrator 是特殊 Agent，不是独立服务
 
-Orchestrator 是群聊唯一的直接回复者，通过 `AgentRunner` 和主 Agent 专用的 `delegate_task` 工具逐项审批，默认同步，显式 `mode=async` 支持并行。**不要**为它写独立服务路径。
+普通群聊默认由 Orchestrator 直接回复。Spec 27 允许用户显式 `@Agent` 单轮直连。Orchestrator 通过 `AgentRunner` 和主 Agent 专用的 `delegate_task` 工具逐项审批，默认同步，显式 `mode=async` 支持并行。**不要**为它写独立服务路径。
 
 FastAPI 后端由 `backend/app/runner/orchestration_graph.py` 定义委派工作流。同步结果回到主 Agent 工具循环，异步完成后通过 `delegated_tasks` 和队列合并唤醒。主 Agent 可用 send_to_agent 追问子任务或联系同伴，用 list_pending_requests 和 respond_pending_request 查看并代答子任务问题。权限审批仅限用户。主 Agent 用 `task_status`、`task_cancel` 管理委派。内置和本地 MCP 工具 `list_agent_runs`、`read_agent_output`、`wait_agent_run` 提供受控读取与等待，`submit_output` 提交经 Schema 校验的 JSON。详见 Spec 06、07 与 `INTER_AGENT_OUTPUT_DEV_DOC.md`。
 
@@ -320,6 +320,8 @@ Codex adapter 额外约束：运行时 `CODEX_HOME` / `CODEX_SQLITE_HOME` 始终
   阶段 4 补齐 `src/shared/types.ts` 的外部 Provider 实体与增量 `StreamEvent` 类型，并在 `provider.probe`、`provider.turn`、`provider.mcp.call` 接入带凭据脱敏的 Langfuse 观测。
 - `23-skills-management.md` — Skills 统一管理与多目标分发（SSOT 中心仓 `<dataDir>/skills/`、`Skill × Target` 跨平台 Junction/Symlink/Copy 勾选矩阵、未纳管扫描导入/忽略、远程仓库发现与检查更新，以及 `agenthub-builtin` 运行时 `<available_skills>` 注入与 `read_skill` 只读工具）。
 - `24-workflow-orchestration.md` — 全局事件 WebSocket 传输与 Workflow 画布编排设计。
+- `26-conversation-default-workflow-dispatch.md` — 绑定会话默认按编排发送，支持临时切回普通对话、附件与引用透传、运行防重及停止。
+- `27-conversation-at-mention.md` — 会话内 `@Agent` 单轮直连，首个有效提及优先于默认编排和主 Agent，后续消息恢复原模式。
 
 ### `skills/`（可复用开发任务模板）
 
