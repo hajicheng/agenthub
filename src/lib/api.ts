@@ -6,6 +6,7 @@ import type {
   AppSettingsRow,
   ArtifactRow,
   AttachmentRow,
+  ConversationRuntimeOverrides,
   ConversationWithMeta,
   ContextSummaryRow,
   MessageRow,
@@ -217,6 +218,20 @@ export async function updateRunPolicy(
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
+    }),
+  )
+  return conversation
+}
+
+export async function updateConversationRuntimeOverrides(
+  conversationId: string,
+  runtimeOverrides: ConversationRuntimeOverrides,
+): Promise<ConversationWithMeta> {
+  const { conversation } = await json<{ conversation: ConversationWithMeta }>(
+    fetch(`/api/conversations/${conversationId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ runtimeOverrides }),
     }),
   )
   return conversation

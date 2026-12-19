@@ -210,7 +210,8 @@ function MessageInputImpl({ conversationId, workflowName }: ComposerProps) {
     for (const aid of conversation.agentIds) {
       const agent = agents[aid]
       if (!agent) continue
-      const limits = getModelLimits(agent.modelProvider, agent.modelId)
+      const effectiveModelId = conversation.runtimeOverrides?.agents?.[aid]?.modelId ?? agent.modelId
+      const limits = getModelLimits(agent.modelProvider, effectiveModelId)
       if (limits.contextWindow > maxCtx) maxCtx = limits.contextWindow
     }
     if (maxCtx <= 0) return 0
@@ -877,6 +878,7 @@ function MessageInputImpl({ conversationId, workflowName }: ComposerProps) {
               setSendError(err instanceof Error ? err.message : String(err))
             }
           }}
+          mentionedAgent={target}
           showQueueModeControl={Boolean(!workflowMode && activeRun && protectedRun && !planReview)}
           queueMode={queueMode}
           onQueueModeChange={setQueueMode}

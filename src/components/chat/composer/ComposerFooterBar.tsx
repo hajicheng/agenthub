@@ -3,6 +3,7 @@
 import { ChevronDown, Paperclip, Workflow, Zap } from 'lucide-react'
 
 import { ComposerApprovalModeControl } from '@/components/chat/composer/ComposerApprovalModeControl'
+import { ComposerModelControls } from '@/components/chat/composer/ComposerModelControls'
 import { ComposerPrimaryActions, type ComposerPrimaryActionsProps } from '@/components/chat/composer/ComposerPrimaryActions'
 import { Button } from '@/components/ui/button'
 import {
@@ -14,7 +15,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import type { ConversationWithMeta } from '@/db/schema'
+import type { AgentRow, ConversationWithMeta } from '@/db/schema'
 import type { MessageDispatchMode } from '@/lib/api'
 import type { QueueMode } from '@/shared/types'
 
@@ -35,6 +36,7 @@ export interface ComposerFooterBarProps {
   dispatchMode: MessageDispatchMode
   onDispatchModeChange: (mode: MessageDispatchMode) => void
   onOpenWorkflowCanvas: () => void
+  mentionedAgent?: AgentRow
   showQueueModeControl: boolean
   queueMode: QueueMode
   onQueueModeChange: (mode: QueueMode) => void
@@ -55,6 +57,7 @@ export function ComposerFooterBar({
   dispatchMode,
   onDispatchModeChange,
   onOpenWorkflowCanvas,
+  mentionedAgent,
   showQueueModeControl,
   queueMode,
   onQueueModeChange,
@@ -126,6 +129,17 @@ export function ComposerFooterBar({
               <DropdownMenuItem onClick={onOpenWorkflowCanvas}>在画布中查看/编辑</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
+        )}
+
+        {conversation && (
+          <ComposerModelControls
+            conversation={conversation}
+            workflowMode={workflowMode}
+            boundWorkflowId={boundWorkflowId}
+            mentionedAgent={mentionedAgent}
+            disabled={sending || planReviewActive}
+            onError={onPolicyError}
+          />
         )}
 
         {!workflowMode && hasPendingPlan && (

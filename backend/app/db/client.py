@@ -160,6 +160,7 @@ def row_to_conversation(row: sqlite3.Row, ws_mode: str = "sandbox", ws_bound_pat
         "workspaceMode": ws_mode,
         "workspaceBoundPath": ws_bound_path,
         "workflowId": row["workflow_id"],
+        "runtimeOverrides": parse_json(row["runtime_overrides_json"], {}) if "runtime_overrides_json" in row.keys() else {},
     }
 
 

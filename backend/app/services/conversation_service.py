@@ -281,6 +281,95 @@ def set_conversation_approval_mode(conversation_id: str, mode: str) -> dict[str,
         return _with_workspace_meta(conn, updated)
 
 
+def _normalize_override_entry(raw: Any) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        raise ValueError("Invalid runtime override entry")
+    unknown = set(raw.keys()) - {"modelId", "reasoningEffort"}
+    if unknown:
+        raise ValueError(f"Unsupported runtime override keys: {', '.join(sorted(unknown))}")
+    entry: dict[str, str] = {}
+    if raw.get("modelId") is not None:
+        if not isinstance(raw["modelId"], str):
+            raise ValueError("modelId must be a string or null")
+        model_id = raw["modelId"].strip()
+        if len(model_id) > 200:
+            raise ValueError("modelId exceeds 200 characters")
+        if model_id:
+            entry["modelId"] = model_id
+    if raw.get("reasoningEffort") is not None:
+        if not isinstance(raw["reasoningEffort"], str):
+            raise ValueError("reasoningEffort must be a string or null")
+        effort = raw["reasoningEffort"].strip()
+        if len(effort) > 64:
+            raise ValueError("reasoningEffort exceeds 64 characters")
+        if effort:
+            entry["reasoningEffort"] = effort
+    return entry
+
+
+def normalize_runtime_overrides(raw: Any) -> dict[str, Any]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("runtimeOverrides must be an object or null")
+    unknown = set(raw.keys()) - {"agents", "workflowNodes"}
+    if unknown:
+        raise ValueError(f"Unsupported runtimeOverrides sections: {', '.join(sorted(unknown))}")
+    cleaned: dict[str, Any] = {}
+    if raw.get("agents") is not None:
+        if not isinstance(raw["agents"], dict):
+            raise ValueError("runtimeOverrides.agents must be an object")
+        agents_map: dict[str, dict[str, str]] = {}
+        for agent_id, item in raw["agents"].items():
+            if not isinstance(agent_id, str) or not agent_id.strip():
+                raise ValueError("Invalid agentId key in runtimeOverrides.agents")
+            if item is None:
+                continue
+            entry = _normalize_override_entry(item)
+            if entry:
+                agents_map[agent_id.strip()] = entry
+        if agents_map:
+            cleaned["agents"] = agents_map
+    if raw.get("workflowNodes") is not None:
+        if not isinstance(raw["workflowNodes"], dict):
+            raise ValueError("runtimeOverrides.workflowNodes must be an object")
+        wf_map: dict[str, dict[str, dict[str, str]]] = {}
+        for wf_id, nodes in raw["workflowNodes"].items():
+            if not isinstance(wf_id, str) or not wf_id.strip():
+                raise ValueError("Invalid workflowId key in runtimeOverrides.workflowNodes")
+            if nodes is None:
+                continue
+            if not isinstance(nodes, dict):
+                raise ValueError("workflowNodes entry must be an object")
+            node_map: dict[str, dict[str, str]] = {}
+            for node_id, item in nodes.items():
+                if not isinstance(node_id, str) or not node_id.strip():
+                    raise ValueError("Invalid nodeId key in runtimeOverrides.workflowNodes")
+                if item is None:
+                    continue
+                entry = _normalize_override_entry(item)
+                if entry:
+                    node_map[node_id.strip()] = entry
+            if node_map:
+                wf_map[wf_id.strip()] = node_map
+        if wf_map:
+            cleaned["workflowNodes"] = wf_map
+    return cleaned
+
+
+def set_conversation_runtime_overrides(conversation_id: str, raw_overrides: Any) -> dict[str, Any]:
+    cleaned = normalize_runtime_overrides(raw_overrides)
+    with db_tx() as conn:
+        changed = conn.execute(
+            "UPDATE conversations SET runtime_overrides_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(cleaned, ensure_ascii=False), int(time.time() * 1000), conversation_id),
+        ).rowcount
+        if not changed:
+            raise ValueError(f"Conversation not found: {conversation_id}")
+        row = conn.execute("SELECT * FROM conversations WHERE id = ?", (conversation_id,)).fetchone()
+        return _with_workspace_meta(conn, row)
+
+
 def set_conversation_run_token_budget(conversation_id: str, budget: int | None) -> dict[str, Any]:
     if budget is not None and (type(budget) is not int or not 1 <= budget <= 2_147_483_647):
         raise ValueError("runTokenBudget must be a positive integer or null")

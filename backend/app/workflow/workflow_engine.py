@@ -421,10 +421,27 @@ class WorkflowEngine:
                     snapshot['modelId'] = model_id
                 if node.data.providerOptions is not None:
                     options = node.data.providerOptions.model_dump(exclude_none=True, exclude_unset=True)
-                    options = {key: value.strip() if isinstance(value, str) else value
-                               for key, value in options.items()}
-                    if options := {key: value for key, value in options.items() if value}:
+                    options = {opt_key: value.strip() if isinstance(value, str) else value
+                               for opt_key, value in options.items()}
+                    if options := {opt_key: value for opt_key, value in options.items() if value}:
                         snapshot['providerOptions'] = options
+                if run.get('conversation_id'):
+                    with db_read() as db:
+                        conv_row = db.execute(
+                            'SELECT runtime_overrides_json FROM conversations WHERE id=?',
+                            (run['conversation_id'],),
+                        ).fetchone()
+                    conv_overrides = parse_json(conv_row['runtime_overrides_json'], {}) if conv_row else {}
+                    wf_nodes = (conv_overrides.get('workflowNodes') or {}).get(run['workflow_id']) if isinstance(conv_overrides, dict) else None
+                    node_override = wf_nodes.get(key) if isinstance(wf_nodes, dict) else None
+                    if isinstance(node_override, dict):
+                        if override_model := str(node_override.get('modelId') or '').strip():
+                            snapshot['modelId'] = override_model
+                        if override_effort := str(node_override.get('reasoningEffort') or '').strip():
+                            snapshot['providerOptions'] = {
+                                **(snapshot.get('providerOptions') or {}),
+                                'reasoningEffort': override_effort,
+                            }
                 if node.data.approvalMode:
                     snapshot['approvalMode'] = node.data.approvalMode
                 lock_key = os.path.normcase(os.path.realpath(run['workspace_path']))

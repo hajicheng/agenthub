@@ -442,6 +442,7 @@ def bootstrap_database(conn: sqlite3.Connection) -> None:
         conn.execute("UPDATE conversations SET approval_mode = 'full' WHERE fs_write_approval_mode = 'auto'")
     _safe_alter(conn, "ALTER TABLE conversations ADD COLUMN run_token_budget INTEGER")
     _safe_alter(conn, "ALTER TABLE conversations ADD COLUMN workflow_id TEXT REFERENCES workflows(id) ON DELETE SET NULL")
+    _safe_alter(conn, "ALTER TABLE conversations ADD COLUMN runtime_overrides_json TEXT NOT NULL DEFAULT '{}'")
     _safe_alter(conn, "ALTER TABLE workflows ADD COLUMN webhook_token TEXT")
     _safe_alter(conn, "ALTER TABLE workflows ADD COLUMN last_scheduled_at INTEGER")
     _safe_alter(conn, "ALTER TABLE workflow_runs ADD COLUMN parent_workflow_run_id TEXT REFERENCES workflow_runs(id) ON DELETE SET NULL")

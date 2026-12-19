@@ -1013,6 +1013,19 @@ class AgentRunner:
             if "wait_agent_run" in available:
                 inp.system_prompt += '\nWait for peers with wait_agent_run({"runId":"..."}). Do not poll for completion.'
         inp.provider_options = dict(agent.get("providerOptions") or {})
+        if workflow is None:
+            with db_read() as db:
+                conv_row = db.execute(
+                    "SELECT runtime_overrides_json FROM conversations WHERE id=?",
+                    (conversation_id,),
+                ).fetchone()
+            conv_overrides = parse_json(conv_row["runtime_overrides_json"], {}) if conv_row else {}
+            agent_override = (conv_overrides.get("agents") or {}).get(agent["id"]) if isinstance(conv_overrides, dict) else None
+            if isinstance(agent_override, dict):
+                if override_model := str(agent_override.get("modelId") or "").strip():
+                    inp.model_id = override_model
+                if override_effort := str(agent_override.get("reasoningEffort") or "").strip():
+                    inp.provider_options["reasoningEffort"] = override_effort
         overrides = (workflow or {}).get("providerOptions") or {}
         base_config = inp.provider_options.get("acpConfig")
         inp.provider_options.update({key: value for key, value in overrides.items() if value is not None})

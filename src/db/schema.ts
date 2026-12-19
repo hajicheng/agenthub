@@ -38,6 +38,16 @@ export interface AgentRow {
 }
 export type AgentInsert = AgentRow
 
+export interface RuntimeModelOverride {
+  modelId?: string | null
+  reasoningEffort?: string | null
+}
+
+export interface ConversationRuntimeOverrides {
+  agents?: Record<string, RuntimeModelOverride>
+  workflowNodes?: Record<string, Record<string, RuntimeModelOverride>>
+}
+
 export interface ConversationRow {
   id: string
   title: string
@@ -51,6 +61,7 @@ export interface ConversationRow {
   approvalMode?: ApprovalMode
   runTokenBudget?: number | null
   workflowId?: string | null
+  runtimeOverrides?: ConversationRuntimeOverrides
   createdAt: number
   updatedAt: number
 }
