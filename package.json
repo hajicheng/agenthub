@@ -21,7 +21,7 @@
     "electron:tsc": "tsc -p electron/tsconfig.json",
     "electron:tsc:watch": "tsc -w -p electron/tsconfig.json --preserveWatchOutput",
     "electron:prebuild": "node scripts/electron-prebuild.mjs",
-    "electron:dev": "concurrently -k -n NEXT,TSC,ELECTRON -c blue,yellow,magenta \"pnpm dev\" \"pnpm electron:tsc:watch\" \"wait-on -d 200 tcp:127.0.0.1:3000 file:./dist-electron/main.js && node scripts/electron-dev.mjs\"",
+    "electron:dev": "concurrently -k -n NEXT,TSC,ELECTRON -c blue,yellow,magenta \"pnpm dev\" \"pnpm electron:tsc:watch\" \"wait-on -d 200 http-get://127.0.0.1:3000/api/health file:./dist-electron/main.js && node scripts/electron-dev.mjs\"",
     "electron:build": "pnpm build && pnpm electron:prebuild && pnpm electron:tsc && electron-builder",
     "mobile:dev": "pnpm --filter @agenthub/mobile dev",
     "mobile:build": "pnpm --filter @agenthub/mobile build",

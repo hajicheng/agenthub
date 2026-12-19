@@ -26,6 +26,7 @@ import {
   toggleArchiveConversation as toggleArchiveConversationAPI,
   togglePinConversation as togglePinConversationAPI,
 } from '@/lib/api'
+import { createInitialHydrator, type InitialHydrator } from '@/lib/startup-hydration'
 import { subscribeUiCommand } from '@/lib/ui-command-events'
 import { fetchWorkflowProviders } from '@/lib/ws/workflow-ws-service'
 import { cn } from '@/lib/utils'
@@ -61,6 +62,7 @@ export function Sidebar() {
   const setConversations = useAppStore((s) => s.setConversations)
   const setAgents = useAppStore((s) => s.setAgents)
   const agents = useAppStore((s) => s.agents)
+  const streamConnected = useAppStore((s) => s.streamConnected)
   const removeConversation = useAppStore((s) => s.removeConversation)
   const upsertConversation = useAppStore((s) => s.upsertConversation)
 
@@ -134,19 +136,56 @@ export function Sidebar() {
     }
   }
 
+  const initialHydratorsRef = useRef<InitialHydrator[]>([])
+
   useEffect(() => {
-    fetchConversations().then(setConversations).catch(console.error)
-    fetchAgents().then(async (list) => {
-      setAgents(list)
-      if (!list.some((agent) => agent.providerInstanceId)) return
-      const { instances, externalCatalog } = await fetchWorkflowProviders()
-      const providerIcons = Object.fromEntries(instances.map(({ id, driverKind }) => {
-        const entry = externalCatalog.find((item) => item.providerInstanceId === id)
-        return [id, providerIcon(driverKind, entry?.acpAgentId)]
-      }))
-      useAppStore.setState({ providerIcons })
-    }).catch(console.error)
+    const conversationsHydrator = createInitialHydrator({
+      load: async () => {
+        const list = await fetchConversations()
+        setConversations(list)
+      },
+      onError: (err) => console.error('[Sidebar] fetchConversations failed, retrying', err),
+    })
+
+    const agentsHydrator = createInitialHydrator({
+      load: async () => {
+        const list = await fetchAgents()
+        setAgents(list)
+        if (!list.some((agent) => agent.providerInstanceId)) return
+        try {
+          const { instances, externalCatalog } = await fetchWorkflowProviders()
+          const providerIcons = Object.fromEntries(instances.map(({ id, driverKind }) => {
+            const entry = externalCatalog.find((item) => item.providerInstanceId === id)
+            return [id, providerIcon(driverKind, entry?.acpAgentId)]
+          }))
+          useAppStore.setState({ providerIcons })
+        } catch (err) {
+          console.error('[Sidebar] fetchWorkflowProviders failed', err)
+        }
+      },
+      onError: (err) => console.error('[Sidebar] fetchAgents failed, retrying', err),
+    })
+
+    const hydrators = [conversationsHydrator, agentsHydrator]
+    initialHydratorsRef.current = hydrators
+    for (const hydrator of hydrators) {
+      hydrator.trigger()
+    }
+
+    return () => {
+      for (const hydrator of hydrators) {
+        hydrator.dispose()
+      }
+      initialHydratorsRef.current = []
+    }
   }, [setConversations, setAgents])
+
+  useEffect(() => {
+    if (!streamConnected) return
+    for (const hydrator of initialHydratorsRef.current) {
+      hydrator.trigger()
+    }
+  }, [streamConnected])
 
   useEffect(() => {
     return subscribeUiCommand((command) => {

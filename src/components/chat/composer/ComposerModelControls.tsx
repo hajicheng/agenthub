@@ -185,9 +185,10 @@ export function ComposerModelControls({
   const agents = useAppStore((s) => s.agents)
   const upsertConversation = useAppStore((s) => s.upsertConversation)
   const storeWorkflows = useWorkflowStore((s) => s.workflows)
+  const workflowHydrated = useWorkflowStore((s) => s.hydrated)
 
   const [directory, setDirectory] = useState<ProviderDirectory | null>(null)
-  const [fetchedWorkflow, setFetchedWorkflow] = useState<WorkflowDocument | null>(null)
+  const [fetchedWorkflows, setFetchedWorkflows] = useState<Record<string, WorkflowDocument>>({})
   const [open, setOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedTargetKey, setSelectedTargetKey] = useState<string | null>(null)
@@ -224,8 +225,8 @@ export function ComposerModelControls({
   }, [])
 
   const storeBoundWorkflow = useMemo(
-    () => (boundWorkflowId ? storeWorkflows[boundWorkflowId] ?? null : null),
-    [boundWorkflowId, storeWorkflows],
+    () => (boundWorkflowId && workflowHydrated ? storeWorkflows[boundWorkflowId] ?? null : null),
+    [boundWorkflowId, storeWorkflows, workflowHydrated],
   )
 
   useEffect(() => {
@@ -234,10 +235,10 @@ export function ComposerModelControls({
     listWorkflows()
       .then((list) => {
         if (!active) return
-        setFetchedWorkflow(list.find((w) => w.id === boundWorkflowId) ?? null)
+        setFetchedWorkflows(Object.fromEntries(list.map((w) => [w.id, w])))
       })
       .catch(() => {
-        if (active) setFetchedWorkflow(null)
+        // Ignore transient fetch errors; picker will stay hidden until workflow loads.
       })
     return () => {
       active = false
@@ -245,7 +246,7 @@ export function ComposerModelControls({
   }, [boundWorkflowId, storeBoundWorkflow])
 
   const activeWorkflowDoc =
-    storeBoundWorkflow ?? (fetchedWorkflow?.id === boundWorkflowId ? fetchedWorkflow : null)
+    storeBoundWorkflow ?? (boundWorkflowId ? fetchedWorkflows[boundWorkflowId] ?? null : null)
 
   const lookupProvider = useCallback(
     (agent: AgentRow, fallbackInstanceId?: string | null) => {

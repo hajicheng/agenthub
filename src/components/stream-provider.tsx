@@ -3,6 +3,7 @@
 import { useEffect } from 'react'
 
 import {
+  fetchAgents,
   fetchConversations,
   fetchMessagesSnapshot,
   fetchPendingBashCommands,
@@ -51,8 +52,9 @@ async function resyncFromSnapshot(): Promise<void> {
 
   let snapshotEventId: string | null = null
   try {
-    const [conversations, snapshot, workflowRuns] = await Promise.all([
+    const [conversations, agents, snapshot, workflowRuns] = await Promise.all([
       fetchConversations(),
+      fetchAgents().catch(() => null),
       convId ? fetchMessagesSnapshot(convId) : Promise.resolve(null),
       fetchActiveWorkflowRuns().catch(() => []),
       convId ? refreshPendingFor(convId, queued) : Promise.resolve(),
@@ -60,6 +62,7 @@ async function resyncFromSnapshot(): Promise<void> {
     if (resyncQueue !== queued) return
     const s = useAppStore.getState()
     s.setConversations(conversations)
+    if (agents) s.setAgents(agents)
     s.applyEvents(workflowRuns)
     if (convId && snapshot) {
       s.setMessagesForConversation(convId, snapshot.messages)

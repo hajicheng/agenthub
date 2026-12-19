@@ -53,7 +53,7 @@ async function json<T>(req: Promise<Response> | Response): Promise<T> {
 
 // ─── Agents ─────────────────────────────────────
 export async function fetchAgents(): Promise<AgentRow[]> {
-  const { agents } = await json<{ agents: AgentRow[] }>(fetch('/api/agents'))
+  const { agents } = await json<{ agents: AgentRow[] }>(fetch('/api/agents', { cache: 'no-store' }))
   return agents
 }
 
@@ -127,7 +127,7 @@ export async function deleteAgent(agentId: string): Promise<void> {
 // ─── Conversations ──────────────────────────────
 export async function fetchConversations(): Promise<ConversationWithMeta[]> {
   const { conversations } = await json<{ conversations: ConversationWithMeta[] }>(
-    fetch('/api/conversations'),
+    fetch('/api/conversations', { cache: 'no-store' }),
   )
   return conversations
 }
