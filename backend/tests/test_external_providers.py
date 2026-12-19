@@ -11,6 +11,7 @@ import httpx
 import pytest
 
 from app.adapters.external.adapter import ExternalProviderAdapter
+from app.adapters.external.history import HandoffBudgetError, handoff_budget, history_prompt, select_history
 from app.adapters.external.drivers import CodexDriver, codex_policy, launcher, launcher_with_env
 from app.adapters.external.rpc import RpcError, StdioClient
 from app.adapters.types import AdapterInput
@@ -147,6 +148,8 @@ class ReplayClient:
         if method in ("thread/resume", "thread.resume"):
             assert params["threadId"] == "thread-fixture"
             return self.handle["result"]
+        if method == "thread/inject_items":
+            raise RpcError("unsupported", -32601)
         if method == "turn/start":
             for m, p in [
                 ("item/agentMessage/delta", {"itemId": "i", "delta": "hello"}),
@@ -193,6 +196,86 @@ async def test_driver_replay(kind, resume):
     assert next(ev for ev in events if ev["type"] == "part.delta")["delta"]["text"] == "hello"
     assert events[-1]["type"] == "message.end"
     assert ("handoff-history" in json.dumps(client.calls[-1][1])) == (not resume)
+
+
+async def test_shared_history_cursor_and_legacy_thread():
+    inp = AdapterInput("ag", "conv", "run", "request", ".", "instructions", None, None, None, [])
+    inp.external_session = SimpleNamespace(history_state={})
+    inp.history = [
+        {"role": "user", "content": "first question"},
+        {"role": "user", "content": "[DeepSeek]: previous answer", "peerMessageId": "p1"},
+        {"role": "user", "content": "already asked"},
+        {"role": "assistant", "content": "own answer"},
+        {"role": "user", "content": "next question"},
+        {"role": "user", "content": "[Claude]: next answer", "peerMessageId": "p2"},
+    ]
+    legacy = await history_prompt(inp, True)
+    assert "previous answer" in legacy and "next answer" in legacy
+    assert "own answer" not in legacy and "already asked" not in legacy
+    assert inp.external_session.inline_history["cursor"] == "p2"
+    inp.external_session = SimpleNamespace(history_state={"cursor":"p1"})
+    delta = await history_prompt(inp, True)
+    assert "previous answer" not in delta and "first question" not in delta
+    assert "next question" in delta and "next answer" in delta and "peerMessageId" not in delta
+    inp.external_session = SimpleNamespace(history_state={"cursor":"p2"})
+    assert await history_prompt(inp, True) == "request"
+    assert "previous answer" in (await history_prompt(inp, False))
+
+
+def test_long_peer_reply_is_recoverable_and_never_split():
+    history = [
+        {"role": "user", "messageId": "q", "content": "question"},
+        {"role": "user", "peerMessageId": "p1", "content": "[Peer]: " + "文" * 30000},
+        {"role": "user", "peerMessageId": "p2", "content": "[Peer]: short"},
+    ]
+    plan = select_history(history, "conv", 64000)
+    assert plan.cost() <= 64000 and plan.selected == ["q", "p2"] and plan.omitted == ["p1"]
+    assert "文" not in plan.inline() and "read_agent_output" in plan.inline()
+    assert "Omitted IDs: p1" in plan.inline() and "nextTextOffset" in plan.inline()
+
+
+def test_handoff_dynamic_budget(monkeypatch):
+    inp = AdapterInput("ag", "conv", "run", "request", ".", "instructions", None, None, None, [])
+    monkeypatch.delenv("T3CODE_CONTEXT_HANDOFF_TOKEN_CAP", raising=False)
+    assert handoff_budget(inp, {}, False) == 64000
+    state = {"window": 100000, "threshold": 80000, "used": 50000}
+    assert handoff_budget(inp, state, True) == 13991
+    inp.attachments = [SimpleNamespace(kind="image"), SimpleNamespace(kind="file")]
+    assert handoff_budget(inp, state, True) == 1703
+    monkeypatch.setenv("T3CODE_CONTEXT_HANDOFF_TOKEN_CAP", "2048")
+    assert handoff_budget(inp, {}, False) == 8192
+    with pytest.raises(HandoffBudgetError):
+        select_history([{"role":"user", "content":"x", "messageId":"msg"}], "conv", 200)
+
+
+@pytest.mark.parametrize("error", [None, -32601, -32602])
+async def test_codex_native_handoff_and_fallback(error):
+    inp = AdapterInput("ag", "conv", "run", "request", ".", "instructions", None, None, None, [])
+    saved = []
+
+    async def call(method, params):
+        assert method == "thread/inject_items" and params["threadId"] == "native"
+        assert [item["role"] for item in params["items"]] == ["user", "user", "assistant"]
+        assert "peer answer" in params["items"][-1]["content"][0]["text"]
+        if error:
+            raise RpcError("fixture", error)
+
+    inp.external_session = SimpleNamespace(client=SimpleNamespace(call=call), native_thread="native",
+        history_state={}, save_history=lambda state: saved.append(state.copy()))
+    inp.history = [{"role":"user", "messageId":"m1", "content":"question"},
+                   {"role":"user", "peerMessageId":"m2", "content":"peer answer"}]
+    if error == -32602:
+        with pytest.raises(RpcError):
+            await history_prompt(inp, True, codex=True)
+        assert saved[-1]["status"] == "pending"
+        return
+    prompt = await history_prompt(inp, True, codex=True)
+    assert saved[0]["status"] == "pending"
+    if error:
+        assert "peer answer" in prompt and prompt.endswith("request")
+    else:
+        assert prompt == "request" and saved[-1]["status"] == "injected"
+        assert await history_prompt(inp, True, codex=True) == "request"
 
 
 async def test_claude_authentication_failure_is_actionable():
@@ -386,3 +469,24 @@ def test_provider_identity_and_environment(tmp_path, monkeypatch):
     assert env["OPENAI_API_KEY"] == "instance-key" and "UNRELATED_API_KEY" not in env
     assert Path(env["CODEX_HOME"]).name == "isolated" and Path(env["CODEX_HOME"]).is_relative_to(tmp_path)
     assert continuation_key(instance, ".", {}) != continuation_key(instance.model_copy(update={"apiKey": "new"}), ".", {})
+
+
+async def test_slash_command_defers_inline_context():
+    inp = AdapterInput("ag", "conv", "run", "/compact", ".", "instructions", None, None, None, [])
+    inp.external_session = SimpleNamespace(history_state={})
+    inp.history = [{"role": "user", "content": "earlier", "messageId": "q1"},
+                   {"role": "assistant", "content": "prior reply", "messageId": "a1"}]
+    assert await history_prompt(inp, False) == "/compact"
+    inp.prompt = "continue"
+    assert "prior reply" in await history_prompt(inp, True)
+
+
+def test_history_prioritizes_intact_messages_and_lists_only_recent_omissions():
+    history = [{"role": "user", "messageId": "first", "content": "start"}]
+    history.extend({"role": "assistant", "messageId": f"old{i}", "content": "文" * 2000} for i in range(40))
+    history.extend([{"role": "user", "messageId": "last-q", "content": "end"},
+                    {"role": "assistant", "messageId": "last-a", "content": "reply"}])
+    plan = select_history(history, "conv", 4096)
+    assert plan.selected == ["first", "last-q", "last-a"]
+    assert len(plan.omitted) == 40 and plan.cost() <= 4096
+    assert "old19" not in plan.inline() and "old20" in plan.inline() and "old39" in plan.inline()

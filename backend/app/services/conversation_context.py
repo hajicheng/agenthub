@@ -44,6 +44,7 @@ def build_history_for(
     exclude_run_id: str | None = None,
     inherited_run_id: str | None = None,
     inherited_context: list[dict] | None = None,
+    native_chat: bool = False,
 ) -> list[dict[str, Any]]:
     with db_read() as conn:
         if isolated:
@@ -85,9 +86,11 @@ def build_history_for(
             continue
         if after_created_at is not None and m["createdAt"] <= after_created_at:
             continue
+        if native_chat and m["status"] != "complete":
+            continue
         if m["status"] == "streaming":
             continue
-        if inherited_run_id and m["runId"] == inherited_run_id:
+        if not native_chat and inherited_run_id and m["runId"] == inherited_run_id:
             if not inserted_inheritance:
                 chat_msgs.extend(inherited_context or [])
                 inserted_inheritance = True
@@ -115,7 +118,20 @@ def build_history_for(
             else:
                 name = agent_names.get(m["agentId"] or "", m["agentId"] or "Agent")
                 chat_msgs.append({"role": "user", "content": f"[{name}]: {text}"})
+                if native_chat:
+                    chat_msgs[-1]["peerMessageId"] = m["id"]
 
+        if native_chat and m["role"] in ("user", "agent"):
+            chat_msgs[-1]["messageId"] = m["id"]
+            if m["role"] == "user":
+                chat_msgs[-1]["attachmentCost"] = sum(
+                    8192 if part["type"] == "image_attachment" else 4096
+                    for part in m["parts"] if part.get("type") in ("image_attachment", "file_attachment")
+                )
+
+    if native_chat:
+        # The native handoff selector needs every eligible ID, including omitted items.
+        return chat_msgs
     max_history_image_turns = min(max_history_image_turns, 3)
     remaining = min(max_history_images, 4)
     for message, ids in reversed(image_turns):

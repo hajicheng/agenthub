@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import AsyncIterator
 from contextlib import suppress
 
@@ -9,6 +8,7 @@ from app.adapters.multimodal import prepare_images
 from app.adapters.external.acp import AcpSessionRuntime, prompt_blocks
 from app.adapters.external.rpc import RpcError
 from app.adapters.runtime_context import with_current_time
+from app.adapters.external.history import history_prompt
 from app.adapters.types import AdapterInput
 
 STATUSES = {"pending": "pending", "in_progress": "running", "running": "running",
@@ -48,6 +48,7 @@ class Projection:
         self.completed: set[str] = set()
         self.counters = dict.fromkeys(USAGE_FIELDS, 0)
         self.usage_seen = False
+        self.measured_context = False
 
     def usage(self, record: object) -> dict | None:
         if not isinstance(record, dict):
@@ -62,6 +63,8 @@ class Projection:
         counters = {**self.counters, **values}
         if not values or (self.usage_seen and self.counters == counters):
             return None
+        if hasattr(self.inp.external_session, "history_state") and not self.measured_context and counters["inputTokens"]:
+            self.inp.external_session.history_state["used"] = counters["inputTokens"] + counters["outputTokens"]
         self.usage_seen = True
         self.counters = counters
         return counters
@@ -167,6 +170,13 @@ class Projection:
                 "status": item.get("status", "pending")} for i, item in enumerate(update.get("entries") or [])]}
         elif kind == "usage_update":
             record = update.get("usage") or update
+            if isinstance(record, dict) and hasattr(self.inp.external_session, "history_state"):
+                for key, field in (("used", "used"), ("size", "window"), ("autoCompactThreshold", "threshold")):
+                    value = record.get(key)
+                    if type(value) is int and value > 0:
+                        self.inp.external_session.history_state[field] = value
+                        if field == "used":
+                            self.measured_context = True
             if self.inp.record_usage and update.get("_meta", {}).get("rateLimits"):
                 self.inp.record_usage(update["_meta"]["rateLimits"])
             if (counters := self.usage(record)) is not None:
@@ -187,9 +197,7 @@ async def stream_acp(inp: AdapterInput, abort: asyncio.Event, event) -> AsyncIte
                 driverKind=session.instance.driverKind, nativeThreadId=thread, agentId=inp.agent_id)
     await runtime.configure(state, inp.provider_options, inp.model_id)
     context = with_current_time(inp.system_prompt)
-    if inp.history and not resumed:
-        context += "\n<conversation_history>\n" + json.dumps(inp.history, ensure_ascii=False)[-64000:] + "\n</conversation_history>"
-    prompt = context + "\n\n" + inp.prompt
+    prompt = context + "\n\n" + await history_prompt(inp, resumed)
     projection = Projection(runtime, inp)
     work = asyncio.create_task(runtime.prompt(prompt_blocks(inp, prompt, client)))
     updates = asyncio.create_task(client.notifications.get())

@@ -124,6 +124,27 @@ async def test_local_mcp(ctx, monkeypatch):
         assert not db.execute("SELECT 1 FROM tool_approvals").fetchone()
 
 
+async def test_read_omitted_handoff_via_mcp(ctx):
+    from app.adapters.external.history import select_history
+
+    text = "中文代码" * 10000
+    message("long", {"type": "code", "content": text}, {"type": "thinking", "content": "private"})
+    plan = select_history([{"role": "user", "peerMessageId": "long", "content": text}], "c", 4096)
+    assert plan.omitted == ["long"]
+    server = AgentHubLocalMcpServer(ctx, DurableRuntime("a", "c"), lambda *a, **kw: None)
+    args = {"conversationId": "c", "view": "messages", "messageId": plan.omitted[0], "maxCharsPerItem": 4000}
+    assembled = ""
+    for _ in range(12):
+        result = await server.call("read_agent_output", args)
+        assert not result["isError"]
+        entry = json.loads(result["content"][0]["text"])["messages"][0]
+        assembled += entry["text"]
+        if "nextTextOffset" not in entry:
+            break
+        args["textOffset"] = entry["nextTextOffset"]
+    assert assembled == text
+
+
 async def test_wait_race(ctx, monkeypatch):
     original = event_bus.subscribe
 

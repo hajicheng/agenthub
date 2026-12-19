@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 from app.adapters.multimodal import prepare_images
 from app.adapters.external.rpc import RpcError
 from app.adapters.runtime_context import with_current_time
+from app.adapters.external.history import history_prompt
 from app.adapters.types import AdapterInput
 from app.observability import redact_diagnostic
 from app.services.env_policy import is_blocked_env_name
@@ -498,6 +499,10 @@ async def stream_pi(inp: AdapterInput, abort: asyncio.Event, event: Callable[...
             thread = None
     state = await client.command("get_state")
     if isinstance(state, dict):
+        model = state.get("model")
+        window = model.get("contextWindow") if isinstance(model, dict) else None
+        if type(window) is int and window > 0 and hasattr(session, "history_state"):
+            session.history_state["window"] = window
         thread = str(state.get("sessionFile") or state.get("sessionId") or thread or "pi-session")
     else:
         thread = thread or "pi-session"
@@ -507,9 +512,7 @@ async def stream_pi(inp: AdapterInput, abort: asyncio.Event, event: Callable[...
                 driverKind=session.instance.driverKind, nativeThreadId=thread, agentId=inp.agent_id)
 
     prompt = with_current_time(inp.system_prompt) + "\n\n"
-    if inp.history and not resumed:
-        prompt += "<conversation_history>\n" + json.dumps(inp.history, ensure_ascii=False)[-64000:] + "\n</conversation_history>\n"
-    prompt += inp.prompt
+    prompt += await history_prompt(inp, resumed)
 
     prompt, encoded = prepare_images(prompt, inp.attachments, inp.supports_vision)
     images = [{"type": "image", "data": data, "mimeType": a.mime_type} for a, data in encoded]
@@ -624,6 +627,7 @@ async def stream_pi(inp: AdapterInput, abort: asyncio.Event, event: Callable[...
                         yield event("run.usage", usage={
                             **usage_totals,
                             "lastInputTokens": step_in,
+                            "contextUsed": step_in + step_out + step_cr + step_cc,
                             **({"model": str(model_id).strip()} if isinstance(model_id, str) and model_id.strip() else {}),
                         })
                     if inp.record_usage:

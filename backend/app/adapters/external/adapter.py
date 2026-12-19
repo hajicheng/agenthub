@@ -1,5 +1,4 @@
 import asyncio
-import json
 import os
 import time
 from collections.abc import AsyncIterator
@@ -15,6 +14,7 @@ from app.adapters.external.opencode import stream_opencode
 from app.adapters.external.pi import stream_pi
 from app.adapters.external.drivers import claude_binary, codex_policy
 from app.adapters.runtime_context import with_current_time
+from app.adapters.external.history import history_prompt
 from app.adapters.types import AdapterInput
 from app.observability import trace_step
 
@@ -80,6 +80,14 @@ class ExternalProviderAdapter:
                             "lastInputTokens": int(u.get("lastInputTokens") or input_tokens),
                             **({"model": model_name} if model_name else {}),
                         }
+                        if hasattr(session, "history_state"):
+                            used = u.get("contextUsed")
+                            if used is None and session.instance.driverKind not in ACP_KINDS and session.instance.driverKind != "codex":
+                                used = normalized["lastInputTokens"] + output_tokens
+                                if session.instance.driverKind == "claude-code-cli":
+                                    used += cache_read + cache_creation
+                            if used:
+                                session.history_state["used"] = used
                         entry = {**entry, "usage": normalized}
                         if model_name:
                             obs.model = model_name
@@ -183,9 +191,8 @@ class ExternalProviderAdapter:
         yield event("message.start", agentId=inp.agent_id)
         yield event("provider.session.bound", providerInstanceId=session.instance_id,
                     driverKind=session.instance.driverKind, nativeThreadId=thread, agentId=inp.agent_id)
-        prompt = inp.prompt if resume or not inp.history else (
-            "<conversation_history>\n" + json.dumps(inp.history, ensure_ascii=False)[-64000:]
-            + "\n</conversation_history>\n" + inp.prompt)
+        prompt = await history_prompt(inp, resume, codex=codex)
+
         def turn_input(text, attachments, *, steering=False):
             # Cursor and Muse accept images at turn start, but their steering bridges forward only text.
             vision = inp.supports_vision and not (steering and kind_name in ("cursor", "muse"))
@@ -304,7 +311,17 @@ class ExternalProviderAdapter:
                                 elapsedMs=0, truncated=False)
                 elif method == "thread/tokenUsage/updated":
                     token_usage = p.get("tokenUsage") or {}
+                    if hasattr(session, "history_state"):
+                        for key, field in (("modelContextWindow", "window"), ("autoCompactThreshold", "threshold")):
+                            value = token_usage.get(key)
+                            if type(value) is int and value > 0:
+                                session.history_state[field] = value
                     last = token_usage.get("last") if isinstance(token_usage.get("last"), dict) else {}
+                    if hasattr(session, "history_state"):
+                        used = last.get("totalTokens")
+                        if type(used) is not int:
+                            used = int(last.get("inputTokens") or 0) + int(last.get("outputTokens") or 0)
+                        session.history_state["used"] = max(0, used)
                     total = token_usage.get("total") if isinstance(token_usage.get("total"), dict) else None
                     if codex_prev_total is None:
                         delta_in = int(last.get("inputTokens") or 0)
@@ -421,6 +438,12 @@ class ExternalProviderAdapter:
                             first_model = next((k for k in model_usage if isinstance(k, str) and k.strip()), None)
                             if first_model:
                                 resolved_model = first_model.strip()
+                        if model_usage and hasattr(session, "history_state"):
+                            model_info = model_usage.get(resolved_model)
+                            if isinstance(model_info, dict):
+                                window = model_info.get("contextWindow")
+                                if type(window) is int and window > 0:
+                                    session.history_state["window"] = window
                         turn_id = p.get("uuid") or p.get("turnId")
                         if inp.record_turn and turn_id:
                             inp.record_turn(turn_id)

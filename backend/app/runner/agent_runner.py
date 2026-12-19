@@ -879,6 +879,7 @@ class AgentRunner:
         tool_names: list[str],
         override_system_prompt: str | None = None,
         isolated: bool = False,
+        native_chat: bool = False,
         delegate_task: DelegationHandler | None = None,
     ) -> AdapterInput:
         cwd = get_effective_cwd(workspace)
@@ -914,6 +915,7 @@ class AgentRunner:
             exclude_run_id=run_id,
             inherited_run_id=source_id,
             inherited_context=inherited,
+            native_chat=native_chat and not isolated,
         )
         if not isolated:
             with db_read() as conn:
@@ -999,6 +1001,7 @@ class AgentRunner:
             tool_names=tool_names,
             override_system_prompt=override_system_prompt,
             isolated=parent_run_id is not None or workflow is not None or bool(scope),
+            native_chat=isinstance(adapter, ExternalProviderAdapter),
             delegate_task=delegate_task,
         )
         if (parent_run_id or scope) and isinstance(adapter, ExternalProviderAdapter):
@@ -1080,6 +1083,9 @@ class AgentRunner:
                     async for event in source:
                         if event["type"] == "provider.session.bound":
                             external_sessions.bind(inp, inp.external_session, event["nativeThreadId"])
+                        elif (event["type"] == "message.end" and inp.session_scope_key == "conversation"
+                              and isinstance(adapter, ExternalProviderAdapter)):
+                            external_sessions.acknowledge_history(inp)
                         yield event
 
             stream = await stack.enter_async_context(aclosing(events()))

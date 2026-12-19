@@ -274,6 +274,8 @@ def _message(row: Row, activity: bool, secrets: tuple[str, ...]) -> dict | None:
         kind = part.get("type")
         if kind == "text":
             lines.append(str(part.get("content", "")))
+        elif kind == "code" and not activity:
+            lines.append(str(part.get("content", "")))
         elif kind == "artifact_ref":
             ids.append(part["artifactId"])
             if activity:

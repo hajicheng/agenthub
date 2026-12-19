@@ -356,3 +356,87 @@ def test_external_codex_conversation_resumes_after_process_restart(client, monke
     assert client.delete(url).status_code == 200
     with db_read() as db:
         assert not db.execute("SELECT 1 FROM provider_sessions").fetchone()
+
+
+@pytest.mark.parametrize("mode", ["inline", "injected", "pending", "exhausted"])
+def test_codex_shared_history_after_mention(client, monkeypatch, mode):
+    import sys
+    from app.adapters.external.drivers import CodexAppServerClient
+    from app.db.client import db_read, db_tx
+
+    spawn = CodexAppServerClient.start
+    call = CodexAppServerClient.call
+    prompts = []
+    injections = []
+    starts = []
+
+    async def replay(command, cwd, env):
+        fixture = Path(__file__).parent / "fixtures/external/replay_server.py"
+        return await spawn([sys.executable, str(fixture)], cwd, env)
+
+    async def capture(self, method, params=None, timeout=30):
+        if method == "thread/start":
+            result = await call(self, method, params, timeout)
+            starts.append(result)
+            if len(starts) > 1:
+                result["thread"]["id"] = "fresh-thread"
+            return result
+        if method == "thread/inject_items" and mode != "inline":
+            injections.append(json.dumps(params, ensure_ascii=False))
+            return {}
+        if method == "turn/start":
+            if mode == "exhausted" and not prompts:
+                self.notifications.put_nowait({"method": "thread/tokenUsage/updated", "params": {
+                    "tokenUsage": {"last": {"totalTokens": 31000}, "modelContextWindow": 32000}
+                }})
+            prompts.append(json.dumps(params["input"], ensure_ascii=False))
+        return await call(self, method, params, timeout)
+
+    monkeypatch.setattr(CodexAppServerClient, "start", replay)
+    monkeypatch.setattr(CodexAppServerClient, "call", capture)
+    monkeypatch.setattr("app.adapters.mock_adapter._pick_script", lambda _: [
+        {"kind": "thinking", "content": "private-thought"},
+        {"kind": "text", "content": "FDE-answer"},
+    ])
+    instance = client.post("/api/providers/instances", json={"driverKind": "codex", "displayName": "Replay",
+                           "config": {"binaryPath": sys.executable}}).json()["instance"]
+    codex = client.post("/api/agents", json={"name": "Replay", "description": "Replay", "systemPrompt": "Hi",
+        "adapterName": "external", "providerInstanceId": instance["id"]}).json()["agent"]
+    peer = client.post("/api/agents", json={"name": "DeepSeek Harness", "description": "Test",
+        "systemPrompt": "Hi", "adapterName": "mock"}).json()["agent"]
+    conv = client.post("/api/conversations", json={"mode": "single", "agentIds": [codex["id"]]}).json()["conversation"]
+    url = f"/api/conversations/{conv['id']}/messages"
+
+    def send(agent, text):
+        client.post(url, json={"content": text, "mentionedAgentIds": [agent["id"]]}).raise_for_status()
+        for _ in range(150):
+            last = client.get(url).json()["messages"][-1]
+            if last["role"] == "agent" and last["status"] == "complete":
+                assert last["agentId"] == agent["id"]
+                return
+            time.sleep(0.05)
+        pytest.fail(str(last))
+
+    send(codex, "Explain FDE")
+    send(peer, "Evaluate that")
+    if mode == "pending":
+        state = {"status": "pending"}
+        with db_tx() as db:
+            db.execute("UPDATE provider_sessions SET runtime_options_json=? WHERE conversation_id=?",
+                       (json.dumps({"_handoff": state}), conv["id"]))
+    send(codex, "Any additions?")
+    history = prompts[-1] if mode == "inline" else injections[-1]
+    assert "FDE-answer" in history and "DeepSeek Harness" in history and "Evaluate that" in history
+    assert "private-thought" not in history
+    assert ("Explain FDE" in history) == (mode in ("pending", "exhausted"))
+    assert ("FDE-answer" in prompts[-1]) == (mode == "inline")
+    with db_read() as db:
+        row = db.execute("SELECT native_thread_id,runtime_options_json FROM provider_sessions WHERE conversation_id=?",
+                         (conv["id"],)).fetchone()
+        assert (row[0] == "fresh-thread") == (mode in ("pending", "exhausted"))
+        state = json.loads(row[1])["_handoff"]
+        assert state["status"] == ("inline" if mode == "inline" else "injected")
+        assert state["cursor"] in state["selected"]
+    send(codex, "Continue")
+    assert "FDE-answer" not in prompts[-1]
+    assert len(injections) == (0 if mode == "inline" else 1)

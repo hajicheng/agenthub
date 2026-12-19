@@ -20,6 +20,7 @@ import httpx
 from app.adapters.multimodal import prepare_images
 from app.adapters.external.rpc import RpcError
 from app.adapters.runtime_context import with_current_time
+from app.adapters.external.history import history_prompt
 from app.adapters.types import AdapterInput
 from app.config import get_data_dir
 from app.observability import redact_diagnostic
@@ -538,10 +539,7 @@ async def stream_opencode(inp: AdapterInput, abort: asyncio.Event, event: Callab
     yield event("provider.session.bound", providerInstanceId=session.instance_id,
                 driverKind=session.instance.driverKind, nativeThreadId=thread, agentId=inp.agent_id)
 
-    prompt = inp.prompt
-    if inp.history and not resumed:
-        prompt = ("<conversation_history>\n" + json.dumps(inp.history, ensure_ascii=False)[-64000:]
-                  + "\n</conversation_history>\n" + prompt)
+    prompt = await history_prompt(inp, resumed)
     prompt, images = prepare_images(prompt, inp.attachments, inp.supports_vision)
     prompt_parts = [{"type": "text", "text": prompt}]
     prompt_parts.extend({"type": "file", "mime": a.mime_type, "url": f"data:{a.mime_type};base64,{data}"}
@@ -684,6 +682,7 @@ async def stream_opencode(inp: AdapterInput, abort: asyncio.Event, event: Callab
                         yield event("run.usage", usage={
                             **usage_totals,
                             "lastInputTokens": step_in,
+                            "contextUsed": step_in + step_out + step_cr + step_cc,
                             **({"model": str(model_id).strip()} if isinstance(model_id, str) and model_id.strip() else {}),
                         })
 

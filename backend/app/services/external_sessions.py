@@ -1,7 +1,7 @@
 import asyncio
 from contextlib import asynccontextmanager
-from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass, field
 import json
 from pathlib import Path
 from uuid import uuid4
@@ -10,6 +10,7 @@ from weakref import WeakValueDictionary
 from app.adapters.external.drivers import CodexAppServerClient, DRIVERS
 from app.adapters.external.acp import ACP_KINDS
 from app.adapters.external.rpc import StdioClient
+from app.adapters.external.history import HandoffBudgetError, is_command, prepare_history
 from app.adapters.types import AdapterInput
 from app.db.client import db_read, db_tx
 from app.runner.run_queue import now_ms
@@ -31,6 +32,10 @@ class ExternalSession:
     identity: str
     native_thread: str | None
     client: StdioClient
+    history_state: dict = field(default_factory=dict)
+    inline_history: dict | None = None
+    save_history: Callable[[dict], None] | None = None
+    replaced_thread: str | None = None
 
 
 class ExternalSessionManager:
@@ -102,7 +107,8 @@ class ExternalSessionManager:
         identity = continuation_key(instance, cwd, options)
         key = (inp.conversation_id, inp.agent_id, instance_id, identity, inp.session_scope_key)
         with db_read() as db:
-            row = db.execute("""SELECT native_thread_id FROM provider_sessions WHERE conversation_id=? AND agent_id=?
+            row = db.execute("""SELECT native_thread_id, runtime_options_json
+                FROM provider_sessions WHERE conversation_id=? AND agent_id=?
                 AND provider_instance_id=? AND continuation_key=? AND session_scope_key=? AND status='active'""", key).fetchone()
         client = self.idle.pop(key, None)
         timer = self.timers.pop(key, None)
@@ -133,7 +139,21 @@ class ExternalSessionManager:
         self.active[inp.run_id] = client
         scope.external_processes.add(client)
         try:
-            session = ExternalSession(instance_id, instance, identity, row[0] if row else None, client)
+            saved = json.loads(row[1]) if row else {}
+            state = saved.get("_handoff", {"cursor": saved.get("_lastPeerId")})
+            session = ExternalSession(instance_id, instance, identity, row[0] if row else None, client, state)
+            if inp.session_scope_key == "conversation":
+                session.save_history = lambda data: self._save_history(inp, session, data)
+                if session.native_thread:
+                    replace = state.get("status") == "pending"
+                    if not replace and not is_command(inp.prompt):
+                        try:
+                            prepare_history(inp, True, state)
+                        except HandoffBudgetError:
+                            replace = True
+                    if replace:
+                        prepare_history(inp, False, state)
+                        session.replaced_thread, session.native_thread = session.native_thread, None
             yield session
             reusable = not (instance.driverKind in (*ACP_KINDS, "opencode", "pi") or abort.is_set() or scope.cancelled.is_set()
                             or client.reader.done() or client.requests)
@@ -173,7 +193,12 @@ class ExternalSessionManager:
                 await client.close()
 
     def bind(self, inp: AdapterInput, session: ExternalSession, thread: str) -> None:
+        if session.replaced_thread == thread:
+            raise ValueError("Provider returned the previous thread during handoff recovery")
+        if session.native_thread != thread:
+            session.history_state = {k: v for k, v in session.history_state.items() if k in ("window", "threshold")}
         session.native_thread = thread
+        options = {**inp.provider_options, "_handoff": session.history_state}
         with db_tx() as db:
             db.execute("""UPDATE provider_sessions SET status='invalidated' WHERE conversation_id=?
                        AND agent_id=? AND provider_instance_id<>? AND session_scope_key=?""",
@@ -187,7 +212,23 @@ class ExternalSessionManager:
                 runtime_options_json=excluded.runtime_options_json,status='active',updated_at=excluded.updated_at""",
                        ("ps_" + uuid4().hex, inp.conversation_id, inp.agent_id, session.instance_id,
                         session.instance.driverKind, session.identity, thread, inp.workspace_path, inp.model_id,
-                        json.dumps(inp.provider_options), now_ms(), now_ms(), inp.session_scope_key))
+                        json.dumps(options), now_ms(), now_ms(), inp.session_scope_key))
+
+    def acknowledge_history(self, inp: AdapterInput) -> None:
+        session = inp.external_session
+        if session.save_history:
+            state = session.history_state
+            if session.inline_history:
+                state.update(session.inline_history)
+            session.save_history(state)
+
+    def _save_history(self, inp: AdapterInput, session: ExternalSession, state: dict) -> None:
+        with db_tx() as db:
+            db.execute("""UPDATE provider_sessions SET runtime_options_json=json_set(runtime_options_json,'$._handoff',json(?))
+                WHERE conversation_id=? AND agent_id=? AND provider_instance_id=? AND continuation_key=?
+                AND session_scope_key=? AND native_thread_id=? AND status='active'""",
+                (json.dumps(state), inp.conversation_id, inp.agent_id, session.instance_id, session.identity,
+                 inp.session_scope_key, session.native_thread))
 
     def record_turn(self, inp: AdapterInput, session: ExternalSession, turn: str) -> None:
         with db_tx() as db:
