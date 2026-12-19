@@ -640,7 +640,7 @@ export type StreamEvent =
   | (GlobalBaseEvent & { type: 'provider.status.updated'; instanceId: string; snapshot: ProviderSnapshot })
   | (BaseEvent &
       (
-    | { type: 'run.start'; runId: string; agentId: string; triggerMessageId: string; parentRunId?: string; workflowNodeRunId?: string }
+    | { type: 'run.start'; runId: string; agentId: string; triggerMessageId: string | null; parentRunId?: string; workflowNodeRunId?: string }
     | { type: 'run.end'; runId: string; status: 'complete' | 'failed' | 'aborted' | 'interrupted'; error?: string; stopReason?: RunStopReason }
     | { type: 'run.guardrail'; runId: string; kind: GuardrailKind; detail: string }
     | { type: 'run.output_submitted'; runId: string }

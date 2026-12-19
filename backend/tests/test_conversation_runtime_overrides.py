@@ -238,5 +238,14 @@ def test_workflow_node_override_does_not_mutate_workflow_or_other_conversations(
             agent_node = next(n for n in nodes if n["id"] == "n_agent")
             assert agent_node["data"]["modelId"] == "gpt-4o-mini"
             assert agent_node["data"].get("providerOptions") is None
+
+            # Verify workflow node execution did not inject duplicate prompt system messages into chat
+            c1_messages = client.get(f"/api/conversations/{c1['id']}/messages").json()["messages"]
+            system_texts = [
+                "".join(p.get("content", "") for p in m["parts"] if p.get("type") == "text")
+                for m in c1_messages
+                if m["role"] == "system"
+            ]
+            assert not any(text.strip() == "go" for text in system_texts)
     finally:
         close_db()

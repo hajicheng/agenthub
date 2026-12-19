@@ -82,9 +82,12 @@ def sum_usage(run_ids: list[str]) -> dict:
 
 async def _run_round(run: dict, attempt: dict, agent_id: str, prompt: str, budget: Budget, changed,
                      round_key: str | None, run_ids: list[str], schema: dict | None) -> str:
+    input_data = parse_json(run.get('input_json'), {})
+    trigger_message_id = input_data.get('triggerMessageId') if isinstance(input_data, dict) else None
     run_id = agent_runner.start_workflow_node(node_run_id=attempt['id'], agent_id=agent_id,
                                              conversation_id=run['conversation_id'], prompt=prompt,
-                                             attachment_ids=attempt.get("attachmentIds"), round_key=round_key, output_schema=schema)
+                                             attachment_ids=attempt.get("attachmentIds"), round_key=round_key,
+                                             output_schema=schema, trigger_message_id=trigger_message_id)
     run_ids.append(run_id)  # recorded immediately so failed/timed-out rounds still count toward usage
     changed()
     loop = asyncio.get_running_loop()

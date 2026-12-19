@@ -114,7 +114,8 @@ class AgentRunner:
         return row["id"]
 
     def start_workflow_node(self, *, node_run_id: str, agent_id: str, conversation_id: str, prompt: str,
-                            attachment_ids: list[str] | None = None, round_key: str | None = None, output_schema: dict | None = None) -> str:
+                            attachment_ids: list[str] | None = None, round_key: str | None = None,
+                            output_schema: dict | None = None, trigger_message_id: str | None = None) -> str:
         with db_tx() as conn:
             node = conn.execute(
                 "SELECT status,agent_run_id,worktree_path FROM workflow_node_runs WHERE id=?", (node_run_id,),
@@ -123,11 +124,7 @@ class AgentRunner:
                 raise ValueError("Workflow node has not been claimed")
             if node["agent_run_id"] and not round_key:
                 return node["agent_run_id"]
-            trigger_id = new_message_id()
-            conn.execute("""INSERT INTO messages(id,conversation_id,role,parts,status,created_at)
-                VALUES(?,?,'system',?,'complete',?)""",
-                         (trigger_id, conversation_id, json.dumps([{"type": "text", "content": prompt}]), now_ms()))
-            row = self._insert_run(conn, agent_id, conversation_id, trigger_id, override_prompt=prompt,
+            row = self._insert_run(conn, agent_id, conversation_id, trigger_message_id, override_prompt=prompt,
                                    request_id=f"workflow:{node_run_id}" + (f":{round_key}" if round_key else ""))
             if output_schema is not None:
                 conn.execute("UPDATE agent_runs SET output_schema_json=? WHERE id=?",
@@ -138,11 +135,8 @@ class AgentRunner:
                     raise ValueError("Invalid workflow attachmentIds")
                 conn.execute("UPDATE agent_runs SET input_attachment_ids_json=? WHERE id=?",
                              (json.dumps(attachment_ids), row["id"]))
-            conn.execute("UPDATE messages SET run_id=? WHERE id=?", (row["id"], trigger_id))
             conn.execute("UPDATE agent_runs SET worktree_path=? WHERE id=?", (node["worktree_path"], row["id"]))
             conn.execute("UPDATE workflow_node_runs SET agent_run_id=? WHERE id=?", (row["id"], node_run_id))
-            message = row_to_message(conn.execute("SELECT * FROM messages WHERE id=?", (trigger_id,)).fetchone())
-        publish(conversation_id, "message.added", message=message)
         self._schedule(row)
         return row["id"]
 
@@ -762,7 +756,7 @@ class AgentRunner:
         abort_event: asyncio.Event,
         agent_id: str,
         conversation_id: str,
-        trigger_message_id: str,
+        trigger_message_id: str | None,
         parent_run_id: str | None,
         override_prompt: str | None,
         observation: Observation,
@@ -778,30 +772,42 @@ class AgentRunner:
                 selection = conn.execute("SELECT input_attachment_ids_json FROM agent_runs WHERE id=?", (run_id,)).fetchone()
                 ag_row = conn.execute("SELECT * FROM agents WHERE id = ?", (agent_id,)).fetchone()
                 ws_row = conn.execute("SELECT * FROM workspaces WHERE conversation_id = ?", (conversation_id,)).fetchone()
-                msg_row = conn.execute(
-                    "SELECT * FROM messages WHERE id = ? AND conversation_id = ?",
-                    (trigger_message_id, conversation_id),
-                ).fetchone()
+                msg_row = (
+                    conn.execute(
+                        "SELECT * FROM messages WHERE id = ? AND conversation_id = ?",
+                        (trigger_message_id, conversation_id),
+                    ).fetchone()
+                    if trigger_message_id
+                    else None
+                )
 
             if not ag_row:
                 return await finish("failed", f"Agent not found: {agent_id}")
             if not ws_row:
                 return await finish("failed", f"Workspace not found: {conversation_id}")
-            if not msg_row:
+            if not msg_row and override_prompt is None:
                 return await finish("failed", f"Trigger message not found: {trigger_message_id}")
 
             agent = row_to_agent(ag_row)
             workspace = row_to_workspace(ws_row)
-            trigger_msg = row_to_message(msg_row)
+            trigger_msg = row_to_message(msg_row) if msg_row else None
 
             prompt = override_prompt if override_prompt is not None else extract_text_from_parts(trigger_msg["parts"])
             observation.input = prompt
             if agent.get("apiKey"):
                 observation.secrets = (agent["apiKey"],)
-            ids = (json.loads(selection[0]) if selection and selection[0] else
-                   [p["attachmentId"] for p in trigger_msg["parts"] if p.get("type") in ("image_attachment", "file_attachment")])
+            if selection and selection[0]:
+                ids = json.loads(selection[0])
+            elif workflow is not None:
+                ids = []
+            else:
+                ids = [
+                    p["attachmentId"]
+                    for p in (trigger_msg["parts"] if trigger_msg else [])
+                    if p.get("type") in ("image_attachment", "file_attachment")
+                ]
             attachments = load_attachments(conversation_id, ids)
-            if attachments and not any(p.get("type") == "text" and p["content"].strip() for p in trigger_msg["parts"]) and override_prompt is None:
+            if attachments and trigger_msg and not any(p.get("type") == "text" and p["content"].strip() for p in trigger_msg["parts"]) and override_prompt is None:
                 prompt = ("请查看我上传的图片。" if any(a.kind == "image" for a in attachments) else "请查看我上传的附件。") + "\n" + prompt
 
             outcome: dict[str, Any] = {}
