@@ -2,6 +2,10 @@
   background: transparent;
 }
 
+.workflow-canvas-root .react-flow__edgelabel-renderer {
+  z-index: 1002;
+}
+
 .workflow-canvas-root .react-flow__pane {
   cursor: default;
 }

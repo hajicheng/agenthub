@@ -22,6 +22,7 @@ import { WorkflowConnectionLine } from './workflow-connection-line'
 import { ExternalAgentChoices, WorkflowContextMenu, type CanvasContextMenuState } from './workflow-context-menu'
 import { WorkflowControls } from './workflow-controls'
 import { WorkflowEdgeComponent } from './workflow-edge'
+import { WorkflowLibraryPopover } from './workflow-library-popover'
 import { WorkflowNodeComponent } from './workflow-node'
 import { WorkflowNodeEditDock } from './workflow-node-edit-dock'
 import { WorkflowNodeInspector } from './workflow-node-inspector'
@@ -201,13 +202,13 @@ function WorkflowEditorInner() {
     })
   }, [])
 
-  async function libraryAction(action: 'default' | 'duplicate' | 'conversationCopy') {
+  async function libraryAction(action: 'default' | 'duplicate' | 'conversationCopy', targetId = activeWorkflowId) {
     setLibraryBusy(true)
     setLibraryError('')
     try {
       if (action === 'default') await changeDefault(isDefault ? null : activeWorkflowId)
       else {
-        await duplicateWorkflow(activeWorkflowId, action === 'conversationCopy' ? conversationId ?? undefined : undefined)
+        await duplicateWorkflow(targetId, action === 'conversationCopy' ? conversationId ?? undefined : undefined)
         if (action === 'conversationCopy') useAppStore.getState().setConversations(await fetchConversations())
       }
     } catch (error) {
@@ -285,30 +286,19 @@ function WorkflowEditorInner() {
         </div>
 
         <div className="no-drag flex items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#111111]/88 p-1 shadow-[0_8px_28px_rgba(0,0,0,0.45)] backdrop-blur-2xl">
-          <details className="relative text-xs text-white">
-            <summary className="cursor-pointer rounded px-2 py-1.5">工作流库</summary>
-            <div className="absolute right-0 z-20 mt-2 grid w-64 gap-2 rounded-xl border border-white/15 bg-[#17171c] p-3 shadow-xl">
-              <select aria-label="选择工作流" value={activeWorkflowId} onChange={(e) => setActiveWorkflow(e.target.value)}
-                className="rounded border border-white/15 bg-[#17171c] p-2 text-white">
-                {Object.values(workflows).map((workflow) => <option value={workflow.id} key={workflow.id}>{workflow.id === defaultWorkflowId ? '★ ' : ''}{workflow.name}</option>)}
-              </select>
-              <div className="flex gap-3">
-                <button type="button" onClick={() => createWorkflow()}>新建</button>
-                <button type="button" disabled={libraryBusy || !hydrated} onClick={() => void libraryAction('duplicate')}>复制</button>
-                <button type="button" onClick={() => {
-                  if (window.confirm(`删除「${activeWorkflow?.name}」？`)) deleteWorkflow(activeWorkflowId)
-                }}>删除</button>
-              </div>
-              <label className="grid gap-1">导入 JSON<input type="file" accept=".json,application/json" onChange={(e) => {
-                const file = e.currentTarget.files?.[0]
-                if (file) void file.text().then((text) => {
-                  const result = importWorkflow(text)
-                  setLibraryError(result.ok ? '' : result.error)
-                }).catch((error) => setLibraryError(String(error)))
-                e.currentTarget.value = ''
-              }} /></label>
-            </div>
-          </details>
+          <WorkflowLibraryPopover
+            workflows={workflows}
+            activeWorkflowId={activeWorkflowId}
+            defaultWorkflowId={defaultWorkflowId}
+            hydrated={hydrated}
+            busy={libraryBusy}
+            onSelect={setActiveWorkflow}
+            onCreate={() => createWorkflow()}
+            onDuplicate={(id) => libraryAction('duplicate', id)}
+            onDelete={deleteWorkflow}
+            onImportJson={importWorkflow}
+            onError={setLibraryError}
+          />
           <button type="button" aria-label="全局默认工作流" aria-pressed={isDefault} title={isDefault ? '取消全局默认' : '设为全局默认'}
             disabled={libraryBusy || !hydrated} onClick={() => void libraryAction('default')}
             className={cn('grid size-7 place-items-center rounded-lg hover:bg-white/10 disabled:opacity-40', isDefault ? 'text-amber-300' : 'text-white/60')}>

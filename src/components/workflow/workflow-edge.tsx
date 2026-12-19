@@ -81,8 +81,9 @@ export const WorkflowEdgeComponent = memo(function WorkflowEdgeComponent({
               position: 'absolute',
               transform: `translate(-50%, -50%) translate(${labelX}px,${labelY}px)`,
               pointerEvents: 'all',
+              zIndex: active ? 1002 : 10,
             }}
-            className="nodrag nopan flex items-center gap-1"
+            className="nodrag nopan nokey flex items-center gap-1"
             onMouseEnter={() => setHovered(true)}
             onMouseLeave={() => setHovered(false)}
           >
@@ -94,12 +95,15 @@ export const WorkflowEdgeComponent = memo(function WorkflowEdgeComponent({
             {active && (
               <button
                 type="button"
+                aria-label="删除连线"
+                onPointerDown={(e) => e.stopPropagation()}
+                onMouseDown={(e) => e.stopPropagation()}
                 onClick={(e) => {
                   e.stopPropagation()
                   deleteEdge(id)
                 }}
                 title="删除连线"
-                className="flex size-5 items-center justify-center rounded-full border border-white/15 bg-[#1b1b20] text-white/75 shadow-md transition hover:border-red-400/50 hover:bg-red-500/20 hover:text-red-300"
+                className="flex size-5 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-[#1b1b20] text-white/75 shadow-md transition hover:border-red-400/50 hover:bg-red-500/20 hover:text-red-300"
               >
                 <X className="size-3" />
               </button>

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { createElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -8,6 +10,7 @@ import type { useWorkflowStore } from '@/stores/workflow-store'
 
 import { ProviderLogo } from './provider-logo'
 import { ExternalAgentChoices } from './workflow-context-menu'
+import { WorkflowEdgeComponent } from './workflow-edge'
 import { WorkflowNodeEditDock } from './workflow-node-edit-dock'
 
 const harness = vi.hoisted(() => ({
@@ -30,6 +33,7 @@ vi.mock('@xyflow/react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@xyflow/react')>()
   return {
     ...actual,
+    EdgeLabelRenderer: ({ children }: { children: ReactNode }) => children,
     useReactFlow: () => ({}),
     useViewport: () => ({ x: 0, y: 0, zoom: 1 }),
     useInternalNode: () => ({ measured: { width: 260, height: 100 }, internals: { positionAbsolute: { x: 0, y: 0 } } }),
@@ -158,5 +162,32 @@ describe('Phase B canvas components', () => {
     expect(image('cursor', false)).toContain('dark:invert')
     expect(image('claude-code-cli', true)).toContain('/icons/skills/claude.svg')
     expect(image('claude-code-cli', true)).not.toContain('invert')
+  })
+
+  it('elevates edge label renderer and delete button above selected edge SVGs', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/components/workflow/workflow-canvas.css'), 'utf8')
+    const match = css.match(/\.react-flow__edgelabel-renderer\s*\{[^}]*z-index:\s*(\d+)/)
+    expect(Number(match?.[1] ?? 0)).toBeGreaterThanOrEqual(1002)
+
+    const html = renderToStaticMarkup(
+      createElement(WorkflowEdgeComponent, {
+        id: 'edge-1',
+        source: 'n1',
+        target: 'n2',
+        sourceX: 0,
+        sourceY: 0,
+        targetX: 120,
+        targetY: 40,
+        sourcePosition: 'right' as never,
+        targetPosition: 'left' as never,
+        selected: true,
+        markerStart: undefined,
+        markerEnd: undefined,
+        interactionWidth: 20,
+      }),
+    )
+    expect(html).toContain('aria-label="删除连线"')
+    expect(html).toContain('z-index:1002')
+    expect(html).toContain('nodrag nopan nokey')
   })
 })
