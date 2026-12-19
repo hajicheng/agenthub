@@ -41,6 +41,8 @@ class ExternalProviderAdapter:
             inp.mcp_server.token if getattr(inp, "mcp_server", None) else None,
         ) if v)
         captured_text: list[str] = []
+        last_usage: dict | None = None
+        fallback_model = (inp.model_id or "").strip() or session.instance.config.acpAgentId or session.instance.driverKind
         with trace_step(
             "provider.turn",
             as_type="generation",
@@ -64,15 +66,48 @@ class ExternalProviderAdapter:
                     if etype == "provider.session.bound":
                         obs.extra_metadata["native_thread_id"] = entry.get("nativeThreadId")
                     elif etype == "run.usage" and isinstance(entry.get("usage"), dict):
-                        u = entry["usage"]
+                        u = dict(entry["usage"])
+                        input_tokens = int(u.get("inputTokens") or 0)
+                        output_tokens = int(u.get("outputTokens") or 0)
+                        cache_read = int(u.get("cacheReadTokens") or 0)
+                        cache_creation = int(u.get("cacheCreationTokens") or 0)
+                        model_name = str(u.get("model") or "").strip() or fallback_model
+                        normalized = {
+                            "inputTokens": input_tokens,
+                            "outputTokens": output_tokens,
+                            "cacheReadTokens": cache_read,
+                            "cacheCreationTokens": cache_creation,
+                            "lastInputTokens": int(u.get("lastInputTokens") or input_tokens),
+                            **({"model": model_name} if model_name else {}),
+                        }
+                        entry = {**entry, "usage": normalized}
+                        if model_name:
+                            obs.model = model_name
+                        if input_tokens or output_tokens or cache_read or cache_creation:
+                            last_usage = normalized
                         obs.usage = {
                             k: v for k, v in (
-                                ("input", u.get("inputTokens")),
-                                ("output", u.get("outputTokens")),
-                                ("cache_read_input_tokens", u.get("cacheReadTokens")),
-                                ("cache_creation_input_tokens", u.get("cacheCreationTokens")),
+                                ("input", normalized["inputTokens"]),
+                                ("output", normalized["outputTokens"]),
+                                ("cache_read_input_tokens", normalized["cacheReadTokens"]),
+                                ("cache_creation_input_tokens", normalized["cacheCreationTokens"]),
                             ) if isinstance(v, int) and v >= 0
                         }
+                    elif etype == "message.end" and last_usage is not None:
+                        mid = entry.get("messageId") or inp.external_message_id
+                        if mid:
+                            yield {
+                                "type": "message.usage",
+                                "conversationId": inp.conversation_id,
+                                "runId": inp.run_id,
+                                "messageId": mid,
+                                "timestamp": entry.get("timestamp") or int(time.time() * 1000),
+                                "usage": {
+                                    "inputTokens": last_usage["inputTokens"],
+                                    "outputTokens": last_usage["outputTokens"],
+                                    "cacheReadTokens": last_usage["cacheReadTokens"],
+                                },
+                            }
                     elif obs.capture_content and etype == "part.delta":
                         delta = entry.get("delta")
                         if isinstance(delta, dict) and delta.get("type") == "text.append" and isinstance(delta.get("text"), str):
@@ -127,14 +162,23 @@ class ExternalProviderAdapter:
                 binaryPath=session.instance.config.binaryPath,
                 mcpServers=mcp_servers,
             )
+        resolved_model: str | None = (inp.model_id or "").strip() or None
         if thread:
             try:
-                await client.call("thread/resume" if codex else "thread.resume", {**options, "threadId": thread})
+                resumed = await client.call("thread/resume" if codex else "thread.resume", {**options, "threadId": thread})
+                if isinstance(resumed, dict):
+                    server_model = resumed.get("model") or (resumed.get("thread") or {}).get("model")
+                    if isinstance(server_model, str) and server_model.strip():
+                        resolved_model = server_model.strip()
             except RpcError:
                 resume = False
         if not resume:
             result = await client.call("thread/start" if codex else "thread.ensure", options)
             thread = result["thread"]["id"] if codex else result["id"]
+            if isinstance(result, dict):
+                server_model = result.get("model") or (result.get("thread") or {}).get("model")
+                if isinstance(server_model, str) and server_model.strip():
+                    resolved_model = server_model.strip()
 
         yield event("message.start", agentId=inp.agent_id)
         yield event("provider.session.bound", providerInstanceId=session.instance_id,
@@ -190,6 +234,9 @@ class ExternalProviderAdapter:
         parts = {}
         claude_auth_failed = False
         message_ids = {}
+        saw_runtime_usage = False
+        codex_turn_usage = {"inputTokens": 0, "outputTokens": 0, "cacheReadTokens": 0, "cacheCreationTokens": 0}
+        codex_prev_total: dict | None = None
         incoming = asyncio.create_task(client.notifications.get())
         local = asyncio.create_task(inp.provider_events.get())
         stopped = asyncio.create_task(abort_event.wait())
@@ -256,10 +303,37 @@ class ExternalProviderAdapter:
                     yield event("tool.output.delta", callId=p["itemId"], stream="stdout", chunk=p["delta"],
                                 elapsedMs=0, truncated=False)
                 elif method == "thread/tokenUsage/updated":
-                    totals = p["tokenUsage"]["last"]
-                    yield event("run.usage", usage={"inputTokens": totals.get("inputTokens", 0),
-                        "outputTokens": totals.get("outputTokens", 0), "cacheReadTokens": totals.get("cachedInputTokens", 0),
-                        "cacheCreationTokens": 0})
+                    token_usage = p.get("tokenUsage") or {}
+                    last = token_usage.get("last") if isinstance(token_usage.get("last"), dict) else {}
+                    total = token_usage.get("total") if isinstance(token_usage.get("total"), dict) else None
+                    if codex_prev_total is None:
+                        delta_in = int(last.get("inputTokens") or 0)
+                        delta_out = int(last.get("outputTokens") or 0)
+                        delta_cache = int(last.get("cachedInputTokens") or 0)
+                        if total is not None:
+                            codex_prev_total = dict(total)
+                    elif total is not None:
+                        delta_in = max(0, int(total.get("inputTokens") or 0) - int(codex_prev_total.get("inputTokens") or 0))
+                        delta_out = max(0, int(total.get("outputTokens") or 0) - int(codex_prev_total.get("outputTokens") or 0))
+                        delta_cache = max(0, int(total.get("cachedInputTokens") or 0) - int(codex_prev_total.get("cachedInputTokens") or 0))
+                        if delta_in or delta_out or delta_cache:
+                            codex_prev_total = dict(total)
+                    else:
+                        delta_in = int(last.get("inputTokens") or 0)
+                        delta_out = int(last.get("outputTokens") or 0)
+                        delta_cache = int(last.get("cachedInputTokens") or 0)
+                    if delta_in or delta_out or delta_cache:
+                        codex_turn_usage["inputTokens"] += delta_in
+                        codex_turn_usage["outputTokens"] += delta_out
+                        codex_turn_usage["cacheReadTokens"] += delta_cache
+                        yield event("run.usage", usage={
+                            **codex_turn_usage,
+                            "lastInputTokens": int(last.get("inputTokens") or 0) or delta_in,
+                            **({"model": resolved_model} if resolved_model else {}),
+                        })
+                elif method == "account/rateLimits/updated":
+                    if inp.record_usage:
+                        inp.record_usage(p)
                 elif method == "turn/completed" and p["turn"]["id"] == turn:
                     if p["turn"]["status"] != "completed":
                         raise RpcError("Codex turn " + p["turn"]["status"])
@@ -271,7 +345,10 @@ class ExternalProviderAdapter:
                     if typ == "stream_event":
                         raw = p["event"]
                         if raw["type"] == "message_start":
-                            message_ids[p.get("parent_tool_use_id")] = raw["message"]["id"]
+                            msg_info = raw.get("message") or {}
+                            message_ids[p.get("parent_tool_use_id")] = msg_info["id"]
+                            if isinstance(msg_info.get("model"), str) and msg_info["model"].strip():
+                                resolved_model = msg_info["model"].strip()
                         if raw["type"] == "content_block_delta":
                             block = raw["delta"]
                             for kind in ("thinking", "text"):
@@ -280,6 +357,9 @@ class ExternalProviderAdapter:
                     elif typ == "assistant":
                         if kind_name == "claude-code-cli" and p.get("error") == "authentication_failed":
                             claude_auth_failed = True
+                        msg_model = (p.get("message") or {}).get("model")
+                        if isinstance(msg_model, str) and msg_model.strip():
+                            resolved_model = msg_model.strip()
                         for b in p["message"]["content"]:
                             if b["type"] == "tool_use":
                                 yield event("tool.call", callId=b["id"], toolName=b["name"], args=b["input"])
@@ -312,12 +392,18 @@ class ExternalProviderAdapter:
                         yield event("provider.plan.updated", steps=p.get("steps") or [])
                     elif typ == "usage":
                         u = p.get("usage") or {}
-                        yield event("run.usage", usage={
-                            "inputTokens": int(u.get("inputTokens", u.get("input_tokens", 0))),
-                            "outputTokens": int(u.get("outputTokens", u.get("output_tokens", 0))),
-                            "cacheReadTokens": int(u.get("cacheReadTokens", u.get("cachedTokens", u.get("cache_read_input_tokens", 0)))),
-                            "cacheCreationTokens": int(u.get("cacheCreationTokens", u.get("cacheWriteTokens", u.get("cache_creation_input_tokens", 0)))),
-                        })
+                        parsed = {
+                            "inputTokens": int(u.get("inputTokens", u.get("input_tokens", 0)) or 0),
+                            "outputTokens": int(u.get("outputTokens", u.get("output_tokens", 0)) or 0),
+                            "cacheReadTokens": int(u.get("cacheReadTokens", u.get("cachedTokens", u.get("cache_read_input_tokens", 0))) or 0),
+                            "cacheCreationTokens": int(u.get("cacheCreationTokens", u.get("cacheWriteTokens", u.get("cache_creation_input_tokens", 0))) or 0),
+                        }
+                        if any(parsed.values()):
+                            saw_runtime_usage = True
+                            yield event("run.usage", usage={
+                                **parsed,
+                                **({"model": resolved_model} if resolved_model else {}),
+                            })
                     elif typ == "rate_limit":
                         if inp.record_usage:
                             inp.record_usage(p.get("rateLimit"))
@@ -328,15 +414,35 @@ class ExternalProviderAdapter:
                             raise RpcError(client.diagnostic("Provider turn failed: " + "; ".join(p.get("errors") or []),
                                                              include_stderr=True))
                         usage = p.get("usage") or {}
+                        model_usage = p.get("modelUsage") if isinstance(p.get("modelUsage"), dict) else None
+                        if isinstance(p.get("model"), str) and p["model"].strip():
+                            resolved_model = p["model"].strip()
+                        elif not resolved_model and model_usage:
+                            first_model = next((k for k in model_usage if isinstance(k, str) and k.strip()), None)
+                            if first_model:
+                                resolved_model = first_model.strip()
                         turn_id = p.get("uuid") or p.get("turnId")
                         if inp.record_turn and turn_id:
                             inp.record_turn(turn_id)
-                        yield event("run.usage", usage={
-                            "inputTokens": int(usage.get("input_tokens", usage.get("inputTokens", 0))),
-                            "outputTokens": int(usage.get("output_tokens", usage.get("outputTokens", 0))),
-                            "cacheReadTokens": int(usage.get("cache_read_input_tokens", usage.get("cacheReadTokens", usage.get("cachedTokens", 0)))),
-                            "cacheCreationTokens": int(usage.get("cache_creation_input_tokens", usage.get("cacheCreationTokens", usage.get("cacheWriteTokens", 0)))),
-                        })
+                        parsed = {
+                            "inputTokens": int(usage.get("input_tokens", usage.get("inputTokens", 0)) or 0),
+                            "outputTokens": int(usage.get("output_tokens", usage.get("outputTokens", 0)) or 0),
+                            "cacheReadTokens": int(usage.get("cache_read_input_tokens", usage.get("cacheReadTokens", usage.get("cachedTokens", 0))) or 0),
+                            "cacheCreationTokens": int(usage.get("cache_creation_input_tokens", usage.get("cacheCreationTokens", usage.get("cacheWriteTokens", 0))) or 0),
+                        }
+                        if not any(parsed.values()) and model_usage:
+                            for m_rec in model_usage.values():
+                                if not isinstance(m_rec, dict):
+                                    continue
+                                parsed["inputTokens"] += int(m_rec.get("inputTokens", m_rec.get("input_tokens", 0)) or 0)
+                                parsed["outputTokens"] += int(m_rec.get("outputTokens", m_rec.get("output_tokens", 0)) or 0)
+                                parsed["cacheReadTokens"] += int(m_rec.get("cacheReadInputTokens", m_rec.get("cacheReadTokens", m_rec.get("cache_read_input_tokens", 0))) or 0)
+                                parsed["cacheCreationTokens"] += int(m_rec.get("cacheCreationInputTokens", m_rec.get("cacheCreationTokens", m_rec.get("cache_creation_input_tokens", 0))) or 0)
+                        if any(parsed.values()):
+                            yield event("run.usage", usage={
+                                **parsed,
+                                **({"model": resolved_model} if resolved_model else {}),
+                            })
                         finished = True
                     elif typ == "rate_limit_event":
                         if inp.record_usage:

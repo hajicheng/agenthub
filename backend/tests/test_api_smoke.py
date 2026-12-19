@@ -247,15 +247,26 @@ def test_acp_agent_streams_writes_and_resumes(client):
     for expected in ("started", "resumed"):
         sent = client.post(url + "/messages", json={"content": "hi"})
         assert sent.status_code == 202
+        run_id = sent.json()["runIds"][0]
         for _ in range(140):
             message = client.get(url + "/messages").json()["messages"][-1]
-            if message["role"] == "agent" and message["status"] != "streaming":
+            with db_tx() as db:
+                run_state = db.execute("SELECT state FROM agent_runs WHERE id=?", (run_id,)).fetchone()[0]
+            if message["role"] == "agent" and message["status"] != "streaming" and run_state != "running":
                 break
             time.sleep(0.05)
         assert [p for p in message["parts"] if p["type"] == "text"] == [{"type": "text", "content": expected}]
         with db_tx() as db:
-            usage = db.execute("SELECT usage FROM agent_runs WHERE id=?", (sent.json()["runIds"][0],)).fetchone()[0]
-            assert json.loads(usage) == {"inputTokens": 12, "outputTokens": 4, "cacheReadTokens": 0, "cacheCreationTokens": 0}
+            usage = db.execute("SELECT usage FROM agent_runs WHERE id=?", (run_id,)).fetchone()[0]
+            assert json.loads(usage) == {
+                "inputTokens": 12,
+                "outputTokens": 4,
+                "cacheReadTokens": 0,
+                "cacheCreationTokens": 0,
+                "lastInputTokens": 12,
+                "model": "acp-registry",
+            }
+        assert message["usage"] == {"inputTokens": 12, "outputTokens": 4, "cacheReadTokens": 0}
     assert "written through sandbox" in client.get(url + "/fs/read", params={"path": "acp-replay.txt"}).text
 
 

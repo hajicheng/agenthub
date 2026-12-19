@@ -671,11 +671,21 @@ async def stream_opencode(inp: AdapterInput, abort: asyncio.Event, event: Callab
                     seen_steps.add(pid)
                     tokens = part.get("tokens") or {}
                     cache = tokens.get("cache") or {}
-                    usage_totals["inputTokens"] += int(tokens.get("input", 0))
-                    usage_totals["outputTokens"] += int(tokens.get("output", 0))
-                    usage_totals["cacheReadTokens"] += int(cache.get("read", 0))
-                    usage_totals["cacheCreationTokens"] += int(cache.get("write", 0))
-                    yield event("run.usage", usage=dict(usage_totals))
+                    step_in = int(tokens.get("input", 0) or 0)
+                    step_out = int(tokens.get("output", 0) or 0)
+                    step_cr = int(cache.get("read", 0) or 0)
+                    step_cc = int(cache.get("write", 0) or 0)
+                    if step_in or step_out or step_cr or step_cc:
+                        usage_totals["inputTokens"] += step_in
+                        usage_totals["outputTokens"] += step_out
+                        usage_totals["cacheReadTokens"] += step_cr
+                        usage_totals["cacheCreationTokens"] += step_cc
+                        model_id = part.get("modelID") or (props.get("info") or {}).get("modelID")
+                        yield event("run.usage", usage={
+                            **usage_totals,
+                            "lastInputTokens": step_in,
+                            **({"model": str(model_id).strip()} if isinstance(model_id, str) and model_id.strip() else {}),
+                        })
 
             elif etype in ("todo.updated", "session.todo"):
                 todos = props.get("todos") or []

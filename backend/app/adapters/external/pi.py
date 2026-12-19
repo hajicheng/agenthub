@@ -520,6 +520,7 @@ async def stream_pi(inp: AdapterInput, abort: asyncio.Event, event: Callable[...
 
     parts: dict[str, int] = {}
     last_kind = ""
+    usage_totals = {"inputTokens": 0, "outputTokens": 0, "cacheReadTokens": 0, "cacheCreationTokens": 0}
     incoming = asyncio.create_task(client.notifications.get())
     local = asyncio.create_task(inp.provider_events.get())
     stopped = asyncio.create_task(abort.wait())
@@ -610,12 +611,21 @@ async def stream_pi(inp: AdapterInput, abort: asyncio.Event, event: Callable[...
                 msg = frame.get("message") or {}
                 usage = msg.get("usage")
                 if isinstance(usage, dict):
-                    yield event("run.usage", usage={
-                        "inputTokens": int(usage.get("input", 0)),
-                        "outputTokens": int(usage.get("output", 0)),
-                        "cacheReadTokens": int(usage.get("cacheRead", 0)),
-                        "cacheCreationTokens": int(usage.get("cacheWrite", 0)),
-                    })
+                    step_in = int(usage.get("input", 0) or 0)
+                    step_out = int(usage.get("output", 0) or 0)
+                    step_cr = int(usage.get("cacheRead", 0) or 0)
+                    step_cc = int(usage.get("cacheWrite", 0) or 0)
+                    if step_in or step_out or step_cr or step_cc:
+                        usage_totals["inputTokens"] += step_in
+                        usage_totals["outputTokens"] += step_out
+                        usage_totals["cacheReadTokens"] += step_cr
+                        usage_totals["cacheCreationTokens"] += step_cc
+                        model_id = msg.get("model")
+                        yield event("run.usage", usage={
+                            **usage_totals,
+                            "lastInputTokens": step_in,
+                            **({"model": str(model_id).strip()} if isinstance(model_id, str) and model_id.strip() else {}),
+                        })
                     if inp.record_usage:
                         inp.record_usage(usage)
 

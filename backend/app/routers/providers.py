@@ -356,8 +356,13 @@ async def usage(instance_id: str):
     try:
         client = await DRIVERS["codex"].open(instance, str(get_data_dir()), runtime_env(instance_id, instance))
         try:
-            return {"limits": await client.call("account/rateLimits/read")}
+            limits = await client.call("account/rateLimits/read")
+            external_sessions.record_usage(instance_id, limits)
+            return {"limits": limits}
         finally:
             await client.close()
     except (OSError, RpcError, TimeoutError, ValueError) as exc:
+        cached = external_sessions.usage.get(instance_id)
+        if cached is not None:
+            return {"limits": cached}
         raise HTTPException(503, "Codex account usage is unavailable") from exc

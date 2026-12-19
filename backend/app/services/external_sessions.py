@@ -41,6 +41,20 @@ class ExternalSessionManager:
         self.usage = {}
         self.locks = WeakValueDictionary()
 
+    def record_usage(self, instance_id: str, limits: object) -> None:
+        if limits is None:
+            return
+        if isinstance(limits, dict) and isinstance(limits.get("rateLimitType"), str):
+            existing = self.usage.get(instance_id)
+            by_type = dict(existing.get("rateLimitsByType")) if isinstance(existing, dict) and isinstance(existing.get("rateLimitsByType"), dict) else {}
+            by_type[limits["rateLimitType"]] = limits
+            self.usage[instance_id] = {**limits, "rateLimitsByType": by_type, "checkedAt": now_ms()}
+            return
+        if isinstance(limits, dict) and "checkedAt" not in limits:
+            self.usage[instance_id] = {**limits, "checkedAt": now_ms()}
+            return
+        self.usage[instance_id] = limits
+
     def config(self, agent: dict) -> tuple[str, NewInstance]:
         kind = agent["adapterName"]
         instance_id = agent.get("providerInstanceId")

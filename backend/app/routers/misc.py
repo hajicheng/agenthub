@@ -157,7 +157,23 @@ def _accum(b: dict[str, int], u: dict[str, Any]) -> None:
 async def get_usage_summary() -> JSONResponse:
     with db_read() as conn:
         runs = conn.execute("SELECT * FROM agent_runs WHERE usage IS NOT NULL").fetchall()
-        agents = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM agents").fetchall()}
+        providers = {
+            r["id"]: r["driver_kind"]
+            for r in conn.execute("SELECT id, driver_kind FROM provider_instances").fetchall()
+        }
+        agents = {
+            r["id"]: {
+                "name": r["name"],
+                "modelId": r["model_id"],
+                "adapterName": r["adapter_name"],
+                "driverKind": providers.get(r["provider_instance_id"]) or (
+                    r["adapter_name"] if r["adapter_name"] not in ("custom", "mock", "external") else None
+                ),
+            }
+            for r in conn.execute(
+                "SELECT id, name, model_id, adapter_name, provider_instance_id FROM agents"
+            ).fetchall()
+        }
         convs = {
             r["id"]: {"title": r["title"], "updatedAt": r["updated_at"]}
             for r in conn.execute("SELECT id, title, updated_at FROM conversations").fetchall()
@@ -184,8 +200,15 @@ async def get_usage_summary() -> JSONResponse:
         if r["started_at"] >= today_start:
             _accum(today, u)
         _accum(by_agent.setdefault(r["agent_id"], _empty_bucket()), u)
-        if u.get("model"):
-            _accum(by_model.setdefault(str(u["model"]), _empty_bucket()), u)
+        agent_meta = agents.get(r["agent_id"]) or {}
+        model_key = (
+            str(u.get("model") or "").strip()
+            or str(agent_meta.get("modelId") or "").strip()
+            or str(agent_meta.get("driverKind") or "").strip()
+            or str(agent_meta.get("adapterName") or "").strip()
+        )
+        if model_key:
+            _accum(by_model.setdefault(model_key, _empty_bucket()), u)
         _accum(by_conv.setdefault(r["conversation_id"], _empty_bucket()), u)
 
     top_convs = sorted(by_conv.items(), key=lambda kv: kv[1]["totalTokens"], reverse=True)[:10]
@@ -209,7 +232,9 @@ async def get_usage_summary() -> JSONResponse:
                 [
                     {
                         "agentId": aid,
-                        "name": agents.get(aid, aid),
+                        "name": (agents.get(aid) or {}).get("name", aid),
+                        "adapterName": (agents.get(aid) or {}).get("adapterName"),
+                        "driverKind": (agents.get(aid) or {}).get("driverKind"),
                         "totalTokens": b["totalTokens"],
                         "runs": b["runs"],
                     }

@@ -1054,7 +1054,7 @@ class AgentRunner:
                     has_output_schema=bool(schema_json))
                 inp.mcp_url = await stack.enter_async_context(inp.mcp_server.listen())
                 inp.external_session = await stack.enter_async_context(external_sessions.lease(agent, inp, abort_event))
-                inp.record_usage = lambda limits: external_sessions.usage.update({inp.external_session.instance_id: limits})
+                inp.record_usage = lambda limits: external_sessions.record_usage(inp.external_session.instance_id, limits)
                 inp.record_turn = lambda turn: external_sessions.record_turn(inp, inp.external_session, turn)
                 inp.next_steer = lambda: external_sessions.next_steer(run_id)
                 inp.finish_steer = lambda item, delivered: external_sessions.finish_steer(run_id, item, delivered)

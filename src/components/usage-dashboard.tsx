@@ -1,9 +1,22 @@
 'use client'
 
 import { ArrowUpRight, Loader2, RefreshCw } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import { fetchUsageSummary, type UsageBucket, type UsageSummary } from '@/lib/api'
+import { ProviderLogo, supportsProviderLogo } from '@/components/workflow/provider-logo'
+import {
+  fetchProviderInstances,
+  fetchProviderInstanceUsage,
+  fetchUsageSummary,
+  type ProviderInstanceSummary,
+  type UsageBucket,
+  type UsageSummary,
+} from '@/lib/api'
+import {
+  formatResetCountdown,
+  normalizeProviderQuota,
+  type NormalizedProviderQuota,
+} from '@/lib/provider-usage'
 import { cn } from '@/lib/utils'
 import { useAppStore } from '@/stores/app-store'
 
@@ -15,6 +28,15 @@ interface ShareSegment {
   value: number
   color: string
 }
+
+interface ProviderQuotaState {
+  loading: boolean
+  quota: NormalizedProviderQuota | null
+  error: string | null
+  queried: boolean
+}
+
+const LIVE_QUOTA_DRIVERS = new Set(['codex', 'antigravity', 'opencode'])
 
 const WINDOW_OPTIONS: ReadonlyArray<{ value: TimeWindow; label: string }> = [
   { value: 'today', label: '今日' },
@@ -36,22 +58,89 @@ export function UsageDashboard() {
   const [error, setError] = useState<string | null>(null)
   const [windowKey, setWindowKey] = useState<TimeWindow>('allTime')
   const [breakdown, setBreakdown] = useState<BreakdownTab>('model')
+  const [providers, setProviders] = useState<ProviderInstanceSummary[]>([])
+  const [quotas, setQuotas] = useState<Record<string, ProviderQuotaState>>({})
+  const mountedRef = useRef(true)
 
   const setActiveConversation = useAppStore((s) => s.setActiveConversation)
   const setSidebarMode = useAppStore((s) => s.setSidebarMode)
 
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const loadProviderQuota = useCallback(async (instanceId: string) => {
+    setQuotas((prev) => ({
+      ...prev,
+      [instanceId]: {
+        loading: true,
+        quota: prev[instanceId]?.quota ?? null,
+        error: null,
+        queried: prev[instanceId]?.queried ?? false,
+      },
+    }))
+    try {
+      const res = await fetchProviderInstanceUsage(instanceId)
+      if (!mountedRef.current) return
+      setQuotas((prev) => ({
+        ...prev,
+        [instanceId]: {
+          loading: false,
+          quota: normalizeProviderQuota(res.limits),
+          error: null,
+          queried: true,
+        },
+      }))
+    } catch (err) {
+      if (!mountedRef.current) return
+      setQuotas((prev) => ({
+        ...prev,
+        [instanceId]: {
+          loading: false,
+          quota: prev[instanceId]?.quota ?? null,
+          error: err instanceof Error ? err.message : String(err),
+          queried: true,
+        },
+      }))
+    }
+  }, [])
+
+  const reloadProviders = useCallback(async () => {
+    try {
+      const list = await fetchProviderInstances()
+      if (!mountedRef.current) return
+      setProviders(list)
+      const queryable = list.filter((inst) => {
+        if (!inst.enabled) return false
+        const status = inst.lastSnapshot?.status
+        return status !== 'not_installed' && status !== 'unauthenticated'
+      })
+      for (const inst of queryable) {
+        void loadProviderQuota(inst.id)
+      }
+    } catch {
+      // Provider management endpoint is loopback-only; ignore gracefully if unavailable.
+    }
+  }, [loadProviderQuota])
+
   const reload = useCallback(async () => {
     setLoading(true)
     setError(null)
+    void reloadProviders()
     try {
       const summary = await fetchUsageSummary()
+      if (!mountedRef.current) return
       setData(summary)
     } catch (err) {
+      if (!mountedRef.current) return
       setError(err instanceof Error ? err.message : String(err))
     } finally {
-      setLoading(false)
+      if (mountedRef.current) setLoading(false)
     }
-  }, [])
+  }, [reloadProviders])
 
   useEffect(() => {
     void reload()
@@ -298,7 +387,19 @@ export function UsageDashboard() {
                   nameHeading="Agent"
                   rows={data.byAgent.map((a, idx) => ({
                     key: a.agentId,
-                    label: a.name,
+                    label: (
+                      <span className="inline-flex items-center gap-2">
+                        {a.driverKind && supportsProviderLogo(a.driverKind) && (
+                          <ProviderLogo driverKind={a.driverKind} size={15} forceDark={false} />
+                        )}
+                        <span>{a.name}</span>
+                        {a.driverKind && (
+                          <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                            {a.driverKind}
+                          </span>
+                        )}
+                      </span>
+                    ),
                     runs: a.runs,
                     tokens: a.totalTokens,
                     share: agentTotal > 0 ? a.totalTokens / agentTotal : 0,
@@ -331,10 +432,207 @@ export function UsageDashboard() {
                 />
               )}
             </section>
+
+            {/* 外部 Agent 账号额度 / 限流状态（Codex / Claude Code CLI / Antigravity / OpenCode / Cursor / Muse / Pi / ACP） */}
+            {providers.length > 0 && (
+              <section className="flex flex-col gap-3 border-t border-border/70 pt-7">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-baseline gap-2">
+                    <h2 className="text-sm font-medium text-foreground">外部 Agent 账号额度</h2>
+                    <span className="text-xs text-muted-foreground">
+                      · {providers.length} 个实例
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void reloadProviders()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 py-1 text-xs text-muted-foreground transition hover:bg-accent hover:text-foreground"
+                  >
+                    <RefreshCw className="size-3" />
+                    刷新额度
+                  </button>
+                </div>
+
+                <div className="grid gap-3 md:grid-cols-2">
+                  {providers.map((inst) => (
+                    <ProviderQuotaCard
+                      key={inst.id}
+                      instance={inst}
+                      state={quotas[inst.id]}
+                      onRefresh={() => void loadProviderQuota(inst.id)}
+                    />
+                  ))}
+                </div>
+              </section>
+            )}
           </div>
         ) : null}
       </div>
     </main>
+  )
+}
+
+function ProviderQuotaCard({
+  instance,
+  state,
+  onRefresh,
+}: {
+  instance: ProviderInstanceSummary
+  state?: ProviderQuotaState
+  onRefresh: () => void
+}) {
+  const snapshotStatus = instance.lastSnapshot?.status
+  const accountLabel = instance.lastSnapshot?.auth?.accountLabel
+  const disabled = !instance.enabled
+  const notInstalled = snapshotStatus === 'not_installed'
+  const unauthenticated = snapshotStatus === 'unauthenticated'
+  const canQuery = !disabled && !notInstalled && !unauthenticated
+
+  const badge = (() => {
+    if (disabled) return { label: '已停用', tone: 'muted' as const }
+    if (notInstalled) return { label: '未安装', tone: 'muted' as const }
+    if (unauthenticated) return { label: '未登录', tone: 'warning' as const }
+    if (state?.quota?.statusBadge) return state.quota.statusBadge
+    return null
+  })()
+
+  return (
+    <div className="flex flex-col gap-3 rounded-xl border border-border/80 bg-card/50 p-4">
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <ProviderLogo
+            driverKind={instance.driverKind}
+            acpAgentId={instance.config?.acpAgentId}
+            accentColor={instance.accentColor}
+            size={18}
+            forceDark={false}
+          />
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <span className="truncate text-sm font-medium text-foreground">
+                {instance.displayName}
+              </span>
+              <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                {instance.driverKind}
+              </span>
+            </div>
+            {accountLabel && (
+              <p className="truncate text-[11px] text-muted-foreground">{accountLabel}</p>
+            )}
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          {badge && (
+            <span
+              className={cn(
+                'rounded-full px-2 py-0.5 text-[10px] font-medium',
+                badge.tone === 'limited' && 'bg-destructive/15 text-destructive',
+                badge.tone === 'warning' && 'bg-amber-500/15 text-amber-600 dark:text-amber-400',
+                badge.tone === 'ok' && 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
+                badge.tone === 'muted' && 'bg-muted text-muted-foreground',
+              )}
+            >
+              {badge.label}
+            </span>
+          )}
+          {canQuery && (
+            <button
+              type="button"
+              onClick={onRefresh}
+              disabled={state?.loading}
+              title="刷新此账号额度"
+              className="inline-flex size-6 items-center justify-center rounded-md border border-border/80 bg-background text-muted-foreground transition hover:bg-accent hover:text-foreground disabled:opacity-50"
+            >
+              <RefreshCw className={cn('size-3', state?.loading && 'animate-spin')} />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {disabled ? (
+        <p className="text-xs text-muted-foreground">实例已停用</p>
+      ) : notInstalled ? (
+        <p className="text-xs text-muted-foreground">本机未检测到该 CLI，请在设置中检查安装路径</p>
+      ) : unauthenticated ? (
+        <p className="text-xs text-muted-foreground">尚未登录，请在「设置 → 本机 Agent」完成认证</p>
+      ) : state?.loading && !state.quota ? (
+        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <Loader2 className="size-3.5 animate-spin" />
+          正在读取账号额度…
+        </div>
+      ) : state?.error && !state.quota ? (
+        <p className="text-xs text-muted-foreground" title={state.error}>
+          暂无法读取账号额度（{state.error}）
+        </p>
+      ) : state?.quota ? (
+        <div className="flex flex-col gap-2.5">
+          {(state.quota.planLabel || state.quota.creditsLabel) && (
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+              {state.quota.planLabel && (
+                <span className="rounded bg-secondary px-1.5 py-0.5 text-foreground">
+                  套餐：{state.quota.planLabel}
+                </span>
+              )}
+              {state.quota.creditsLabel && (
+                <span className="rounded bg-secondary px-1.5 py-0.5 text-foreground">
+                  {state.quota.creditsLabel}
+                </span>
+              )}
+            </div>
+          )}
+
+          {state.quota.windows.length > 0 && (
+            <div className="flex flex-col gap-2">
+              {state.quota.windows.map((win) => {
+                const resetText = formatResetCountdown(win.resetsAt)
+                const barTone =
+                  win.status === 'limited'
+                    ? 'bg-destructive'
+                    : win.status === 'warning'
+                      ? 'bg-amber-500'
+                      : 'bg-emerald-500'
+                return (
+                  <div key={win.id} className="flex flex-col gap-1">
+                    <div className="flex items-baseline justify-between gap-2 text-xs">
+                      <span className="truncate text-foreground">{win.label}</span>
+                      <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
+                        {win.usedPercent !== null
+                          ? `已用 ${win.usedPercent}%`
+                          : (win.detail ?? '正常')}
+                        {resetText ? ` · ${resetText}` : ''}
+                      </span>
+                    </div>
+                    {win.usedPercent !== null && (
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+                        <div
+                          className={cn('h-full rounded-full transition-all', barTone)}
+                          style={{ width: `${Math.max(2, Math.min(100, win.usedPercent))}%` }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )}
+
+          {state.quota.notes.length > 0 && (
+            <ul className="space-y-0.5 text-xs text-muted-foreground">
+              {state.quota.notes.map((note, idx) => (
+                <li key={idx}>{note}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      ) : (
+        <p className="text-xs text-muted-foreground">
+          {LIVE_QUOTA_DRIVERS.has(instance.driverKind)
+            ? '当前未返回账号配额数据'
+            : '暂无配额快照，发起一次该 Agent 对话后会自动捕获限流与额度信息'}
+        </p>
+      )}
+    </div>
   )
 }
 

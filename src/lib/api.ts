@@ -876,12 +876,53 @@ export interface UsageSummary {
     runs: number
     updatedAt: number
   }>
-  byAgent: Array<{ agentId: string; name: string; totalTokens: number; runs: number }>
+  byAgent: Array<{
+    agentId: string
+    name: string
+    adapterName?: string | null
+    driverKind?: string | null
+    totalTokens: number
+    runs: number
+  }>
   byModel: Array<{ model: string; totalTokens: number; runs: number }>
 }
 
 export async function fetchUsageSummary(): Promise<UsageSummary> {
   return json<UsageSummary>(fetch('/api/usage/summary'))
+}
+
+export interface ProviderInstanceSummary {
+  id: string
+  driverKind: string
+  displayName: string
+  accentColor?: string | null
+  enabled: boolean
+  config?: {
+    acpAgentId?: string | null
+    homeMode?: string
+  }
+  lastSnapshot?: {
+    status?: string
+    statusMessage?: string | null
+    checkedAt?: number | null
+    auth?: {
+      authenticated?: boolean
+      accountLabel?: string | null
+    }
+  } | null
+}
+
+export async function fetchProviderInstances(): Promise<ProviderInstanceSummary[]> {
+  const data = await json<{ instances?: ProviderInstanceSummary[] }>(fetch('/api/providers/instances'))
+  return Array.isArray(data.instances) ? data.instances : []
+}
+
+export async function fetchProviderInstanceUsage(
+  instanceId: string,
+): Promise<{ limits: unknown }> {
+  return json<{ limits: unknown }>(
+    fetch(`/api/providers/instances/${encodeURIComponent(instanceId)}/usage`),
+  )
 }
 
 // ─── Mobile companion connection hints ─────────────
