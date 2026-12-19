@@ -170,6 +170,10 @@ const history = await buildHistoryFor(agent.id, args.conversationId, {
 
 内置 Anthropic 适配器把历史文本和图片转换为 Anthropic 内容块。外部 Claude CLI 和 Codex 优先复用原生会话，新会话仅注入文本历史。
 
+外部适配器恢复普通聊天线程时，按该线程上次成功交接的同伴消息 ID，补入同一会话中后续已完成的同伴公开回复与相关提问。单聊临时 @ 也适用。旧线程没有记录时按现有历史预算补入，连续追问不重复发送。交接块保留署名，排除思考与工具原始数据。工作流节点与委派任务保持隔离。
+
+普通外部聊天按模型剩余空间、当前输入、附件和工作预留计算交接预算，默认上限为约 16000 token，最多 64000 UTF-8 字节。优先交接完整消息，遗漏内容通过 `read_agent_output` 的 messages 视图分页读取。Codex 优先使用 `thread/inject_items`，仅在方法不受支持时回退内联。上一次交接结果不明时换新线程，避免在旧线程重复注入。详见 `SHARED_CHAT_HISTORY_DEV_DOC.md`。
+
 ### MockAdapter
 
 忽略，无影响。

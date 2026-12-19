@@ -22,6 +22,25 @@ Claude Code and Codex adapters SHALL rely on SDK session continuation and may re
 - **WHEN** a conversation already has a cached Codex thread id
 - **THEN** CodexAdapter resumes the thread instead of replaying full chat history.
 
+#### Scenario: A mentioned peer answered between native turns
+- **WHEN** an external agent resumes ordinary chat after another agent answered in the same conversation
+- **THEN** it receives bounded, attributed peer replies and their questions, excluding private reasoning and raw tool data.
+- **AND** after successful delivery, consecutive turns on that native thread skip the delivered replies.
+
+#### Scenario: A peer reply exceeds the handoff budget
+- **WHEN** an intact reply does not fit after accounting for native context, current input, attachments and working space
+- **THEN** the handoff includes coverage and retrieval instructions for the existing read_agent_output messages view.
+- **AND** the serialized handoff estimate stays within the available budget and 64000 UTF-8 bytes.
+
+#### Scenario: Codex supports native history injection
+- **WHEN** Codex acknowledges thread/inject_items
+- **THEN** only the current request is sent as the turn input.
+
+#### Scenario: Native delivery fails
+- **WHEN** the Codex history injection request fails
+- **THEN** only an unknown-method response permits inline fallback.
+- **AND** ambiguous delivery requires a fresh native thread before retry.
+
 ### Requirement: Pinned messages SHALL be preserved in context
 
 Pinned messages MUST remain available to context construction even when older unpinned history is summarized or trimmed.
