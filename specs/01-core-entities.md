@@ -68,6 +68,10 @@ interface Conversation {
   approvalMode: 'ask' | 'auto' | 'full'  // Spec 18 统一工具审批
   runTokenBudget: number | null          // null 时继承全局预算
   workflowId?: string | null             // 会话显式运行时的默认工作流
+  runtimeOverrides?: {                   // 会话级模型/思考强度覆写，不修改全局 Agent 或原编排模板
+    agents?: Record<string, { modelId?: string | null; reasoningEffort?: string | null }>
+    workflowNodes?: Record<string, Record<string, { modelId?: string | null; reasoningEffort?: string | null }>>
+  }
   fsWriteApprovalMode: 'auto' | 'review' // 旧客户端兼容投影
 
   archived: boolean
