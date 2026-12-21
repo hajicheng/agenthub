@@ -2,6 +2,7 @@
 
 import { ChevronDown, Paperclip, Workflow, Zap } from 'lucide-react'
 
+import { ComposerWorkspaceControl } from '@/components/chat/composer/ComposerWorkspaceControl'
 import { ComposerApprovalModeControl } from '@/components/chat/composer/ComposerApprovalModeControl'
 import { ComposerModelControls } from '@/components/chat/composer/ComposerModelControls'
 import { ComposerPrimaryActions, type ComposerPrimaryActionsProps } from '@/components/chat/composer/ComposerPrimaryActions'
@@ -26,6 +27,8 @@ export const PROTECTED_SEND_MODES: Record<QueueMode, { label: string; detail: st
 
 export interface ComposerFooterBarProps {
   conversation: ConversationWithMeta | undefined
+  workspaceBusy: boolean
+  onSwitchingWorkspace: (busy: boolean) => void
   sending: boolean
   planReviewActive: boolean
   hasPendingPlan: boolean
@@ -47,6 +50,8 @@ export interface ComposerFooterBarProps {
 /** 悬浮 Composer 底部左右分离控制栏 */
 export function ComposerFooterBar({
   conversation,
+  workspaceBusy,
+  onSwitchingWorkspace,
   sending,
   planReviewActive,
   hasPendingPlan,
@@ -82,7 +87,16 @@ export function ComposerFooterBar({
         </Button>
 
         {conversation && (
-          <ComposerApprovalModeControl conversation={conversation} onError={onPolicyError} />
+          <>
+            <ComposerWorkspaceControl
+              key={conversation.id}
+              conversation={conversation}
+              disabled={workspaceBusy || sending || primaryActions.isRunning || hasPendingPlan}
+              onBusy={onSwitchingWorkspace}
+              onError={onPolicyError}
+            />
+            <ComposerApprovalModeControl conversation={conversation} onError={onPolicyError} />
+          </>
         )}
 
         {boundWorkflowId && (

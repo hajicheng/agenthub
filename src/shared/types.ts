@@ -196,6 +196,7 @@ export type ProviderDriverKind =
   | 'fx'
   | 'kiro'
   | 'deepseek-harness'
+  | 'workbuddy'
   | 'acp-registry'
 
 export type AdapterName = 'claude-code' | 'codex' | 'custom' | 'mock' | 'external' | ProviderDriverKind
@@ -565,7 +566,16 @@ export interface ToolApprovalGrant {
   createdAt: number
 }
 
+export interface CompactionConfig {
+  provider: 'inherit' | 'local' | 'openai' | 'deepseek' | 'anthropic' | 'volcano-ark'
+  model: string | null
+  thresholdPercent: number
+  maxTokens: number
+  fallbackLocal: boolean
+}
+
 export interface GuardrailsConfig {
+  compaction?: CompactionConfig | null
   maxTurns: number
   loopWindow: number
   loopWarning: number
@@ -653,7 +663,7 @@ export type StreamEvent =
     | { type: 'tool.approval.pending'; approval: PendingToolApproval }
     | { type: 'tool.approval.resolved'; approvalId: string; decision: 'approve' | 'reject' | 'expired'; editedArgs?: Record<string, unknown> }
     | { type: 'run.usage'; runId: string; usage: RunUsageEvent }
-    | { type: 'message.start'; messageId: string; agentId: string; runId: string; parentRunId?: string }
+    | { type: 'message.start'; botId?: string; botName?: string; messageId: string; agentId: string; runId: string; parentRunId?: string }
     | { type: 'message.end'; messageId: string }
     | { type: 'message.usage'; messageId: string; usage: MessageUsageEvent }
     | { type: 'message.added'; message: MessageRecord }
@@ -738,6 +748,8 @@ export interface ArtifactRecord {
 // 用于事件 payload 的完整消息（与 db/schema.ts 的 MessageRow 同形）。
 // types 不反向 import schema 以免循环依赖，故在此重复定义，类比上面的 ArtifactRecord。
 export interface MessageRecord {
+  botId?: string | null
+  botName?: string | null
   id: string
   conversationId: string
   role: 'user' | 'agent' | 'system'

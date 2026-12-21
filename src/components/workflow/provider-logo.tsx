@@ -1,24 +1,9 @@
 import { Terminal } from 'lucide-react'
 
 import { TargetIcon } from '@/components/skills/TargetIcon'
+import { providerIcon } from '@/lib/provider-icon'
 
-const icons: Record<string, string> = {
-  codex: 'codex', 'claude-code': 'claude', 'claude-code-cli': 'claude', 'deepseek-harness': 'deepseek-harness',
-  opencode: 'opencode', cursor: 'cursor', pi: 'pi', antigravity: 'antigravity', kiro: 'kiro',
-}
-const registryIcons = ['copilot', 'gemini', 'windsurf', 'hermes', 'workbuddy']
-
-export function providerIcon(driverKind?: string, acpAgentId?: string | null) {
-  if (driverKind === 'acp-registry') {
-    const parts = acpAgentId?.toLowerCase().split(/[-_/]/)
-    return registryIcons.find((name) => parts?.includes(name))
-  }
-  return driverKind && Object.hasOwn(icons, driverKind) ? icons[driverKind] : undefined
-}
-
-export function supportsProviderLogo(driverKind?: string): boolean {
-  return !!driverKind && (Object.hasOwn(icons, driverKind) || ['acp-registry', 'muse', 'fx'].includes(driverKind))
-}
+export { providerIcon, supportsProviderLogo } from '@/lib/provider-icon'
 
 export function ProviderLogo({ driverKind, acpAgentId, accentColor, size = 18, forceDark = true }: {
   driverKind?: string

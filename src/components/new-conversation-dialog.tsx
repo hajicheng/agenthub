@@ -1,10 +1,8 @@
 'use client'
 
-import { AlertTriangle, FolderSearch } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import { AgentAvatar } from '@/components/agent-avatar'
-import { DirPickerDialog } from '@/components/dir-picker-dialog'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -16,14 +14,12 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { WorkflowPreview } from '@/components/workflow/workflow-preview'
-import { createConversation, getServerPlatform, type ServerPlatform } from '@/lib/api'
+import { createConversation } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import type { WorkflowDocument } from '@/lib/workflow-model'
 import { fetchWorkflowProviders, listWorkflows, type WorkflowExternalAgent } from '@/lib/ws/workflow-ws-service'
 import { useAgentList, useAppStore } from '@/stores/app-store'
 import { useWorkflowStore } from '@/stores/workflow-store'
-
-type WorkspaceMode = 'sandbox' | 'local'
 
 export function NewConversationDialog({
   open,
@@ -47,19 +43,7 @@ export function NewConversationDialog({
   const [openingCanvas, setOpeningCanvas] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [creating, setCreating] = useState(false)
-  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('sandbox')
-  const [boundPath, setBoundPath] = useState('')
-  const [pickerOpen, setPickerOpen] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [platform, setPlatform] = useState<ServerPlatform | null>(null)
-
-  // 拉一次服务器平台，决定 boundPath placeholder 文案；失败不阻塞 UI（fallback posix）
-  useEffect(() => {
-    getServerPlatform()
-      .then((p) => setPlatform(p))
-      .catch(() => setPlatform('posix'))
-  }, [])
-
   useEffect(() => {
     if (!open) return
     let active = true
@@ -82,9 +66,6 @@ export function NewConversationDialog({
   const selectedWorkflow = workflows?.find((workflow) => workflow.id === selectedWorkflowId)
   const decidingWorkflow = workflows === null && workflowChoice !== null
 
-  const boundPathPlaceholder =
-    platform === 'windows' ? 'D:\\projects\\foo' : '/Users/me/projects/foo'
-
   const mode: 'single' | 'group' = selected.size > 1 ? 'group' : 'single'
   const leadSelected = agents.filter((agent) => selected.has(agent.id) && agent.isOrchestrator).length === 1
   const needsLead = mode === 'group' && !leadSelected
@@ -104,13 +85,11 @@ export function NewConversationDialog({
     setWorkflowChoice(undefined)
     setLoadError('')
     setTitle('')
-    setWorkspaceMode('sandbox')
-    setBoundPath('')
-    setPickerOpen(false)
     setError(null)
   }
 
   function handleOpenChange(next: boolean) {
+    if (creating && !next) return
     if (!next) reset()
     onOpenChange(next)
   }
@@ -137,23 +116,18 @@ export function NewConversationDialog({
     if (!canCreate) return
     setError(null)
 
-    if (workspaceMode === 'local' && !boundPath.trim()) {
-      setError('选了「本地目录」就要填路径')
-      return
-    }
-
     setCreating(true)
     try {
       const options = {
         title: title.trim() || undefined,
-        boundPath: workspaceMode === 'local' ? boundPath.trim() : undefined,
       }
       const conv = await createConversation(selectedWorkflow
         ? { ...options, workflowId: selectedWorkflow.id }
         : { ...options, mode, agentIds: Array.from(selected) })
       upsertConversation(conv)
       setActive(conv.id)
-      handleOpenChange(false)
+      reset()
+      onOpenChange(false)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -219,6 +193,7 @@ export function NewConversationDialog({
                   key={a.id}
                   type="button"
                   onClick={() => toggle(a.id)}
+                  aria-pressed={isSelected}
                   className={cn(
                     'flex w-full items-start gap-3 rounded-md border p-3 text-left transition hover:border-foreground/30',
                     isSelected && 'border-primary bg-primary/5',
@@ -242,66 +217,6 @@ export function NewConversationDialog({
           )}
         </div>}
 
-        {/* 工作目录 */}
-        <div className="space-y-2 border-t pt-3">
-          <div className="text-xs font-medium text-muted-foreground">工作目录</div>
-          <label className="flex cursor-pointer items-start gap-2 rounded-md border px-3 py-2 transition hover:border-foreground/30">
-            <input
-              type="radio"
-              checked={workspaceMode === 'sandbox'}
-              onChange={() => setWorkspaceMode('sandbox')}
-              className="mt-0.5 accent-primary"
-            />
-            <div className="min-w-0 flex-1">
-              <div className="text-xs font-medium">沙箱隔离</div>
-              <div className="mt-0.5 text-[10px] text-muted-foreground">
-                工作目录在 <code className="font-mono">.agenthub-data/</code> 内部，不接触你的真实代码
-              </div>
-            </div>
-          </label>
-          <label
-            className={cn(
-              'flex cursor-pointer items-start gap-2 rounded-md border px-3 py-2 transition hover:border-foreground/30',
-              workspaceMode === 'local' && 'border-amber-300 bg-amber-50/40 dark:border-amber-900/50 dark:bg-amber-950/20',
-            )}
-          >
-            <input
-              type="radio"
-              checked={workspaceMode === 'local'}
-              onChange={() => setWorkspaceMode('local')}
-              className="mt-0.5 accent-primary"
-            />
-            <div className="min-w-0 flex-1 space-y-1.5">
-              <div className="text-xs font-medium">绑定本地目录</div>
-              {workspaceMode === 'local' && (
-                <>
-                  <div className="flex gap-2">
-                    <Input
-                      value={boundPath}
-                      onChange={(e) => setBoundPath(e.target.value)}
-                      placeholder={boundPathPlaceholder}
-                      className="flex-1 font-mono text-xs"
-                    />
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setPickerOpen(true)}
-                    >
-                      <FolderSearch className="mr-1 size-3.5" />
-                      浏览
-                    </Button>
-                  </div>
-                  <div className="flex items-start gap-1.5 text-[10px] text-amber-700 dark:text-amber-300">
-                    <AlertTriangle className="mt-0.5 size-3 shrink-0" />
-                    <span>Agent 将能读写此目录中的真实文件。请确保已 git 备份。</span>
-                  </div>
-                </>
-              )}
-            </div>
-          </label>
-        </div>
-
         {error && (
           <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 dark:border-red-900/40 dark:bg-red-950/30 dark:text-red-200">
             {error}
@@ -323,11 +238,6 @@ export function NewConversationDialog({
         </DialogFooter>
       </DialogContent>
 
-      <DirPickerDialog
-        open={pickerOpen}
-        onOpenChange={setPickerOpen}
-        onSelect={(p) => setBoundPath(p)}
-      />
     </Dialog>
   )
 }

@@ -41,6 +41,14 @@ export function ConversationWorkflow({ conversation, onBinding }: {
     void listWorkflows().then((items) => {
       if (!current) return
       setWorkflows(items)
+      if (conversation.isBot && workflowId) {
+        // A published copy and its nested graphs may postdate the canvas cache.
+        useWorkflowStore.setState((state) => {
+          if (!state.hydrated || state.workflows[workflowId]) return state
+          const missing = items.filter((item) => !state.workflows[item.id])
+          return { workflows: { ...state.workflows, ...Object.fromEntries(missing.map((item) => [item.id, item])) } }
+        })
+      }
       setLoadError('')
     }).catch((cause) => {
       if (current) setLoadError(cause instanceof Error ? cause.message : String(cause))
@@ -48,7 +56,7 @@ export function ConversationWorkflow({ conversation, onBinding }: {
       if (current) setLoading(false)
     })
     return () => { current = false }
-  }, [open, workflowId])
+  }, [conversation.isBot, open, workflowId])
 
   const bound = workflows.find((item) => item.id === workflowId)
   const boundName = bound?.name ?? cachedWorkflow?.name

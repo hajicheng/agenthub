@@ -11,6 +11,8 @@ def capture_snapshot(conn, conversation_id: str) -> dict:
 
 
 def restore_snapshot(conn, conversation_id: str, run_id: str, snapshot: dict) -> dict:
+    conn.execute("DELETE FROM conversation_context_summaries WHERE conversation_id=?", (conversation_id,))
+    conn.execute("DELETE FROM provider_sessions WHERE conversation_id=? AND session_scope_key='conversation'", (conversation_id,))
     removed = {"messages": [], "artifacts": []}
     for table in ("messages", "artifacts"):
         original_ids = {row["id"] for row in snapshot[table]}

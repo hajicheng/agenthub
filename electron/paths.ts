@@ -2,8 +2,8 @@ import { app } from 'electron'
 import path from 'node:path'
 
 /**
- * 在 Electron main 启动早期注入 `AGENTHUB_DATA_DIR`，决定 SQLite DB 与 workspace
- * 文件的位置。后续 `src/db/client.ts` 与 `src/server/conversation-service.ts` 读这个 env。
+ * 在 Electron main 启动早期注入 `AGENTHUB_DATA_DIR`，决定 SQLite DB 等数据的位置。
+ * 无项目会话的目录由后端单独解析。
  *
  * 详见 Spec 12 §5。
  */
@@ -16,7 +16,7 @@ export function setupDataDir(): void {
     // Windows: %APPDATA%\AgentHub\data
     process.env.AGENTHUB_DATA_DIR = path.join(app.getPath('userData'), 'data')
   } else {
-    // electron:dev 走仓库根的 .agenthub-data（与 web 模式共用 DB / workspace）
+    // electron:dev 走仓库根的 .agenthub-data（与 web 模式共用 DB）
     // __dirname = dist-electron/，回到仓库根再拼
     process.env.AGENTHUB_DATA_DIR = path.resolve(__dirname, '..', '.agenthub-data')
   }

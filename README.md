@@ -86,7 +86,7 @@ The Orchestrator receives group messages and is the group's direct responder. It
 ### Workspace, files, and approvals
 
 - Each conversation has a workspace.
-- Sandbox mode stores files under `.agenthub-data/workspaces/<conversationId>`.
+- New conversations without a project use `~/.agenthub/workspaces/<conversationId>`. Set `AGENTHUB_WORKSPACES_DIR` to an absolute path outside Git repositories to change the root. Existing conversations keep their directories.
 - Local mode binds a conversation to a real local project directory.
 - `fs_read`, `fs_write`, and `bash` are constrained to the effective workspace directory.
 - Review mode can require approval before file writes.
@@ -286,7 +286,7 @@ Local data:
 
 ```text
 .agenthub-data/agenthub.db
-.agenthub-data/workspaces/
+~/.agenthub/workspaces/
 ```
 
 Packaged desktop data:

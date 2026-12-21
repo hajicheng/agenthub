@@ -335,6 +335,7 @@ export class WorkflowWsAdapter {
       if (this.sending) await this.sending
       else await this.flush()
     }
+    return this.server
   }
 
   async command(method: string, data: Record<string, unknown>) {

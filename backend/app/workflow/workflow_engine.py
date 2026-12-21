@@ -86,7 +86,8 @@ class WorkflowEngine:
     def start(self, workflow_id: str, token: str, data: dict, *, conversation_id: str | None = None,
               workspace_path: str | None = None, node_id: str | None = None,
               trigger_type: str | None = None, parent_run_id: str | None = None,
-              call_stack: tuple[str, ...] = (), trigger_message: dict | None = None) -> str:
+              call_stack: tuple[str, ...] = (), trigger_message: dict | None = None,
+              bot_member: dict | None = None) -> str:
         new_workspace: Path | None = None
         try:
             with db_tx() as db:
@@ -128,7 +129,7 @@ class WorkflowEngine:
                         title=workflow['name'], bound_path=workspace_path, transaction=db, workflow_id=workflow_id,
                     )
                     conversation_id = conversation['id']
-                    new_workspace = get_workspaces_root() / conversation_id
+                    new_workspace = get_workspaces_root(conversation['workspaceMode']) / conversation_id
                 workspace = get_workspace_for_conversation(conversation_id)
                 if not workspace:
                     raise LookupError('Conversation workspace not found')
@@ -139,6 +140,11 @@ class WorkflowEngine:
                     extra_run['parent_run_id'] = parent_run_id
                 run_id = repo.create_run(db, workflow, conversation_id, get_effective_cwd(workspace), workspace['mode'],
                                          data, token, node_id, **extra_run)
+                if bot_member:
+                    db.execute('UPDATE workflow_runs SET bot_member_json=? WHERE id=?', (json.dumps(bot_member), run_id))
+                elif parent_run_id:
+                    db.execute('''UPDATE workflow_runs SET bot_member_json=(
+                        SELECT bot_member_json FROM workflow_runs WHERE id=?) WHERE id=?''', (parent_run_id, run_id))
         except Exception:
             if new_workspace is not None:
                 try:
@@ -407,14 +413,31 @@ class WorkflowEngine:
                 upstream = [*upstream, stored[f'_loop_prev:{loop_id}']]
         scope = f"wf:{run['id']}:{plan.scopes.get(key, key)}"
         snapshot = {'input': input_data, 'allowTools': node.data.allowTools, 'sessionScopeKey': scope}
+        if run.get('bot_member_json'):
+            snapshot['botMember'] = parse_json(run['bot_member_json'], {})
         changed = lambda: self._notify(run, key)
         try:
-            if node.data.kind == 'agent':
+            if node.data.kind == 'bot':
+                from app.services.bot_groups import execution_identity, resolve_bot
+
+                with db_read() as db:
+                    members = [execution_identity(m) for m in resolve_bot(db, node.data.botId)['members']]
+                prompt = render_prompt(node.data.prompt or '', values, upstream, input_data)
+                snapshot.update(prompt=prompt, botId=node.data.botId)
+                if not self._claim(attempt, snapshot):
+                    return
+                started = now_ms()
+                first = not any(plan.nodes[k].data.kind in ('agent', 'bot') for k in plan.ancestors[key])
+                attachments = input_data.get('attachmentIds', []) if first else []
+                output = await self._execute_bots(run, {**attempt, 'attachmentIds': attachments}, node,
+                                                  prompt, scope, changed, members, input_data)
+                output['durationMs'] = now_ms() - started
+            elif node.data.kind == 'agent':
                 workspace = get_workspace_for_conversation(run['conversation_id'])
                 if not workspace or os.path.realpath(get_effective_cwd(workspace)) != os.path.realpath(run['workspace_path']):
                     raise ValueError('Conversation workspace changed after the workflow started')
                 prompt = render_prompt(node.data.prompt or '', values, upstream, input_data)
-                if not any(plan.nodes[k].data.kind == 'agent' for k in plan.ancestors[key]):
+                if not any(plan.nodes[k].data.kind in ('agent', 'bot') for k in plan.ancestors[key]):
                     attempt = {**attempt, 'attachmentIds': input_data.get('attachmentIds', [])}
                 snapshot['prompt'] = prompt
                 if model_id := (node.data.modelId or '').strip():
@@ -542,8 +565,44 @@ class WorkflowEngine:
                 parent_id = row['parent_workflow_run_id']
         return tuple(reversed(chain))
 
+    async def _execute_bots(self, run, attempt, node, prompt, scope, changed, members, input_data) -> dict:
+        replies, artifacts, usage = [], [], {}
+        lock_key = os.path.normcase(os.path.realpath(run['workspace_path']))
+        for index, member in enumerate(members):
+            workspace = get_workspace_for_conversation(run['conversation_id'])
+            if not workspace or os.path.normcase(os.path.realpath(get_effective_cwd(workspace))) != lock_key:
+                raise ValueError('Conversation workspace changed after the workflow started')
+            peer_text = '\n\n'.join(f"[{r['name']}] {r['text']}" for r in replies)
+            task = prompt + ('\n\n群内已有回复（仅供参考）\n' + peer_text if peer_text else '')
+            if member.get('workflowId'):
+                # A published Bot keeps its own graph. Never hold a worker slot while waiting for a child.
+                child = node.model_copy(update={
+                    'id': f'{node.id}:bot:{index}',
+                    'data': node.data.model_copy(update={'subWorkflowId': member['workflowId'], 'subWorkflowInput': None}),
+                })
+                result = await self._execute_sub_workflow(
+                    run, attempt, child, {}, [],
+                    {**input_data, 'text': task, 'attachmentIds': attempt['attachmentIds']},
+                    changed, attempt['attempt'], bot_member=member)
+            else:
+                member_scope = f"{scope}:bot:{member['id']}"
+                lock = self.workspace_locks.setdefault(lock_key, asyncio.Lock()) if node.data.allowTools else asyncio.Lock()
+                async with lock, self._agent_slot():
+                    repo.switch_agent(attempt['id'], member['agentId'],
+                                      {'sessionScopeKey': member_scope, 'botMember': member})
+                    result = await execute_agent(run, attempt, node, task, member_scope, changed,
+                                                 agent_id=member['agentId'], round_prefix=f'bot{index}')
+            replies.append({'id': member['id'], 'name': member['name'], 'text': result['text']})
+            artifacts.extend(result.get('artifactIds', []))
+            for key, amount in result.get('usage', {}).items():
+                usage[key] = usage.get(key, 0) + amount
+        text = replies[0]['text'] if len(replies) == 1 else '\n\n'.join(
+            f"[{r['name']}] {r['text']}" for r in replies)
+        return {'text': text, 'json': {'members': replies}, 'artifactIds': list(dict.fromkeys(artifacts)), 'usage': usage}
+
     async def _execute_sub_workflow(self, run: dict, attempt: dict, node, values: dict,
-                                    upstream: list[dict], input_data: dict, changed, loop_iter: int) -> dict:
+                                    upstream: list[dict], input_data: dict, changed, loop_iter: int, *,
+                                    bot_member: dict | None = None) -> dict:
         sub_id = (node.data.subWorkflowId or '').strip()
         if not sub_id:
             raise ValueError('Sub-workflow target is empty')
@@ -570,11 +629,12 @@ class WorkflowEngine:
             child_run_id = prior_child['id']
             self.control(sub_id, child_run_id, 'resume', None, None)
         elif prior_child and prior_child['status'] == 'cancelled':
-            child_run_id = self.start(sub_id, f"subwf:{attempt['id']}", child_input,
+            child_run_id = self.start(sub_id, f"subwf:{attempt['id']}:{node.id}", child_input, bot_member=bot_member,
                                       conversation_id=run['conversation_id'],
                                       trigger_type='sub_workflow', parent_run_id=run['id'], call_stack=call_stack)
         else:
             child_run_id = self.start(sub_id, token, child_input, conversation_id=run['conversation_id'],
+                                      bot_member=bot_member,
                                       trigger_type='sub_workflow', parent_run_id=run['id'], call_stack=call_stack)
         try:
             while True:

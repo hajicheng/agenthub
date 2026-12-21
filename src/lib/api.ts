@@ -4,6 +4,7 @@ import type {
   AgentRow,
   AgentRunRow,
   AppSettingsRow,
+  BotProfile,
   ArtifactRow,
   AttachmentRow,
   ConversationRuntimeOverrides,
@@ -133,12 +134,25 @@ export async function fetchConversations(): Promise<ConversationWithMeta[]> {
 }
 
 export type CreateConversationBody = {
+  isBot?: boolean
+  botProfile?: BotProfile
+  botLaunch?: { modelId?: string; reasoningEffort?: string; approvalMode: ApprovalMode }
+  workflowRevision?: number
   title?: string
   boundPath?: string
 } & (
   | { mode: 'single' | 'group'; agentIds: string[]; workflowId?: string | null }
   | { workflowId: string; mode?: never; agentIds?: never }
 )
+
+export async function createBotGroup(body: { title: string; botIds: string[]; defaultBotId: string | null }) {
+  const { conversation } = await json<{ conversation: ConversationWithMeta }>(
+    fetch('/api/conversations/bot-groups', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    }),
+  )
+  return conversation
+}
 
 export async function createConversation(body: CreateConversationBody): Promise<ConversationWithMeta> {
   const { conversation } = await json<{ conversation: ConversationWithMeta }>(
@@ -149,6 +163,19 @@ export async function createConversation(body: CreateConversationBody): Promise<
     }),
   )
   return conversation
+}
+
+export async function switchConversationWorkspace(id: string, boundPath: string | null, confirmed: boolean) {
+  const response = await fetch(`/api/conversations/${encodeURIComponent(id)}/workspace`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ boundPath, confirmed }),
+  })
+  if (!response.ok) {
+    const body = z.object({ error: z.string() }).safeParse(await response.json())
+    throw new Error(body.success ? body.data.error : '切换工作目录失败')
+  }
+  return (await json<{ conversation: ConversationWithMeta }>(response)).conversation
 }
 
 export async function deleteConversation(conversationId: string): Promise<void> {

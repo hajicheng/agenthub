@@ -15,6 +15,13 @@ The SQLite schema MUST persist agents, conversations, messages, artifacts, works
 - **THEN** a workspace row is created or associated
 - **AND** messages and runs can reference the conversation id.
 
+#### Scenario: A conversation starts without a project
+
+- **WHEN** a conversation or standalone workflow starts without a local directory
+- **THEN** it gets a fresh directory under `~/.agenthub/workspaces` or the absolute `AGENTHUB_WORKSPACES_DIR` override
+- **AND** a Git checkout containing the resolved workspace root prevents creation without blocking bound local projects
+- **AND** existing workspace directories keep their persisted paths.
+
 #### Scenario: A sandbox path points to a previous installation
 
 - **WHEN** a persisted sandbox directory is missing at startup

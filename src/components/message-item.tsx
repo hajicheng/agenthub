@@ -10,6 +10,7 @@ import { MessageMentions } from '@/components/markdown'
 import { PartList } from '@/components/message-parts'
 import { QuotedMessage } from '@/components/quoted-message'
 import { AgentAvatar } from '@/components/agent-avatar'
+import { BotAvatar } from '@/components/bots/bot-avatar'
 import { ImageGallery } from '@/components/chat/image-lightbox'
 import { Button } from '@/components/ui/button'
 import {
@@ -103,10 +104,20 @@ function MessageItemImpl({
 
   const isUser = message.role === 'user'
   const mentionAgents = useAppStore((s) => isUser && message.mentionedAgentIds.length ? s.agents : null)
-  const mentions = useMemo(() => mentionAgents
-    ? message.mentionedAgentIds.map((id) => mentionAgents[id]).filter(Boolean)
-    : [], [mentionAgents, message.mentionedAgentIds])
-  const name = isUser ? '我' : message.role === 'system' ? '系统' : agent?.name ?? 'Unknown'
+  const botGroup = useAppStore(s => s.conversations[message.conversationId]?.botGroup)
+  const mentions = useMemo(() => {
+    if (!mentionAgents) return []
+    if (botGroup) return [...botGroup.members.filter(m => message.mentionedAgentIds.includes(m.id)),
+      { id: 'everyone', name: 'everyone' }, { id: 'everyone', name: '所有人' }]
+    return message.mentionedAgentIds.map(id => mentionAgents[id]).filter(Boolean)
+  }, [mentionAgents, botGroup, message.mentionedAgentIds])
+  const bot = useAppStore((s) => {
+    const conversation = s.conversations[message.conversationId]
+    return conversation?.isBot && !conversation.workflowId && conversation.mode === 'single'
+      && message.agentId === conversation.agentIds[0] ? conversation : null
+  })
+  const member = botGroup?.members.find(m => m.id === message.botId)
+  const name = isUser ? '我' : message.role === 'system' ? '系统' : message.botName ?? bot?.title ?? agent?.name ?? 'Unknown'
   const showWithdrawAndEdit = isUser && isLatestUser
   const showRegenerate = !isUser && isLatestAgent && message.status !== 'streaming'
 
@@ -219,19 +230,22 @@ function MessageItemImpl({
       <div className={cn('flex min-w-0 flex-col gap-1', isUser && 'items-end')}>
         {isUser || groupedWithPrev ? <span className="sr-only">{name}</span> : (
           <div className="mb-1 flex items-center gap-1.5 text-xs text-muted-foreground">
-            {agent && group ? <>
+            {agent && group && (!message.botId || member) ? <>
               <button type="button" title={'提及 ' + name} className="flex items-center gap-1.5 font-medium text-foreground"
                 onClick={e => e.currentTarget.closest('main')?.querySelector('[data-testid="composer-input"]')
-                  ?.dispatchEvent(new CustomEvent('chat-mention', { detail: { id: agent.id, name } }))}>
-                <AgentAvatar agent={agent} size="xs" className="size-[22px]" />{name}
+                  ?.dispatchEvent(new CustomEvent('chat-mention', { detail: { id: member?.id ?? agent.id, name } }))}>
+                {member ? <BotAvatar avatar={member.avatar} className="size-[22px] rounded-md" />
+                  : <AgentAvatar agent={agent} size="xs" className="size-[22px]" />}{name}
               </button>
-              {agent.isOrchestrator && <span className="rounded bg-primary/10 px-1 text-primary">主控</span>}
+              {!member && agent.isOrchestrator && <span className="rounded bg-primary/10 px-1 text-primary">主控</span>}
               <AgentInfoPopover agent={agent} infoOnly />
-              <span className="min-w-0 truncate">{agent.description}</span>
+              <span className="min-w-0 truncate">{member?.purpose || agent.description}</span>
             </> : <>
-              {agent && <AgentInfoPopover agent={agent} size="xs" avatarClassName="size-5" />}
+              {bot ? <BotAvatar avatar={bot.botProfile?.avatar} className="size-5 rounded-md" />
+                : agent && <AgentInfoPopover agent={agent} size="xs" avatarClassName="size-5" />}
               <span className="font-medium text-foreground/85">{name}</span>
-              <span className="truncate">{agent?.modelId}</span>
+              {bot && agent && <AgentInfoPopover agent={agent} infoOnly />}
+              <span className="truncate">{(agent && bot?.runtimeOverrides?.agents?.[agent.id]?.modelId) ?? agent?.modelId}</span>
             </>}
           </div>
         )}

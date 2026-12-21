@@ -145,6 +145,7 @@ function MessageInputImpl({ conversationId, workflowName }: ComposerProps) {
   const [clearHistoryOpen, setClearHistoryOpen] = useState(false)
   const [clearingHistory, setClearingHistory] = useState(false)
   const [exporting, setExporting] = useState(false)
+  const [switchingWorkspace, setSwitchingWorkspace] = useState(false)
   const [sending, setSending] = useState(false)
   const [sendError, setSendError] = useState<string | null>(null)
   const [aborting, setAborting] = useState(false)
@@ -218,22 +219,32 @@ function MessageInputImpl({ conversationId, workflowName }: ComposerProps) {
     return (usageTotal.lastInputTokens / maxCtx) * 100
   }, [agents, conversation, usageTotal.lastInputTokens])
 
+  const botGroup = conversation?.botGroup
+  const mentionCandidates = useMemo(() => {
+    if (!botGroup) return Object.values(agents)
+    const members = botGroup.members.map(m => ({
+      ...agents[m.agentId], id: m.id, name: m.name, description: m.purpose || '群成员',
+    }))
+    return [{ ...members[0], id: 'everyone', name: 'everyone', description: '所有成员' }, ...members]
+  }, [agents, botGroup])
+  const memberIds = useMemo(() => botGroup ? mentionCandidates.map(a => a.id) : conversation?.agentIds,
+    [botGroup, mentionCandidates, conversation?.agentIds])
   const options = useMemo(() => mentionTrigger && !planReview
-    ? mentionOptions(Object.values(agents), conversation?.agentIds ?? [], mentionTrigger.query)
-    : [], [agents, conversation?.agentIds, mentionTrigger, planReview])
+    ? mentionOptions(mentionCandidates, memberIds ?? [], mentionTrigger.query)
+    : [], [mentionCandidates, memberIds, mentionTrigger, planReview])
 
   const explicitCommand = !pending.length && !replyTargetId && !pendingQuote
     && /^\/(?:workflow(?:\s|$)|deploy(?:\s+art_[0-9a-z]+)?$)/i.test(content.trim())
 
   const mentionedAgentIds = useMemo(() => {
-    if (explicitCommand || planReview || !content.includes('@')) return []
+    if (botGroup || explicitCommand || planReview || !content.includes('@')) return []
     const matches = findMentions(content, Object.values(agents), conversation?.agentIds, selectedMentions)
     return [...new Set(matches.map(({ agent }) => agent.id))]
-  }, [agents, content, conversation?.agentIds, explicitCommand, planReview, selectedMentions])
+  }, [agents, botGroup, content, conversation?.agentIds, explicitCommand, planReview, selectedMentions])
 
   const target = agents[mentionedAgentIds[0]]
   const wrongAgent = !!target && isRunning && activeRun?.agentId !== target.id
-  const blocked = target ? wrongAgent : workflowMode && (!!activeWorkflow || isRunning)
+  const blocked = botGroup ? isRunning || !!activeWorkflow : target ? wrongAgent : workflowMode && (!!activeWorkflow || isRunning)
 
   const restore = useCallback(async (items: QueuedRunInput[]) => {
     items = items.filter((item) => !restoredIds.current.has(item.id))
@@ -589,7 +600,7 @@ function MessageInputImpl({ conversationId, workflowName }: ComposerProps) {
   }
 
   const submit = async () => {
-    if (stopping || blocked) return
+    if (stopping || blocked || switchingWorkspace) return
     const text = content.trim()
     const hasAttachments = pending.length > 0
 
@@ -735,7 +746,7 @@ function MessageInputImpl({ conversationId, workflowName }: ComposerProps) {
     }
   }
 
-  const canSubmit = !blocked && (Boolean(content.trim()) || pending.length > 0) && !sending && uploading.length === 0
+  const canSubmit = !switchingWorkspace && !blocked && (Boolean(content.trim()) || pending.length > 0) && !sending && uploading.length === 0
 
   return (
     <div className="relative shrink-0">
@@ -759,7 +770,7 @@ function MessageInputImpl({ conversationId, workflowName }: ComposerProps) {
         onStartResize={(event) => startResize(event, textareaRef.current?.offsetHeight ?? 44)}
         onResetResize={resetHeight}
       >
-        <MentionMenu options={options} highlightedIndex={mentionIndex} onHighlight={setMentionIndex} onSelect={selectMention} />
+        <MentionMenu botGroup={botGroup} options={options} highlightedIndex={mentionIndex} onHighlight={setMentionIndex} onSelect={selectMention} />
         <SlashCommandMenu
           commands={slashTrigger ? filteredSlashCommands : []}
           highlightedIndex={slashHighlight}
@@ -818,7 +829,8 @@ function MessageInputImpl({ conversationId, workflowName }: ComposerProps) {
           onSelect={handleSelect}
           onKeyDown={handleKeyDown}
           placeholder={
-            workflowMode
+            botGroup ? blocked ? '成员正在回复，请等待完成或先停止…' : '发送到群聊，输入 @ 指定回复成员…'
+              : workflowMode
               ? activeWorkflow
                 ? `编排「${workflowLabel}」正在运行中，可停止后重试或切回普通对话`
                 : isRunning
@@ -851,6 +863,8 @@ function MessageInputImpl({ conversationId, workflowName }: ComposerProps) {
         />
 
         <ComposerFooterBar
+          workspaceBusy={switchingWorkspace || Boolean(activeWorkflow) || uploading.length > 0}
+          onSwitchingWorkspace={setSwitchingWorkspace}
           conversation={conversation}
           sending={sending}
           planReviewActive={Boolean(planReview)}
@@ -879,7 +893,7 @@ function MessageInputImpl({ conversationId, workflowName }: ComposerProps) {
             }
           }}
           mentionedAgent={target}
-          showQueueModeControl={Boolean(!workflowMode && activeRun && protectedRun && !planReview)}
+          showQueueModeControl={Boolean(!botGroup && !workflowMode && activeRun && protectedRun && !planReview)}
           queueMode={queueMode}
           onQueueModeChange={setQueueMode}
           onPolicyError={setSendError}

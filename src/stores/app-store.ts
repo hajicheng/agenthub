@@ -24,7 +24,7 @@ import type {
 
 enableMapSet()
 
-export type SidebarMode = 'conversations' | 'artifacts' | 'agents' | 'orchestration' | 'skills' | 'analytics'
+export type SidebarMode = 'bots' | 'conversations' | 'artifacts' | 'agents' | 'orchestration' | 'skills' | 'analytics'
 
 export interface DispatchState {
   conversationId: string
@@ -110,6 +110,7 @@ interface AppState {
 
   // ─── 侧边栏导航模式 ──
   sidebarMode: SidebarMode
+  lastChat: Partial<Record<'conversations' | 'bots', string>>
 
   // ─── 桌面端中栏收起状态 ──
   sidebarCollapsed: boolean
@@ -231,6 +232,7 @@ export const useAppStore = create<AppState>()(
     unreadByConv: {},
     usageVersionByConv: {},
     sidebarMode: 'conversations',
+    lastChat: {},
     sidebarCollapsed: false,
     mobileSidebarOpen: false,
     pendingQuoteForInput: null,
@@ -245,6 +247,17 @@ export const useAppStore = create<AppState>()(
 
     setSidebarMode: (mode) =>
       set((s) => {
+        const current = s.activeConversationId ? s.conversations[s.activeConversationId] : null
+        if (current) s.lastChat[current.isBot ? 'bots' : 'conversations'] = current.id
+        if (mode === 'bots' || mode === 'conversations') {
+          const previous = s.lastChat[mode]
+          const match = previous && s.conversations[previous]
+          const next = match && !match.archived ? match : Object.values(s.conversations)
+            .filter((c) => !!c.isBot === (mode === 'bots') && !c.archived)
+            .sort((a, b) => b.updatedAt - a.updatedAt)[0]
+          s.activeConversationId = next?.id ?? null
+          if (next) delete s.unreadByConv[next.id]
+        }
         s.sidebarMode = mode
       }),
 
@@ -297,6 +310,11 @@ export const useAppStore = create<AppState>()(
 
     upsertConversation: (conv) =>
       set((s) => {
+        const previous = s.conversations[conv.id]
+        if (previous && previous.workspaceBoundPath !== conv.workspaceBoundPath) {
+          delete s.openFilesByConv[conv.id]
+          s.activeTabByConv[conv.id] = 'chat'
+        }
         s.conversations[conv.id] = conv
       }),
 
@@ -372,6 +390,9 @@ export const useAppStore = create<AppState>()(
 
     setActiveConversation: (id) =>
       set((s) => {
+        if (id && s.conversations[id] && (s.sidebarMode === 'conversations' || s.sidebarMode === 'bots')) {
+          s.sidebarMode = s.conversations[id].isBot ? 'bots' : 'conversations'
+        }
         s.activeConversationId = id
         // 切到该会话即视为已读
         if (id) delete s.unreadByConv[id]
@@ -848,6 +869,8 @@ function applyEventDraft(s: AppState, event: StreamEvent): void {
               conversationId: event.conversationId,
               role: 'agent',
               agentId: event.agentId,
+              botId: event.botId,
+              botName: event.botName,
               parts: [],
               status: 'streaming',
               parentMessageId: null,

@@ -68,7 +68,8 @@ async def control(conversation_id: str, agent_id: str, action: Literal["compact"
             raise HTTPException(404, "Session not found")
     inp = SimpleNamespace(conversation_id=conversation_id, agent_id=agent_id, run_id="control_" + uuid4().hex,
                           workspace_path=get_effective_cwd(ws), model_id=agent.get("modelId"),
-                          provider_options=agent.get("providerOptions", {}))
+                          provider_options=agent.get("providerOptions", {}), session_scope_key="conversation",
+                          prompt="", attachments=[], history=[])
     target = body.targetTurnId if body else None
     try:
         async with external_sessions.lease(agent, inp, asyncio.Event()) as session:

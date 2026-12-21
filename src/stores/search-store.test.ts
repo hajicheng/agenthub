@@ -54,7 +54,14 @@ describe('useSearchStore', () => {
     expect(state.total).toBe(1)
   })
 
-  it('runSearch uses fallback=like when query has < 3 Chinese chars', async () => {
+  it('uses the trigram index for Latin keywords', async () => {
+    const { searchMessagesApi } = await import('@/lib/api')
+    useSearchStore.setState({ query: 'SQLite' })
+    await useSearchStore.getState().runSearch()
+    expect(searchMessagesApi).toHaveBeenCalledWith('SQLite', expect.objectContaining({ fallback: undefined }))
+  })
+
+  it('runSearch uses fallback=like for short queries', async () => {
     const { searchMessagesApi } = await import('@/lib/api')
     useSearchStore.getState().setQuery('模型')
     await new Promise((r) => setTimeout(r, 250))

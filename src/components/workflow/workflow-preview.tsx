@@ -1,7 +1,7 @@
 'use client'
 
 import { Fragment } from 'react'
-import { ArrowRight, Workflow } from 'lucide-react'
+import { ArrowRight, Bot, Workflow } from 'lucide-react'
 
 import { AgentAvatar } from '@/components/agent-avatar'
 import type { AgentRow } from '@/db/schema'
@@ -18,7 +18,7 @@ export function WorkflowPreview({ workflow, workflows, agents, catalog }: {
   catalog: WorkflowExternalAgent[]
 }) {
   const stages = workflowPreviewStages(workflow)
-  if (!stages.length) return <p className="text-xs text-muted-foreground">此工作流尚未添加 Agent 节点。</p>
+  if (!stages.length) return <p className="text-xs text-muted-foreground">此工作流尚未添加 Agent 或 Bot 节点。</p>
   return <div aria-label="工作流链路" className="flex max-h-32 flex-wrap items-center gap-1.5 overflow-auto py-0.5">
     {stages.map((stage, index) => <Fragment key={stage[0].id}>
       {index > 0 && <ArrowRight aria-hidden className="size-3 shrink-0 text-muted-foreground" />}
@@ -40,7 +40,7 @@ export function WorkflowPreview({ workflow, workflows, agents, catalog }: {
             : agent?.name ?? entry?.name ?? data.title
           return <li key={id} title={data.title}
             className="inline-flex min-w-0 items-center gap-1.5 rounded-full border bg-muted/40 px-2 py-1 text-xs">
-            {isChild ? <Workflow aria-hidden className="size-3.5 text-muted-foreground" />
+            {data.kind === 'bot' ? <Bot className="size-3.5" /> : isChild ? <Workflow aria-hidden className="size-3.5 text-muted-foreground" />
               : supportsProviderLogo(driverKind) ? <ProviderLogo driverKind={driverKind}
                 acpAgentId={entry?.acpAgentId} accentColor={entry?.accentColor} size={14} forceDark={false} />
               : agent ? <AgentAvatar agent={agent} size="sm" />

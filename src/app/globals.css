@@ -71,9 +71,15 @@
     backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
   }
 }
-.topbar-scroll-fade [data-slot="scroll-area-viewport"] {
-  -webkit-mask-image: linear-gradient(transparent, black 20px);
-  mask-image: linear-gradient(transparent, black 20px);
+/* Keep the fade off the scrolling layer. A composited mask can black out
+   the entire message viewport on Windows Electron. */
+.topbar-scroll-fade::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 20px;
+  pointer-events: none;
+  background: linear-gradient(var(--background), transparent);
 }
 :where(svg.lucide[stroke-width="2"]) { stroke-width: 1.75; }
 .accordion-expand { display: grid; grid-template-rows: 0fr; }

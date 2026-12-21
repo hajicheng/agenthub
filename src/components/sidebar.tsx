@@ -1,9 +1,11 @@
 'use client'
 
-import { Archive, ArchiveRestore, BarChart3, Bot, ChevronDown, ChevronRight, Layers, MessageSquare, PanelLeftClose, Pin, PinOff, Plus, Search, Settings as SettingsIcon, Sparkles, Trash2, Workflow } from 'lucide-react'
+import { Archive, ArchiveRestore, BarChart3, Bot, BotMessageSquare, ChevronDown, ChevronRight, Layers, MessageSquare, PanelLeftClose, Pin, PinOff, Plus, Search, Settings as SettingsIcon, Sparkles, Trash2, Workflow } from 'lucide-react'
 import dynamic from 'next/dynamic'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
+import { BotGroupDialog, GroupAvatar } from '@/components/bots/bot-group'
+import { BotAvatar } from '@/components/bots/bot-avatar'
 import { AgentAvatar } from '@/components/agent-avatar'
 import { providerIcon } from '@/components/workflow/provider-logo'
 import { ThemeToggle } from '@/components/theme-toggle'
@@ -42,6 +44,8 @@ const ArtifactLibrary = dynamic(
   () => import('@/components/artifact-library').then((m) => m.ArtifactLibrary),
   { ssr: false },
 )
+const BotCreateDialog = dynamic(() => import('@/components/bots/bot-create-dialog').then((m) => m.BotCreateDialog))
+
 const NewConversationDialog = dynamic(
   () => import('@/components/new-conversation-dialog').then((m) => m.NewConversationDialog),
   { ssr: false },
@@ -72,6 +76,8 @@ export function Sidebar() {
   const setCollapsed = useAppStore((s) => s.setSidebarCollapsed)
   const openSearch = useSearchStore((s) => s.openSearch)
   const [dialogOpen, setDialogOpen] = useState(false)
+  const [groupOpen, setGroupOpen] = useState(false)
+  const [botDialogOpen, setBotDialogOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null)
   const [deleting, setDeleting] = useState(false)
@@ -79,12 +85,12 @@ export function Sidebar() {
   const [showRecent, setShowRecent] = useState(true)
   const [showArchived, setShowArchived] = useState(false)
 
-  const hasMiddlePanel = mode === 'conversations' || mode === 'artifacts' || mode === 'agents'
+  const hasMiddlePanel = mode === 'bots' || mode === 'conversations' || mode === 'artifacts' || mode === 'agents'
   const showMiddlePanel = hasMiddlePanel && !collapsed
 
   const handleSelectMode = (nextMode: Mode) => {
     const nextHasPanel =
-      nextMode === 'conversations' || nextMode === 'artifacts' || nextMode === 'agents'
+      nextMode === 'bots' || nextMode === 'conversations' || nextMode === 'artifacts' || nextMode === 'agents'
     if (nextHasPanel) {
       if (mode === nextMode) {
         setCollapsed(!collapsed)
@@ -98,12 +104,15 @@ export function Sidebar() {
   }
 
   const activeConversations = useMemo(
-    () => conversations.filter((c) => !c.archived),
+    () => conversations.filter((c) => !c.archived && !c.isBot),
     [conversations],
   )
+  const bots = conversations.filter((c) => c.isBot && !c.archived)
+  const individuals = bots.filter(c => !c.botGroup)
+  const groups = bots.filter(c => c.botGroup)
   const archivedConversations = useMemo(
-    () => conversations.filter((c) => c.archived),
-    [conversations],
+    () => conversations.filter((c) => c.archived && !!c.isBot === (mode === 'bots')),
+    [conversations, mode],
   )
 
   const handleTogglePin = async (convId: string) => {
@@ -204,6 +213,28 @@ export function Sidebar() {
 
   const deleteTarget = deleteTargetId ? conversations.find((c) => c.id === deleteTargetId) : null
 
+  function renderConversation(c: ConversationRow) {
+    return (
+      <ConversationItem
+        key={c.id}
+        conversation={c}
+        firstAgent={c.agentIds[0] ? agents[c.agentIds[0]] : null}
+        isActive={activeId === c.id}
+        isRenaming={renamingId === c.id}
+        isArchived={c.archived}
+        onActivate={() => {
+          setActive(c.id)
+          setMobileSidebarOpen(false)
+        }}
+        onTogglePin={() => void handleTogglePin(c.id)}
+        onToggleArchive={() => void handleToggleArchive(c.id)}
+        onStartRename={() => setRenamingId(c.id)}
+        onFinishRename={(next) => void finishRename(c.id, c.title, next)}
+        onRequestDelete={() => setDeleteTargetId(c.id)}
+      />
+    )
+  }
+
   const confirmDelete = async () => {
     if (!deleteTargetId) return
     setDeleting(true)
@@ -257,6 +288,12 @@ export function Sidebar() {
               onClick={() => handleSelectMode('conversations')}
               icon={<MessageSquare className="size-[18px]" />}
               label="对话"
+            />
+            <RailButton
+              active={mode === 'bots'}
+              onClick={() => handleSelectMode('bots')}
+              icon={<BotMessageSquare className="size-[18px]" />}
+              label="Bots"
             />
             <RailButton
               active={mode === 'orchestration'}
@@ -325,14 +362,14 @@ export function Sidebar() {
                   </span>
                 </Button>
                 <span className="truncate text-sm font-medium text-sidebar-foreground select-none">
-                  {mode === 'conversations' ? 'AgentHub' : mode === 'artifacts' ? '产物库' : 'Agents'}
+                  {mode === 'conversations' ? 'AgentHub' : mode === 'bots' ? 'Bots' : mode === 'artifacts' ? '产物库' : 'Agents'}
                 </span>
               </div>
             </div>
 
             {/* 中栏内容区（白色圆角卡片左半区） */}
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden border-r border-border/80 bg-background md:mb-2 md:rounded-l-xl md:border-y md:border-l">
-              {mode === 'conversations' ? (
+              {mode === 'conversations' || mode === 'bots' ? (
                 <>
                   {/* 搜索触发条 + 新建对话按钮 */}
                   <div className="flex shrink-0 items-center gap-1.5 px-3 pt-3 pb-1.5">
@@ -346,7 +383,7 @@ export function Sidebar() {
                       <Search className="size-3.5 shrink-0" />
                       <span className="truncate">搜索</span>
                     </button>
-                    <Button
+                    {mode === 'conversations' && <Button
                       size="icon-sm"
                       variant="ghost"
                       className="size-8 shrink-0 rounded-lg text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground"
@@ -355,11 +392,19 @@ export function Sidebar() {
                       aria-label="新建对话"
                     >
                       <Plus className="size-4" />
-                    </Button>
+                    </Button>}
                   </div>
 
                   {/* 会话列表 */}
                   <ScrollArea className="min-h-0 flex-1">
+                    {mode === 'bots' ? <>
+                      <BotsSection count={individuals.length} onCreate={() => setBotDialogOpen(true)}>
+                        {individuals.map(renderConversation)}
+                      </BotsSection>
+                      <BotsSection group count={groups.length} onCreate={() => setGroupOpen(true)}>
+                        {groups.map(renderConversation)}
+                      </BotsSection>
+                    </> : (
                     <div className="px-2 py-1.5">
                       <button
                         type="button"
@@ -381,33 +426,11 @@ export function Sidebar() {
                               没有会话
                             </div>
                           ) : (
-                            activeConversations.map((c) => {
-                              const firstAgent = c.agentIds[0] ? agents[c.agentIds[0]] : null
-                              const isActive = activeId === c.id
-
-                              return (
-                                <ConversationItem
-                                  key={c.id}
-                                  conversation={c}
-                                  firstAgent={firstAgent}
-                                  isActive={isActive}
-                                  isRenaming={renamingId === c.id}
-                                  onActivate={() => {
-                                    setActive(c.id)
-                                    setMobileSidebarOpen(false)
-                                  }}
-                                  onTogglePin={() => void handleTogglePin(c.id)}
-                                  onToggleArchive={() => void handleToggleArchive(c.id)}
-                                  onStartRename={() => setRenamingId(c.id)}
-                                  onFinishRename={(next) => void finishRename(c.id, c.title, next)}
-                                  onRequestDelete={() => setDeleteTargetId(c.id)}
-                                />
-                              )
-                            })
+                            activeConversations.map(renderConversation)
                           )}
                         </div>
                       )}
-                    </div>
+                    </div>)}
 
                     {/* 已归档区：可折叠，展开后每项可取消归档 */}
                     {archivedConversations.length > 0 && (
@@ -428,28 +451,7 @@ export function Sidebar() {
                         </button>
                         {showArchived && (
                           <div className="mt-1 space-y-1">
-                            {archivedConversations.map((c) => {
-                              const firstAgent = c.agentIds[0] ? agents[c.agentIds[0]] : null
-                              return (
-                                <ConversationItem
-                                  key={c.id}
-                                  conversation={c}
-                                  firstAgent={firstAgent}
-                                  isActive={activeId === c.id}
-                                  isRenaming={renamingId === c.id}
-                                  isArchived
-                                  onActivate={() => {
-                                    setActive(c.id)
-                                    setMobileSidebarOpen(false)
-                                  }}
-                                  onTogglePin={() => void handleTogglePin(c.id)}
-                                  onToggleArchive={() => void handleToggleArchive(c.id)}
-                                  onStartRename={() => setRenamingId(c.id)}
-                                  onFinishRename={(next) => void finishRename(c.id, c.title, next)}
-                                  onRequestDelete={() => setDeleteTargetId(c.id)}
-                                />
-                              )
-                            })}
+                            {archivedConversations.map(renderConversation)}
                           </div>
                         )}
                       </div>
@@ -466,6 +468,8 @@ export function Sidebar() {
         )}
 
         {dialogOpen && <NewConversationDialog open={dialogOpen} onOpenChange={setDialogOpen} />}
+        {groupOpen && <BotGroupDialog bots={individuals} close={() => setGroupOpen(false)} />}
+        {botDialogOpen && <BotCreateDialog onOpenChange={setBotDialogOpen} />}
         {settingsOpen && <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />}
 
         {!!deleteTargetId && (
@@ -495,6 +499,30 @@ export function Sidebar() {
         )}
       </aside>
     </>
+  )
+}
+
+function BotsSection({ count, onCreate, children, group }: { group?: boolean; count: number; onCreate: () => void; children: ReactNode }) {
+  const [showBots, setShowBots] = useState(true)
+  return (
+    <section aria-label={group ? 'Bot 群聊' : 'Bots'} className="mx-2 border-b border-border/60 pb-1.5 pt-1">
+      <div className="flex items-center">
+        <button type="button" aria-expanded={showBots} onClick={() => setShowBots((v) => !v)}
+          className="flex flex-1 items-center gap-1 px-1.5 py-1 text-[11px] font-medium text-muted-foreground hover:text-foreground">
+          {showBots ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
+          {group ? '群聊' : 'Bots'} <span className="ml-0.5 tabular-nums opacity-70">{count}</span>
+        </button>
+        <Button size="icon-sm" variant="ghost" className="size-7 text-muted-foreground"
+          aria-label={group ? '新建 Bot 群聊' : '新建 Bot'} title={group ? '新建 Bot 群聊' : '新建 Bot'} onClick={() => { setShowBots(true); onCreate() }}>
+          <Plus className="size-3.5" />
+        </Button>
+      </div>
+      {showBots && (count ? <div className="space-y-1">{children}</div> :
+        <button type="button" onClick={() => onCreate()}
+          className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground">
+          <Bot className="size-4" /> {group ? '创建群聊' : '创建第一个 Bot'}
+        </button>)}
+    </section>
   )
 }
 
@@ -547,7 +575,9 @@ function ConversationItem({
         disabled={isRenaming}
       >
         <div className="relative">
-          {firstAgent ? (
+          {conversation.botGroup ? <GroupAvatar group={conversation.botGroup} /> : conversation.isBot ? (
+            <BotAvatar avatar={conversation.botProfile?.avatar} className="size-8 rounded-xl" />
+          ) : firstAgent ? (
             <AgentAvatar agent={firstAgent} size="sm" />
           ) : (
             <Avatar className="size-7 shrink-0">
@@ -576,7 +606,9 @@ function ConversationItem({
             </div>
           )}
           <div className="truncate text-[11px] leading-3.5 text-muted-foreground">
-            {conversation.mode === 'single' ? '单聊' : '群聊'} · {conversation.agentIds.length} 位 Agent
+            {conversation.botGroup ? conversation.botGroup.members.map(m => m.name).join('、') : conversation.isBot
+              ? conversation.botProfile?.purpose || (conversation.workflowId ? '编排 Bot' : `Bot · ${firstAgent?.name ?? 'Agent'}`)
+              : `${conversation.mode === 'single' ? '单聊' : '群聊'} · ${conversation.agentIds.length} 位 Agent`}
           </div>
         </div>
       </button>

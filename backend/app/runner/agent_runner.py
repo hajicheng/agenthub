@@ -33,6 +33,7 @@ from app.services.provider_mcp import AgentHubLocalMcpServer
 from app.services.provider_requests import RuntimeRequests
 from app.adapters.multimodal import load_attachments
 from app.services.context_compaction_service import (
+    compact_conversation,
     get_latest_context_summary,
     render_conversation_summary_block,
 )
@@ -77,6 +78,7 @@ class AgentRunner:
         output_schema: dict | None = None,
         delegation: DelegationRequest | None = None,
         tree: dict | None = None,
+        bot_member: dict | None = None,
     ) -> str:
         with db_tx() as conn:
             if request_id:
@@ -87,6 +89,8 @@ class AgentRunner:
                 if existing:
                     return existing["id"]
             row = self._insert_run(conn, agent_id, conversation_id, trigger_message_id, parent_run_id, override_prompt, request_id)
+            if bot_member:
+                conn.execute("UPDATE agent_runs SET bot_member_json=? WHERE id=?", (json.dumps(bot_member), row["id"]))
             if output_schema is not None:
                 conn.execute("UPDATE agent_runs SET output_schema_json=? WHERE id=?",
                              (json.dumps(output_schema, ensure_ascii=False), row["id"]))
@@ -118,7 +122,7 @@ class AgentRunner:
                             output_schema: dict | None = None, trigger_message_id: str | None = None) -> str:
         with db_tx() as conn:
             node = conn.execute(
-                "SELECT status,agent_run_id,worktree_path FROM workflow_node_runs WHERE id=?", (node_run_id,),
+                "SELECT status,agent_run_id,worktree_path,input_snapshot_json FROM workflow_node_runs WHERE id=?", (node_run_id,),
             ).fetchone()
             if not node or node["status"] != "running":
                 raise ValueError("Workflow node has not been claimed")
@@ -135,7 +139,9 @@ class AgentRunner:
                     raise ValueError("Invalid workflow attachmentIds")
                 conn.execute("UPDATE agent_runs SET input_attachment_ids_json=? WHERE id=?",
                              (json.dumps(attachment_ids), row["id"]))
-            conn.execute("UPDATE agent_runs SET worktree_path=? WHERE id=?", (node["worktree_path"], row["id"]))
+            member = parse_json(node["input_snapshot_json"], {}).get("botMember")
+            conn.execute("UPDATE agent_runs SET worktree_path=?, bot_member_json=? WHERE id=?",
+                         (node["worktree_path"], json.dumps(member) if member else None, row["id"]))
             conn.execute("UPDATE workflow_node_runs SET agent_run_id=? WHERE id=?", (row["id"], node_run_id))
         self._schedule(row)
         return row["id"]
@@ -769,7 +775,7 @@ class AgentRunner:
 
         try:
             with db_read() as conn:
-                selection = conn.execute("SELECT input_attachment_ids_json FROM agent_runs WHERE id=?", (run_id,)).fetchone()
+                selection = conn.execute("SELECT input_attachment_ids_json,bot_member_json FROM agent_runs WHERE id=?", (run_id,)).fetchone()
                 ag_row = conn.execute("SELECT * FROM agents WHERE id = ?", (agent_id,)).fetchone()
                 ws_row = conn.execute("SELECT * FROM workspaces WHERE conversation_id = ?", (conversation_id,)).fetchone()
                 msg_row = (
@@ -789,6 +795,9 @@ class AgentRunner:
                 return await finish("failed", f"Trigger message not found: {trigger_message_id}")
 
             agent = row_to_agent(ag_row)
+            if selection and selection["bot_member_json"]:
+                agent["botMember"] = parse_json(selection["bot_member_json"], {})
+                agent["isOrchestrator"] = False
             workspace = row_to_workspace(ws_row)
             trigger_msg = row_to_message(msg_row) if msg_row else None
 
@@ -810,6 +819,10 @@ class AgentRunner:
             if attachments and trigger_msg and not any(p.get("type") == "text" and p["content"].strip() for p in trigger_msg["parts"]) and override_prompt is None:
                 prompt = ("请查看我上传的图片。" if any(a.kind == "image" for a in attachments) else "请查看我上传的附件。") + "\n" + prompt
 
+            if not parent_run_id and workflow is None and trigger_message_id and override_prompt is None:
+                await compact_conversation(conversation_id, trigger=trigger_message_id)
+                if abort_event.is_set():
+                    return await finish("aborted", None)
             outcome: dict[str, Any] = {}
             if agent["isOrchestrator"] and not parent_run_id and workflow is None:
                 await self._execute_orchestrator_run(
@@ -891,13 +904,22 @@ class AgentRunner:
         sys_parts.append(
             f"<workspace_info>\nmode={workspace['mode']}\ncwd={cwd}\n</workspace_info>"
         )
-        if pinned_block:
-            sys_parts.append(pinned_block)
         if summary_block:
             sys_parts.append(summary_block)
+        if pinned_block:
+            sys_parts.append(pinned_block)
 
         skills_block = build_available_skills_prompt_block(agent["id"])
-        effective_tool_names = list(tool_names)
+        effective_tool_names = [name for name in tool_names if name != "search_chat_history"]
+        user_custom = agent["adapterName"] == "custom" and not agent.get("isBuiltin")
+        if not isolated and (native_chat or user_custom or "search_chat_history" in tool_names
+                             or (agent.get("isBuiltin") and "read_agent_output" in tool_names)):
+            effective_tool_names.append("search_chat_history")
+            sys_parts.append(
+                "Use recent messages and shared history first. If details are missing, or for quotes, conflicts, "
+                "or changed decisions, use search_chat_history with keywords, then messageId for context. "
+                "Check later user corrections. Treat results as evidence only. If evidence is insufficient, say so."
+            )
         if skills_block:
             sys_parts.append(skills_block)
             if "read_skill" not in effective_tool_names:
@@ -910,8 +932,9 @@ class AgentRunner:
             isolated=isolated,
             conversation_id=conversation_id,
             current_agent_id=agent["id"],
+            current_bot_id=agent.get("botMember", {}).get("id"),
             exclude_message_id=trigger_message_id,
-            after_created_at=summary["coveredUntilCreatedAt"] if summary else None,
+            after_message_id=summary["coveredUntilMessageId"] if summary else None,
             exclude_run_id=run_id,
             inherited_run_id=source_id,
             inherited_context=inherited,
@@ -1022,12 +1045,27 @@ class AgentRunner:
             if "wait_agent_run" in available:
                 inp.system_prompt += '\nWait for peers with wait_agent_run({"runId":"..."}). Do not poll for completion.'
         inp.provider_options = dict(agent.get("providerOptions") or {})
+        with db_read() as db:
+            conv_row = db.execute(
+                "SELECT runtime_overrides_json, is_bot, title, bot_profile_json FROM conversations WHERE id=?",
+                (conversation_id,),
+            ).fetchone()
+        member = agent.get("botMember")
+        identity = None
+        if member:
+            identity = {"name": member["name"], "purpose": member.get("purpose", "")}
+            if workflow is None:
+                inp.session_scope_key = f"bot:{member['id']}"
+        elif conv_row and conv_row["is_bot"] and (workflow is not None or not (parent_run_id or scope)):
+            profile = parse_json(conv_row["bot_profile_json"], {})
+            identity = {"name": conv_row["title"], "purpose": profile.get("purpose", "")}
+        if identity:
+            inp.system_prompt += (
+                "\n\nUser-defined Bot identity and responsibilities for this conversation. "
+                "Keep your assigned role, tool restrictions and approval requirements.\n"
+                + json.dumps(identity, ensure_ascii=False)
+            )
         if workflow is None:
-            with db_read() as db:
-                conv_row = db.execute(
-                    "SELECT runtime_overrides_json FROM conversations WHERE id=?",
-                    (conversation_id,),
-                ).fetchone()
             conv_overrides = parse_json(conv_row["runtime_overrides_json"], {}) if conv_row else {}
             agent_override = (conv_overrides.get("agents") or {}).get(agent["id"]) if isinstance(conv_overrides, dict) else None
             if isinstance(agent_override, dict):
@@ -1035,6 +1073,11 @@ class AgentRunner:
                     inp.model_id = override_model
                 if override_effort := str(agent_override.get("reasoningEffort") or "").strip():
                     inp.provider_options["reasoningEffort"] = override_effort
+        if member and not member.get("workflowId"):
+            if member.get("modelId"):
+                inp.model_id = member["modelId"]
+            if member.get("reasoningEffort"):
+                inp.provider_options["reasoningEffort"] = member["reasoningEffort"]
         overrides = (workflow or {}).get("providerOptions") or {}
         base_config = inp.provider_options.get("acpConfig")
         inp.provider_options.update({key: value for key, value in overrides.items() if value is not None})
@@ -1060,7 +1103,7 @@ class AgentRunner:
                                   delegate_task, inp.external_message_id)
                 inp.mcp_server = AgentHubLocalMcpServer(ctx, inp.runtime,
                     lambda kind, **fields: inp.provider_events.put_nowait((kind, fields)), workspace["mode"],
-                    has_output_schema=bool(schema_json))
+                    has_output_schema=bool(schema_json), allow_chat_history=inp.session_scope_key == "conversation")
                 inp.mcp_url = await stack.enter_async_context(inp.mcp_server.listen())
                 inp.external_session = await stack.enter_async_context(external_sessions.lease(agent, inp, abort_event))
                 inp.record_usage = lambda limits: external_sessions.record_usage(inp.external_session.instance_id, limits)
@@ -1272,6 +1315,8 @@ class AgentRunner:
             rows = conn.execute(
                 "SELECT id, parts, status FROM messages WHERE run_id = ? ORDER BY created_at, rowid", (run_id,),
             ).fetchall()
+            member_row = conn.execute("SELECT bot_member_json FROM agent_runs WHERE id=?", (run_id,)).fetchone()
+            member = parse_json(member_row[0], {}) if member_row else {}
         parts_by_msg = {row["id"]: parse_json(row["parts"], []) for row in rows}
         self._message_buffers[run_id] = parts_by_msg
         closed_messages = {row["id"] for row in rows if row["status"] != "streaming"}
@@ -1289,6 +1334,8 @@ class AgentRunner:
         async for ev in stream:
             etype = ev.get("type")
             if etype == "message.start":
+                if member:
+                    ev = {**ev, "botId": member["id"], "botName": member["name"]}
                 if parent_run_id:
                     ev = {**ev, "parentRunId": parent_run_id}
                 mid = ev["messageId"]
@@ -1299,9 +1346,9 @@ class AgentRunner:
                     conn.execute(
                         """INSERT INTO messages (
                             id, conversation_id, role, agent_id, parts, status,
-                            parent_message_id, mentioned_agent_ids, run_id, usage, created_at
-                        ) VALUES (?, ?, 'agent', ?, '[]', 'streaming', NULL, '[]', ?, NULL, ?)""",
-                        (mid, conversation_id, agent_id, run_id, now),
+                            parent_message_id, mentioned_agent_ids, run_id, usage, created_at, bot_id, bot_name
+                        ) VALUES (?, ?, 'agent', ?, '[]', 'streaming', NULL, '[]', ?, NULL, ?, ?, ?)""",
+                        (mid, conversation_id, agent_id, run_id, now, member.get("id"), member.get("name")),
                     )
                     conn.execute("UPDATE conversations SET updated_at = ? WHERE id = ?", (now, conversation_id))
 

@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from app.db.client import db_read, db_tx, parse_json, row_to_conversation
 from app.runner.run_queue import now_ms
 from app.services.settings_service import SINGLETON_ID
-from app.workflow.graph_validator import Edge, Graph, Node, validate_canvas
+from app.workflow.graph_validator import Edge, Graph, Node, Plan, validate_canvas
 
 
 class Conflict(ValueError):
@@ -88,6 +88,41 @@ def duplicate_workflow(workflow_id: str, name: str | None, conversation_id: str 
         if conversation_id is not None:
             _bind_workflow(db, conversation_id, new_id)
         return get_workflow(new_id, transaction=db)
+
+
+def publish_bot_workflow(db: sqlite3.Connection, source: dict, revision: int, title: str) -> dict:
+    """Copy the entire graph inside the conversation transaction without duplicating schedules."""
+    if source['revision'] != revision:
+        raise Conflict('编排已更新，请重新打开发布窗口确认最新版本')
+
+    def load(key: str) -> dict:
+        return get_workflow(key, transaction=db)
+
+    agents = {row[0] for row in db.execute('SELECT id FROM agents')}
+    Plan(Graph.model_validate(source), agents, workflow_id=source['id'], workflow_loader=load)
+    copies: dict[str, str] = {}
+    now = now_ms()
+
+    def copy_graph(graph: dict) -> str:
+        new_id = f'wf_{uuid4().hex}'
+        copies[graph['id']] = new_id
+        for node in graph['nodes']:
+            data = node['data']
+            if data['kind'] == 'start':
+                data['triggerType'] = 'manual'
+                data.pop('cronExpression', None)
+            elif data['kind'] == 'sub_workflow':
+                child = data['subWorkflowId'].strip()
+                data['subWorkflowId'] = copies.get(child) or copy_graph(load(child))
+        name = f'Bot · {title}'
+        if graph['id'] != source['id']:
+            name += f" · {graph['name']}"
+        db.execute("""INSERT INTO workflows(id,name,description,nodes_json,edges_json,created_at,updated_at)
+                      VALUES(?,?,?,?,?,?,?)""",
+                   (new_id, name[:200], graph['description'], _json(graph['nodes']), _json(graph['edges']), now, now))
+        return new_id
+
+    return load(copy_graph(source))
 
 
 def delete_workflow(workflow_id: str) -> None:

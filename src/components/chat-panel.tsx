@@ -1,5 +1,8 @@
 'use client'
 
+import { GroupAvatar } from '@/components/bots/bot-group'
+import { BotAvatar } from '@/components/bots/bot-avatar'
+
 import {
   FilePenLine,
   FolderGit2,
@@ -78,6 +81,7 @@ export function ChatPanel() {
   const closeFile = useAppStore((s) => s.closeFile)
   const setActiveTab = useAppStore((s) => s.setActiveTab)
   const setMobileSidebarOpen = useAppStore((s) => s.setMobileSidebarOpen)
+  const botsTab = useAppStore(s => s.sidebarMode === 'bots')
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed)
   const setSidebarCollapsed = useAppStore((s) => s.setSidebarCollapsed)
   const upsertConversation = useAppStore((s) => s.upsertConversation)
@@ -187,9 +191,10 @@ export function ChatPanel() {
               <MessagesSquare className="size-5 text-muted-foreground" />
             </div>
             <div className="space-y-1.5">
-              <h2 className="text-base font-semibold tracking-tight">开始你的多 Agent 协作</h2>
+              <h2 className="text-base font-semibold tracking-tight">{botsTab ? '选择一个 Bot 或群聊' : '开始你的多 Agent 协作'}</h2>
               <p className="text-xs leading-5 text-muted-foreground">
-                从左侧选择一个会话继续聊天，或点击「+ 新建对话」选择一个或多个 Agent 开始
+                {botsTab ? '点击左侧加号创建 Bot。拥有两位 Bot 后就可以发起群聊。'
+                  : '从左侧选择一个会话继续聊天，或点击「+ 新建对话」选择一个或多个 Agent 开始'}
               </p>
             </div>
           </div>
@@ -232,15 +237,16 @@ export function ChatPanel() {
           >
             <Menu className="size-4" />
           </Button>
-          <ParticipantStack
+          {conv.botGroup ? <GroupAvatar group={conv.botGroup} /> : conv.isBot && <BotAvatar avatar={conv.botProfile?.avatar} className="size-8 rounded-xl" />}
+          {!conv.isBot && <ParticipantStack
             agents={participantAgents}
             showAdd={conv.mode === 'group'}
             onAdd={() => setAddOpen(true)}
-          />
+          />}
           <EditableTitle
             key={conv.id}
             title={conv.title}
-            subtitle={`${conv.mode === 'single' ? '单聊' : '群聊'} · ${participantAgents.length} 位 Agent · 双击重命名`}
+            subtitle={conv.botGroup ? `群聊 · ${conv.botGroup.members.map(m => m.name).join('、')} · ${conv.botGroup.members.find(m => m.id === conv.botGroup?.defaultBotId)?.name ?? '全员'}默认回复` : `${conv.isBot ? 'Bot' : conv.mode === 'single' ? '单聊' : '群聊'} · ${participantAgents.length} 位 Agent · 双击重命名`}
             onRename={async (nextTitle) => {
               const updated = await renameConversation(conv.id, nextTitle)
               upsertConversation(updated)
@@ -367,7 +373,19 @@ export function ChatPanel() {
               )}
             >
               <MessageList conversationId={conv.id} hideEmptyPlaceholder />
-              {isConfirmedEmpty && <EmptyConversationHeroHeader conversationId={conv.id} className="mt-auto" />}
+              {isConfirmedEmpty && (conv.isBot ? (
+                <div className="mx-auto mt-auto flex max-w-lg flex-col items-center gap-3 px-6 text-center">
+                  {conv.botGroup ? <div className="flex flex-wrap justify-center gap-3">
+                    {conv.botGroup.members.map(m => <div key={m.id} className="grid justify-items-center gap-1 text-xs">
+                      <BotAvatar avatar={m.avatar} className="size-12" />{m.name}
+                    </div>)}
+                  </div> : <BotAvatar avatar={conv.botProfile?.avatar} className="size-16 rounded-2xl" />}
+                  <h2 className="text-xl font-semibold break-all">{!conv.botGroup && '你好，我是'}{conv.title}</h2>
+                  <p className="line-clamp-4 whitespace-pre-wrap text-sm text-muted-foreground">
+                    {conv.botGroup ? '输入 @ 选择回复成员，@everyone 让全员回复。' : conv.botProfile?.purpose || '今天想让我帮你做点什么？'}
+                  </p>
+                </div>
+              ) : <EmptyConversationHeroHeader conversationId={conv.id} className="mt-auto" />)}
               <div
                 ref={composerStack}
                 data-composer-stack

@@ -204,3 +204,11 @@ Local MCP read_attachment SHALL return bounded image blocks only for safe conver
 #### Scenario: A user sends a screenshot
 - **WHEN** a user sends a supported screenshot without text
 - **THEN** other conversations cannot access the upload.
+
+### Requirement: Current conversation history lookup
+
+Ordinary chat SHALL offer a read-only search_chat_history tool for public completed messages in their own conversation. It accepts literal keywords or a message ID with bounded surrounding context, with optional sender, role, time and ordering filters. User-created custom agents MUST receive this built-in tool automatically in ordinary chat, independently of their saved tool selections. Native ordinary chat exposes it over local MCP. Isolated runs MUST NOT receive the tool.
+
+#### Scenario: A short keyword appears only in private reasoning
+- **WHEN** an agent searches for the keyword
+- **THEN** the result excludes reasoning, tool payloads, isolated runs and other conversations, including on the short-query fallback.

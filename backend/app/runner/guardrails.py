@@ -12,9 +12,26 @@ from app.observability import trace_step
 INTERRUPTED_TOOL = "Tool execution was interrupted before returning a result."
 
 
+class CompactionConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+
+    provider: Literal["inherit", "local", "deepseek", "openai", "anthropic", "volcano-ark"] = "inherit"
+    model: str | None = Field(default=None, min_length=1, max_length=200)
+    thresholdPercent: int = Field(default=75, ge=40, le=95)
+    maxTokens: int = Field(default=4000, ge=500, le=8000)
+    fallbackLocal: bool = True
+
+    @model_validator(mode="after")
+    def check_model(self) -> CompactionConfig:
+        if (self.provider not in ("inherit", "local")) != bool(self.model):
+            raise ValueError("Specify a model only for a dedicated provider")
+        return self
+
+
 class GuardrailsConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
+    compaction: CompactionConfig | None = None
     maxTurns: int = Field(default=24, ge=2, le=100)
     loopWindow: int = Field(default=20, ge=2, le=200)
     loopWarning: int = Field(default=3, ge=1)

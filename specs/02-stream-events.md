@@ -34,7 +34,7 @@ type StreamEvent = BaseEvent & (
   | { type: 'tool.approval.resolved', approvalId: string, decision: 'approve' | 'reject' | 'expired', editedArgs?: Record<string, unknown> }
 
   // —— Message 生命周期 ——
-  | { type: 'message.start', messageId: string, agentId: string, runId: string }
+  | { type: 'message.start', messageId: string, agentId: string, runId: string, botId?: string, botName?: string }
   | { type: 'message.end',   messageId: string }
   | { type: 'message.added', message: Message }   // 用户消息：已落库后广播，让非发送方客户端实时插入
   | { type: 'message.removed', messageIds: string[], artifactIds: string[] }  // 撤回/编辑/重新生成删除消息后广播

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import base64
 from contextlib import suppress
 from typing import Any, Literal
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.db.client import db_tx
 from app.config import get_workspaces_root
@@ -25,6 +26,7 @@ from app.services.conversation_service import (
     set_conversation_approval_mode,
     set_conversation_run_token_budget,
     set_conversation_runtime_overrides,
+    switch_workspace,
     toggle_archive_conversation,
     toggle_pin_conversation,
     workflow_conversation_roster,
@@ -44,12 +46,63 @@ async def get_conversations() -> JSONResponse:
     return JSONResponse({"conversations": list_conversations()})
 
 
+class BotProfile(BaseModel, extra="forbid"):
+    purpose: str = Field(default="", max_length=4000)
+    avatar: str = Field(default="penguin", max_length=49152)
+
+    @field_validator("avatar")
+    @classmethod
+    def validate_avatar(cls, value: str) -> str:
+        if value in ("penguin", "owl", "fox", "cat", "bear", "rabbit"):
+            return value
+        prefix = "data:image/jpeg;base64,"
+        if value.startswith(prefix):
+            image = base64.b64decode(value[len(prefix):], validate=True)
+            if image.startswith(b"\xff\xd8\xff") and image.endswith(b"\xff\xd9"):
+                return value
+        raise ValueError("Invalid Bot avatar")
+
+
+class BotLaunch(BaseModel, extra="forbid"):
+    modelId: str | None = Field(default=None, min_length=1, max_length=200)
+    reasoningEffort: str | None = Field(default=None, min_length=1, max_length=64)
+    approvalMode: Literal["ask", "auto", "full"] = "ask"
+
+
 class NewConversation(BaseModel):
     mode: Literal["single", "group"] | None = None
     agentIds: list[str] = Field(default_factory=list)
     title: str | None = None
     boundPath: str | None = None
     workflowId: str | None = Field(default=None, min_length=1, max_length=128)
+    isBot: bool = Field(default=False, strict=True)
+    botProfile: BotProfile | None = None
+    botLaunch: BotLaunch | None = None
+    workflowRevision: int | None = Field(default=None, ge=0, strict=True)
+
+
+class NewBotGroup(BaseModel, extra="forbid"):
+    title: str = Field(min_length=1, max_length=100)
+    botIds: list[str] = Field(min_length=2)
+    defaultBotId: str | None = None
+
+
+@router.post("/bot-groups")
+async def create_bot_group(body: NewBotGroup) -> JSONResponse:
+    from app.services.bot_groups import make_group
+
+    try:
+        if not body.title.strip():
+            raise ValueError("请填写群聊名称")
+        with db_tx() as db:
+            db.execute("BEGIN IMMEDIATE")
+            group = make_group(db, body.botIds, body.defaultBotId)
+            ids = list(dict.fromkeys(m["agentId"] for m in group["members"]))
+            conv = create_conversation(mode="group", agent_ids=ids, title=body.title.strip(),
+                                       is_bot=True, bot_group=group, transaction=db)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse({"conversation": conv}, status_code=201)
 
 
 @router.post("")
@@ -60,21 +113,44 @@ async def post_conversation(request: Request) -> JSONResponse:
         return JSONResponse({"error": "Invalid body"}, status_code=400)
     if body.workflowId is None and body.mode is None:
         return JSONResponse({"error": "Invalid body"}, status_code=400)
+    if not body.isBot and (body.botProfile or body.botLaunch):
+        return JSONResponse({"error": "Bot settings require a Bot conversation"}, status_code=400)
+    launch = body.botLaunch or BotLaunch()
+    if body.isBot:
+        body.title = (body.title or "").strip()
+        if not 1 <= len(body.title) <= 100:
+            return JSONResponse({"error": "Bot 名称需为 1 至 100 个字符"}, status_code=400)
+        if body.workflowId:
+            if launch.modelId or launch.reasoningEffort:
+                return JSONResponse({"error": "请在编排节点设置模型与推理强度"}, status_code=400)
+            if body.mode or body.agentIds or body.workflowRevision is None:
+                return JSONResponse({"error": "请仅选择一个已保存的编排版本"}, status_code=400)
+        elif body.mode != "single" or len(body.agentIds) != 1 or body.workflowRevision is not None:
+            return JSONResponse({"error": "请选择一位 Agent"}, status_code=400)
     conv = None
     try:
         with db_tx() as db:
             agent_ids, mode = body.agentIds, body.mode
-            if body.workflowId is not None:
+            workflow_id = body.workflowId
+            if workflow_id is not None:
                 db.execute("BEGIN IMMEDIATE")
-                workflow = workflows.get_workflow(body.workflowId, transaction=db)
+                workflow = workflows.get_workflow(workflow_id, transaction=db)
+                if body.isBot:
+                    workflow = workflows.publish_bot_workflow(db, workflow, body.workflowRevision, body.title)
+                    workflow_id = workflow["id"]
                 referenced = workflows.collect_agents(workflow, transaction=db)
                 mode, agent_ids = workflow_conversation_roster(db, [*agent_ids, *referenced])
             conv = create_conversation(mode=mode, agent_ids=agent_ids, title=body.title,
-                                       bound_path=body.boundPath, workflow_id=body.workflowId, transaction=db)
+                                       bound_path=body.boundPath, workflow_id=workflow_id, transaction=db,
+                                       is_bot=body.isBot,
+                                       bot_profile=body.botProfile.model_dump() if body.botProfile else None,
+                                       bot_launch=launch.model_dump(exclude_none=True) if body.isBot else None)
+    except workflows.Conflict as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
     except Exception as exc:
         if conv is not None:
-            with suppress(OSError):
-                (get_workspaces_root() / conv["id"]).rmdir()
+            with suppress(OSError, ValueError):
+                (get_workspaces_root(conv["workspaceMode"]) / conv["id"]).rmdir()
         return JSONResponse({"error": str(exc)}, status_code=400)
     return JSONResponse({"conversation": conv}, status_code=201)
 
@@ -86,6 +162,22 @@ async def remove_conversation(conv_id: str) -> JSONResponse:
         return JSONResponse({"ok": True})
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=404)
+
+
+class WorkspaceChange(BaseModel):
+    boundPath: str | None
+    confirmed: bool = Field(default=False, strict=True)
+
+
+@router.patch("/{conv_id}/workspace")
+async def patch_workspace(conv_id: str, body: WorkspaceChange) -> JSONResponse:
+    try:
+        conv = await switch_workspace(conv_id, body.boundPath, body.confirmed)
+        return JSONResponse({"conversation": conv})
+    except RuntimeError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    except (ValueError, OSError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
 
 
 @router.patch("/{conv_id}")

@@ -9,6 +9,7 @@ from app.runner.delegated_question_reactor import list_pending_requests, respond
 from app.runner.delegated_tasks import acknowledge_summary, cleanup_task, task_status
 from app.services import agent_output_service as outputs
 from app.services.schema_validation import submit_output
+from app.services.search_service import search_chat_history
 from app.tools.types import ToolContext, ToolDefinition, ToolResult
 
 ID = {"type": "string", "minLength": 1}
@@ -53,6 +54,17 @@ async def _read_output(args, ctx):
 
 def output_tools() -> list[ToolDefinition]:
     return [
+        _tool("search_chat_history", "Find exact words in this chat. Use keywords or a messageId for surrounding "
+              "messages. Page with messageId and textOffset=nextTextOffset. Check later corrections. Times in epoch ms.",
+              {"keywords": {"type": "array", "items": {**ID, "maxLength": 128}, "minItems": 1, "maxItems": 8},
+               "match": {"enum": ["any", "all"]}, "order": {"enum": ["relevance", "newest"]},
+               "role": {"enum": ["user", "agent"]}, "agentId": ID, "messageId": ID,
+               "since": {"type": "integer", "minimum": 0}, "until": {"type": "integer", "minimum": 0},
+               "limit": {"type": "integer", "minimum": 1, "maximum": 10},
+               "offset": {"type": "integer", "minimum": 0, "maximum": 100000},
+               "textOffset": {"type": "integer", "minimum": 0},
+               "before": {"type": "integer", "minimum": 0, "maximum": 5},
+               "after": {"type": "integer", "minimum": 0, "maximum": 5}}, search_chat_history),
         _tool("list_agent_runs", "Discover runs in the current or specified local conversation. Use nextCursor to page.",
               {"conversationId": ID, "parentRunId": ID, "agentId": ID, "limit": LIMIT, "cursor": ID,
                "states": {"type": "array", "items": {"type": "string", "enum": [

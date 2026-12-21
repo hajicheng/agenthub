@@ -124,6 +124,9 @@ export function AgentCreateWizard({
               <Wrench className="size-3.5" />
               工具权限
             </div>
+            {draft.adapterName === 'custom' && (
+              <p className="mt-2 text-xs text-muted-foreground">已内置「搜索聊天记录」，仅限当前普通会话。</p>
+            )}
             {draft.toolPermissionSummaries.length > 0 ? (
               <div className="mt-2 space-y-1.5">
                 {draft.toolPermissionSummaries.map((tool) => (
@@ -140,7 +143,7 @@ export function AgentCreateWizard({
               </div>
             ) : (
               <div className="mt-2 text-[11px] text-muted-foreground">
-                SDK adapter 使用运行时内置工具集，不保存 AgentHub 自定义 toolNames。
+                {draft.adapterName === 'custom' ? '未选择其他工具。' : 'SDK adapter 使用运行时内置工具集，不保存 AgentHub 自定义 toolNames。'}
               </div>
             )}
           </section>

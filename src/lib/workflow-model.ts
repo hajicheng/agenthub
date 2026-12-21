@@ -10,6 +10,7 @@ export type WorkflowNodeKind =
   | 'script'
   | 'loop'
   | 'sub_workflow'
+  | 'bot'
 
 export type CanvasTool = 'move' | 'hand'
 
@@ -33,6 +34,7 @@ export interface WorkflowNodeData extends Record<string, unknown> {
   triggerType?: 'manual' | 'message' | 'schedule' | 'webhook'
   cronExpression?: string | null
   inputPrompt?: string
+  botId?: string | null
   agentId?: string | null
   providerInstanceId?: string | null
   modelId?: string | null
@@ -88,12 +90,13 @@ const gateOptionSchema = z.object({
 })
 
 const workflowNodeDataSchema = z.object({
-  kind: z.enum(['start', 'agent', 'condition', 'output', 'human_gate', 'script', 'loop', 'sub_workflow']),
+  kind: z.enum(['start', 'agent', 'condition', 'output', 'human_gate', 'script', 'loop', 'sub_workflow', 'bot']),
   title: z.string().min(1),
   description: z.string().default(''),
   triggerType: z.enum(['manual', 'message', 'schedule', 'webhook']).optional(),
   cronExpression: z.string().nullable().optional(),
   inputPrompt: z.string().optional(),
+  botId: z.string().nullable().optional(),
   agentId: z.string().nullable().optional(),
   providerInstanceId: z.string().max(128).nullish(),
   modelId: z.string().max(200).nullish(),

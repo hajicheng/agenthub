@@ -1,0 +1,228 @@
+import { expect, test } from '@playwright/test'
+
+test('单 Agent Bot 在独立分组中持久化并支持聊天', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Bots', exact: true }).click()
+  const bots = page.getByRole('region', { name: 'Bots' })
+  await bots.getByRole('button', { name: '新建 Bot' }).click()
+  const dialog = page.getByRole('dialog', { name: '新建 Bot' })
+  await expect(dialog.getByText('E2E Mock')).toHaveCount(0)
+  await expect(dialog.getByRole('button', { name: '创建 Bot', exact: true })).toBeDisabled()
+  await dialog.getByRole('button', { name: '更换头像' }).click()
+  await page.getByRole('button', { name: '狐狸', exact: true }).click()
+  await dialog.getByLabel('Bot 名称').fill('测试助手')
+  await dialog.getByLabel('职责').fill('检查无障碍设计')
+  await dialog.getByRole('button', { name: '选择智能体与模型' }).click()
+  await page.getByLabel('搜索智能体和模型').fill('E2E Mock')
+  await page.getByRole('button').filter({ hasText: 'E2E Mock' }).last().click()
+  await page.getByRole('button', { name: '完成', exact: true }).click()
+  await dialog.getByRole('button', { name: /权限 ·/ }).click()
+  await page.getByRole('button', { name: /自动评审/ }).click()
+  await expect(dialog.getByText('权限 · 自动评审')).toBeVisible()
+  await dialog.screenshot({ path: 'test-results/bot-profile.png', animations: 'disabled' })
+  await dialog.getByRole('button', { name: '创建 Bot', exact: true }).click()
+  await expect(bots.getByText('测试助手', { exact: true })).toBeVisible()
+  await expect(page.locator('main').getByText('检查无障碍设计')).toBeVisible()
+  const input = page.getByTestId('composer-input')
+  await input.fill('你好')
+  await input.press('Enter')
+  const viewport = page.locator('[data-chat-body] .topbar-scroll-fade [data-slot="scroll-area-viewport"]')
+  const checkTurn = async () => {
+    // A full-viewport mask can hide both messages in Electron even when the DOM is visible.
+    await expect(viewport).toHaveCSS('mask-image', 'none')
+    await expect(viewport.locator('[data-role="agent"][data-status="complete"]')).toContainText('你好！我是 Mock Agent')
+    await expect(viewport.locator('[data-role="user"]')).toHaveCount(1)
+    await expect(viewport.locator('[data-role="user"]')).toContainText('你好')
+    await expect(viewport.locator('[data-role="user"]')).toBeInViewport()
+    await expect(viewport.locator('[data-role="agent"]')).toBeInViewport()
+  }
+  await checkTurn()
+  await page.reload()
+  await page.getByRole('button', { name: 'Bots', exact: true }).click()
+  await expect(bots.getByRole('img', { name: '狐狸' })).toBeVisible()
+  await expect(bots.getByText('检查无障碍设计')).toBeVisible()
+  await bots.getByText('测试助手', { exact: true }).click()
+  await checkTurn()
+  await bots.getByTitle('归档').click()
+  await expect(bots.getByText('测试助手', { exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: /已归档/ }).click()
+  await page.getByTitle('取消归档').click()
+  await expect(bots.getByText('测试助手', { exact: true })).toBeVisible()
+})
+
+test('从画布发布已保存的工作流，打开独立 Bot', async ({ page, request }) => {
+  const created = await request.post('/api/workflows', { data: {
+    id: 'wf-bot-test', name: '测试编排', edges: [],
+    nodes: [{ id: 'first', position: { x: 0, y: 0 }, data: {
+      kind: 'agent', title: '执行', agentId: 'ag_e2e_mock',
+    } }],
+  } })
+  expect(created.ok()).toBeTruthy()
+  await page.goto('/')
+  await page.evaluate(() => sessionStorage.setItem('agenthub:active-workflow', 'wf-bot-test'))
+  await page.getByRole('button', { name: '编排', exact: true }).click()
+  await expect(page.getByText('测试编排', { exact: true }).first()).toBeVisible()
+  await page.getByTitle('点击重命名工作流').click()
+  const name = page.locator('.workflow-canvas-root input').first()
+  await name.fill('刚保存的编排')
+  await name.press('Enter')
+  await page.getByRole('button', { name: '发布为 Bot' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByLabel('Bot 名称')).toHaveValue('刚保存的编排')
+  await dialog.getByLabel('Bot 名称').fill('编排助手')
+  await dialog.getByRole('button', { name: '发布并打开' }).click()
+  const bots = page.getByRole('region', { name: 'Bots' })
+  await expect(bots.getByText('编排助手', { exact: true })).toBeVisible()
+  await expect(bots.getByText('编排 Bot')).toBeVisible()
+  const result = await request.get('/api/conversations')
+  const rows = (await result.json()).conversations as { title: string; workflowId: string; isBot: boolean }[]
+  const bot = rows.find((row) => row.title === '编排助手')
+  expect(bot?.isBot).toBe(true)
+  expect(bot?.workflowId).toBeTruthy()
+  expect(bot?.workflowId).not.toBe('wf-bot-test')
+})
+
+test('侧栏直接选择编排创建 Bot，普通会话仍独立显示', async ({ page, request }) => {
+  const created = await request.post('/api/workflows', { data: {
+    id: 'wf-sidebar', name: '侧栏编排', edges: [],
+    nodes: [{ id: 'task', position: { x: 0, y: 0 }, data: {
+      kind: 'agent', title: '检查', agentId: 'ag_e2e_mock',
+    } }],
+  } })
+  expect(created.ok()).toBeTruthy()
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Bots', exact: true }).click()
+  const bots = page.getByRole('region', { name: 'Bots' })
+  await bots.getByRole('button', { name: /^Bots/ }).click()
+  await bots.getByRole('button', { name: '新建 Bot' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel('Bot 名称').fill('侧栏助手')
+  await dialog.getByRole('button', { name: '使用编排' }).click()
+  await dialog.getByLabel('工作流编排').selectOption('wf-sidebar')
+  await dialog.getByRole('button', { name: '创建 Bot', exact: true }).click()
+  await expect(bots.getByText('侧栏助手', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '对话', exact: true }).click()
+  await page.getByRole('button', { name: '新建对话', exact: true }).click()
+  await dialog.getByLabel('对话标题').fill('普通聊天')
+  await dialog.getByLabel('工作流编排').selectOption('')
+  await dialog.getByRole('button').filter({ hasText: 'E2E Mock' }).click()
+  await dialog.getByRole('button', { name: '创建', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  await expect(page.getByText('侧栏助手', { exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Bots', exact: true }).click()
+  await expect(bots.getByText('侧栏助手', { exact: true })).toBeVisible()
+  await expect(bots.getByText('普通聊天')).toHaveCount(0)
+})
+
+test('从供应商目录搜索模型并将推理强度保存至 Bot', async ({ page, request }) => {
+  await page.route('**/api/providers', (route) => route.fulfill({ json: {
+    instances: [], externalCatalog: [{
+      name: 'mock', displayName: 'Mock', driverKind: 'codex', agentId: 'ag_e2e_mock', providerInstanceId: null,
+      snapshot: { models: [{ id: 'model-test', name: 'Model Test', effortLevels: ['low', 'medium', 'high'] }] },
+    }],
+  } }))
+  await page.route('**/api/agents', async (route) => {
+    const response = await route.fetch()
+    const data = await response.json()
+    for (const agent of data.agents) if (agent.id === 'ag_e2e_mock') agent.adapterName = 'external'
+    await route.fulfill({ response, json: data })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Bots', exact: true }).click()
+  await page.getByRole('button', { name: '新建 Bot', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '新建 Bot' })
+  await dialog.getByLabel('Bot 名称').fill('推理助手')
+  await dialog.getByRole('button', { name: '选择智能体与模型' }).click()
+  await page.getByLabel('搜索智能体和模型').fill('model-test')
+  await page.getByRole('button', { name: 'Model Test', exact: true }).click()
+  await page.getByRole('button', { name: '高', exact: true }).click()
+  await page.screenshot({ path: 'test-results/bot-models.png', animations: 'disabled' })
+  await page.getByRole('button', { name: '完成', exact: true }).click()
+  await dialog.getByRole('button', { name: '创建 Bot', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  const rows = (await (await request.get('/api/conversations')).json()).conversations
+  const bot = rows.find((item: { title: string }) => item.title === '推理助手')
+  expect(bot.runtimeOverrides.agents.ag_e2e_mock).toEqual({ modelId: 'model-test', reasoningEffort: 'high' })
+})
+
+test('上传头像与关联本地项目，取消后不创建 Bot', async ({ page, request }) => {
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Bots', exact: true }).click()
+  await page.getByRole('button', { name: '新建 Bot', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '新建 Bot' })
+  await dialog.getByLabel('Bot 名称').fill('头像测试')
+  const image = await dialog.getByRole('button', { name: '更换头像' }).screenshot()
+  await dialog.locator('input[type=file]').setInputFiles({ name: 'photo.png', mimeType: 'image/png', buffer: image })
+  await expect(dialog.getByRole('img', { name: '自定义头像' })).toBeVisible()
+  await dialog.getByRole('button', { name: '关联到项目' }).click()
+  await page.getByText('打开本地目录…', { exact: true }).click()
+  await page.getByLabel('本地目录路径').fill(process.cwd())
+  await page.getByRole('button', { name: '选择此目录' }).click()
+  await expect(dialog.getByTitle(process.cwd())).toBeVisible()
+  await dialog.getByRole('button', { name: '取消' }).click()
+  await expect(dialog).toBeHidden()
+  const rows = (await (await request.get('/api/conversations')).json()).conversations
+  expect(rows.some((row: { title: string }) => row.title === '头像测试')).toBe(false)
+})
+
+
+test('Bot 群聊按名字回复，画布仅在手动点选后各添加一个节点', async ({ page, request }) => {
+  for (const title of ['小编辑', '小作者']) {
+    const res = await request.post('/api/conversations', { data: {
+      isBot: true, title, mode: 'single', agentIds: ['ag_e2e_mock'], botProfile: { purpose: title + '的职责' },
+    } })
+    expect(res.ok()).toBeTruthy()
+  }
+  const created = await request.post('/api/workflows', { data: {
+    id: 'wf-manual-bots', name: '手动添加', nodes: [], edges: [],
+  } })
+  expect(created.ok()).toBeTruthy()
+  await page.goto('/')
+  await page.evaluate(() => sessionStorage.setItem('agenthub:active-workflow', 'wf-manual-bots'))
+  await expect(page.getByRole('region', { name: 'Bots' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Bots', exact: true }).click()
+  await page.getByRole('button', { name: '新建 Bot 群聊' }).click()
+  const dialog = page.getByRole('dialog', { name: '新建 Bot 群聊' })
+  await dialog.getByLabel('群聊名称').fill('文字组')
+  await dialog.getByLabel('小编辑').check()
+  await dialog.getByLabel('小作者').check()
+  await dialog.getByRole('button', { name: '创建群聊' }).click()
+  await expect(page.getByRole('region', { name: 'Bot 群聊' }).getByText('文字组')).toBeVisible()
+  const input = page.getByTestId('composer-input')
+  await input.fill('请分别打招呼')
+  await input.press('Enter')
+  await expect(page.getByTitle('提及 小作者')).toBeVisible()
+  await expect(page.getByTitle('提及 小编辑')).toBeVisible()
+  await expect(input).toHaveAttribute('placeholder', /发送到群聊/)
+  await input.fill('@小编')
+  await page.getByRole('option', { name: /小编辑/ }).click()
+  await expect(input).toHaveValue('@小编辑 ')
+  await input.press('Enter')
+  await expect(page.getByTitle('提及 小编辑')).toHaveCount(2)
+  await expect(page.getByTitle('提及 小作者')).toHaveCount(1)
+  await page.getByRole('button', { name: '编排', exact: true }).click()
+  await expect(page.getByText('手动添加', { exact: true }).first()).toBeVisible()
+  const nodes = page.locator('.react-flow__node')
+  const picker = page.getByRole('button', { name: '选择 Bots', exact: true })
+  await picker.click()
+  await expect(nodes).toHaveCount(0)
+  await page.screenshot({ path: 'test-results/workflow-bot-picker.png', animations: 'disabled' })
+  await page.getByRole('button', { name: '群聊', exact: true }).click()
+  await expect(page.getByRole('button', { name: '添加单个 Bot节点 小作者' })).toHaveCount(0)
+  await page.getByPlaceholder('搜索 Bot、群聊或成员').fill('小编辑')
+  await page.getByRole('button', { name: '添加群聊节点 文字组' }).click()
+  await expect(nodes).toHaveCount(1)
+  await expect(nodes.first()).toContainText('小编辑、小作者')
+  await picker.click()
+  await page.getByRole('button', { name: '添加单个 Bot节点 小作者' }).click()
+  await expect(nodes).toHaveCount(2)
+  await expect.poll(async () => {
+    const res = await request.get('/api/workflows/wf-manual-bots/snapshot')
+    const snapshot = await res.json()
+    return snapshot.workflow?.nodes?.map((n: { data: { kind: string } }) => n.data.kind)
+  }).toEqual(['bot', 'bot'])
+  await page.reload()
+  await page.getByRole('button', { name: '编排', exact: true }).click()
+  await expect(nodes).toHaveCount(2)
+  await expect(nodes.filter({ hasText: '文字组' })).toHaveCount(1)
+})

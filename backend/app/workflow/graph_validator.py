@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.workflow.cron import validate_cron
 
-NodeKind = Literal['start', 'agent', 'condition', 'output', 'human_gate', 'script', 'loop', 'sub_workflow']
+NodeKind = Literal['start', 'agent', 'condition', 'output', 'human_gate', 'script', 'loop', 'sub_workflow', 'bot']
 
 
 class GateOption(BaseModel):
@@ -31,6 +31,7 @@ class NodeData(BaseModel):
     title: str = Field(min_length=1)
     description: str = ''
     agentId: str | None = None
+    botId: str | None = None
     providerInstanceId: str | None = Field(default=None, max_length=128)
     modelId: str | None = Field(default=None, max_length=200)
     providerOptions: NodeProviderOptions | None = None
@@ -247,6 +248,9 @@ class Plan:
             out_handles = {e.sourceHandle for edges in self.incoming.values() for e in edges if e.source == key}
             if 'exit' not in out_handles:
                 raise ValueError(f'Loop node {node.data.title} requires an exit outgoing edge')
+        elif kind == 'bot':
+            if not (node.data.botId or '').strip():
+                raise ValueError('请选择一个 Bot 或群聊')
         elif kind == 'sub_workflow':
             sub_id = (node.data.subWorkflowId or '').strip()
             if not sub_id:

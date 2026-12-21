@@ -16,6 +16,10 @@ function preview(nodes: WorkflowNode[], links: [string, string, string?][]) {
 }
 
 describe('workflow preview', () => {
+  it('keeps each Bot or group as a single stage before downstream agents', () => {
+    expect(preview([node('team', 'bot'), node('finish')], [['team', 'finish']])).toEqual([['team'], ['finish']])
+  })
+
   it('follows graph dependencies and groups parallel Agent nodes', () => {
     expect(preview([node('join'), node('left'), node('entry'), node('right'), node('condition', 'condition')], [
       ['entry', 'condition'], ['condition', 'left', 'true'], ['condition', 'right', 'false'],

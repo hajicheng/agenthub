@@ -142,10 +142,12 @@ class ExternalSessionManager:
             saved = json.loads(row[1]) if row else {}
             state = saved.get("_handoff", {"cursor": saved.get("_lastPeerId")})
             session = ExternalSession(instance_id, instance, identity, row[0] if row else None, client, state)
-            if inp.session_scope_key == "conversation":
+            if inp.session_scope_key == "conversation" and not inp.run_id.startswith("control_"):
                 session.save_history = lambda data: self._save_history(inp, session, data)
                 if session.native_thread:
-                    replace = state.get("status") == "pending"
+                    window = min(state.get("window", 128000), state.get("threshold", float("inf")))
+                    replace = state.get("status") == "pending" or (
+                        not is_command(inp.prompt) and state.get("used", 0) >= window * 0.90)
                     if not replace and not is_command(inp.prompt):
                         try:
                             prepare_history(inp, True, state)

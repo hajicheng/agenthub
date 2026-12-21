@@ -5,7 +5,7 @@
 > **关键决策（已定）**：
 > - 搜索范围：**仅 `text` 类型 MessagePart**（不含 thinking、tool_use、tool_result、artifact 内容；后续可按需扩展触发器 WHERE 条件一行）
 > - 索引方案：**SQLite FTS5 虚拟表 + DB 触发器同步**（已在本地验证 `ENABLE_FTS5=1` 可用，`trigram` tokenizer 支持中英文）
-> - 中文短词（< 3 中文字符）：走 **LIKE 兜底**（snippet 不带高亮，换取"短词也能搜"）
+> - 短词（少于 3 个 Unicode 码点）沿用 `fallback=like`，服务端只对公开文本做字面子串匹配
 
 ---
 
@@ -28,7 +28,7 @@
 - 200ms 内（1k messages 库）看到跨所有会话的命中结果
 - 命中结果含：会话标题、发送者（用户/Agent 名+头像）、时间、上下文片段（命中词 `<mark>` 高亮）
 - 点击命中结果：跳转到该会话 → 滚到对应消息 → 2 秒高亮闪烁
-- 支持中英文混合：英文按词 + `*` 前缀；中文按 trigram 子串；中文 < 3 字走 LIKE 兜底
+- 支持中英文混合：英文按词 + `*` 前缀；中文按 trigram 子串；查询不足 3 个码点走短词兜底
 - 可选过滤：限定单会话 `?conversationId=xxx`、按角色 `?role=user|agent`
 
 ### 非目标
@@ -229,7 +229,7 @@ export interface SearchOptions {
   offset?: number        // 默认 0
   conversationId?: string  // 可选：限定单会话
   role?: 'user' | 'agent'  // 可选：按角色过滤
-  /** 客户端判定为短中文时传 true，走 LIKE 兜底 */
+  /** 客户端判定为短词时传 true，走 LIKE 兜底 */
   fallback?: 'like'
 }
 
@@ -346,10 +346,8 @@ interface SearchState {
 
 `runSearch` 内部判定策略（顺序）：
 1. 如果 `query.trim().length < 2` → 清空 hits，不发请求
-2. 计算查询中**中文字符数**（用 `/\p{Script=Han}/gu`）：
-   - 中文字符数 < 3（如 "模型"、"render 渲染"、"ai 模"）→ 带 `fallback=like`（LIKE 对中英都能兜底，不会因中文太短而漏掉）
-   - 中文字符数 ≥ 3 → 走 FTS5 路径
-3. 简单规则：宁愿走 LIKE 兜底，**不**做"中英分词后分别查"的复杂逻辑
+2. 用 `Array.from(q).length` 计算码点数。少于 3 个码点时带 `fallback=like`，否则使用 FTS5。短词路径用 `instr` 匹配 text part，避免命中内部推理和工具参数。
+3. Agent 的 `search_chat_history` 复用该索引，限当前会话公开且已完成的消息。关键词按字面查询，支持任意或全部匹配。按消息 ID 查询可读取相邻消息并用 `textOffset` 分页，详见 `LONG_CONTEXT_DEV_DOC.md`。
 
 `jumpToHit` 内部：
 - `closeSearch()`

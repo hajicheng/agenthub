@@ -1,6 +1,6 @@
 'use client'
 
-import { grouped } from '@/lib/message-group'
+import { grouped, visibleChatMessages } from '@/lib/message-group'
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
@@ -22,7 +22,8 @@ function MessageListImpl({
   conversationId: string
   hideEmptyPlaceholder?: boolean
 }) {
-  const messages = useMessagesForConversation(conversationId)
+  const history = useMessagesForConversation(conversationId)
+  const messages = useMemo(() => visibleChatMessages(history), [history])
   const setMessagesForConversation = useAppStore((s) => s.setMessagesForConversation)
   const messageIdsByConv = useAppStore((s) => s.messageIdsByConv[conversationId])
   const [scrollButtonConvId, setScrollButtonConvId] = useState<string | null>(null)

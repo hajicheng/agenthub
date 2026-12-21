@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createTemplateWorkflow, useWorkflowStore } from './workflow-store'
+import { useAppStore } from './app-store'
 
 describe('workflow-store', () => {
   afterEach(() => vi.unstubAllGlobals())
@@ -16,7 +17,6 @@ describe('workflow-store', () => {
       conversationContextId: null,
       tool: 'move',
       snapEnabled: true,
-      miniMapOpen: false,
       shortcutHelpOpen: false,
       past: [],
       future: [],
@@ -158,6 +158,19 @@ describe('workflow-store', () => {
     vi.stubGlobal('fetch', fetcher)
     await expect(store.duplicateWorkflow(other, 'conv-1')).rejects.toThrow('关联会话')
     expect(fetcher).not.toHaveBeenCalled()
+  })
+
+  it('makes a newly created workflow agent available in chat immediately', async () => {
+    const agent = { id: 'ag-wb', name: 'WorkBuddy', adapterName: 'external', providerInstanceId: 'pi-wb' }
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(Response.json({ agent }))
+      .mockResolvedValueOnce(Response.json({ agents: [agent] })))
+    await useWorkflowStore.getState().addExternalAgent({
+      name: agent.name, displayName: agent.name, driverKind: 'workbuddy',
+      agentId: null, providerInstanceId: 'pi-wb', snapshot: null, providerOptions: {},
+    }, { x: 0, y: 0 })
+    expect(useAppStore.getState().agents[agent.id]?.name).toBe('WorkBuddy')
+    expect(useAppStore.getState().providerIcons['pi-wb']).toBe('workbuddy')
   })
 
   it('omits provider options for an external Agent that only has blank defaults', async () => {

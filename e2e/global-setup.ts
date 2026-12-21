@@ -50,6 +50,7 @@ close_db()
     env: {
       ...process.env,
       AGENTHUB_DATA_DIR: E2E_DATA_DIR,
+      AGENTHUB_WORKSPACES_DIR: path.join(E2E_DATA_DIR, 'workspaces'),
     },
   })
 }

@@ -41,6 +41,7 @@ export function DirPickerDialog({
   onSelect: (absolutePath: string) => void
 }) {
   const [currentPath, setCurrentPath] = useState<string>('')
+  const [pathInput, setPathInput] = useState('')
   const [parent, setParent] = useState<string | null>(null)
   const [entries, setEntries] = useState<DirEntry[]>([])
   const [loading, setLoading] = useState(false)
@@ -52,6 +53,7 @@ export function DirPickerDialog({
     try {
       const result = await listDirectory(target)
       setCurrentPath(result.path)
+      setPathInput(result.path === DRIVES_SENTINEL ? '' : result.path)
       setParent(result.parent)
       setEntries(result.entries)
     } catch (err) {
@@ -74,16 +76,27 @@ export function DirPickerDialog({
         <DialogHeader>
           <DialogTitle>选择本地目录</DialogTitle>
           <DialogDescription>
-            导航到你希望 Agent 工作的目录，然后点「选择此目录」。
+            浏览目录或粘贴绝对路径，按回车预览。选中后 Agent 将可读写其中的真实文件。
           </DialogDescription>
         </DialogHeader>
 
         {/* 路径栏 */}
         <div className="flex items-center gap-2 rounded-md border bg-muted/40 px-2 py-1.5">
           <Folder className="size-4 shrink-0 text-muted-foreground" />
-          <code className="min-w-0 flex-1 truncate font-mono text-xs">
-            {currentPath === DRIVES_SENTINEL ? DRIVES_LABEL : currentPath || '加载中...'}
-          </code>
+          <input
+            aria-label="本地目录路径"
+            className="min-w-0 flex-1 bg-transparent font-mono text-xs"
+            value={pathInput}
+            disabled={loading}
+            placeholder={currentPath === DRIVES_SENTINEL ? DRIVES_LABEL : '输入绝对路径'}
+            onChange={(event) => setPathInput(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing && pathInput.trim()) {
+                event.preventDefault()
+                void navigate(pathInput.trim())
+              }
+            }}
+          />
           <Button
             size="sm"
             variant="ghost"
@@ -171,12 +184,12 @@ export function DirPickerDialog({
           </Button>
           <Button
             onClick={() => {
-              if (currentPath && currentPath !== DRIVES_SENTINEL) {
-                onSelect(currentPath)
+              if (pathInput.trim()) {
+                onSelect(pathInput.trim())
                 onOpenChange(false)
               }
             }}
-            disabled={!currentPath || currentPath === DRIVES_SENTINEL || loading}
+            disabled={!pathInput.trim() || loading}
           >
             选择此目录
           </Button>

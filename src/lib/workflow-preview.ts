@@ -15,7 +15,7 @@ export function workflowPreviewStages(workflow: WorkflowDocument): WorkflowNode[
   const depth = new Map<string, number>()
   const visited = new Set<string>()
   const stages: WorkflowNode[][] = []
-  const isPreviewNode = (node: WorkflowNode) => node.data.kind === 'agent' || node.data.kind === 'sub_workflow'
+  const isPreviewNode = (node: WorkflowNode) => node.data.kind === 'agent' || node.data.kind === 'bot' || node.data.kind === 'sub_workflow'
   for (const node of ready) {
     visited.add(node.id)
     const step = depth.get(node.id) ?? 0

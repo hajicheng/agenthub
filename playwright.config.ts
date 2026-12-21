@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import { defineConfig, devices } from '@playwright/test'
 
 /** E2E 专用隔离数据目录（AGENTHUB_DATA_DIR），与 global-setup 共用同一路径。 */
-export const E2E_DATA_DIR = process.env.AGENTHUB_E2E_DATA_DIR ?? path.resolve('.agenthub-data-e2e', String(process.pid))
+export const E2E_DATA_DIR = process.env.AGENTHUB_E2E_DATA_DIR ?? path.join(tmpdir(), 'agenthub-e2e', randomUUID())
 process.env.AGENTHUB_E2E_DATA_DIR = E2E_DATA_DIR
 const backendPort = Number(process.env.AGENTHUB_E2E_BACKEND_PORT ?? 8000)
 const frontendPort = Number(process.env.AGENTHUB_E2E_FRONTEND_PORT ?? 3000)
@@ -13,6 +15,7 @@ const serverEnv = {
   ...process.env,
   AGENTHUB_BACKEND_URL: backendUrl,
   AGENTHUB_DATA_DIR: E2E_DATA_DIR,
+  AGENTHUB_WORKSPACES_DIR: path.join(E2E_DATA_DIR, 'workspaces'),
   LANGFUSE_TRACING_ENABLED: 'false',
   NO_PROXY: [process.env.NO_PROXY, 'localhost', '127.0.0.1', '::1'].filter(Boolean).join(','),
 }

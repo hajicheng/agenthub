@@ -18,7 +18,8 @@ from app.services.acp_forms import answer_form
 from app.services.provider_instances import NewInstance
 
 
-async def test_acp_probe_effort_and_declared_config_forwarding():
+@pytest.mark.parametrize("kind", ["deepseek-harness", "workbuddy"])
+async def test_acp_probe_effort_and_declared_config_forwarding(kind):
     state = {
         "sessionId": "thread",
         "models": {"availableModels": [{"modelId": "current"}]},
@@ -45,9 +46,9 @@ async def test_acp_probe_effort_and_declared_config_forwarding():
         def drain_notifications(self):
             return []
 
-    instance = NewInstance(driverKind="deepseek-harness", displayName="Replay")
+    instance = NewInstance(driverKind=kind, displayName="Replay")
     client = Replay()
-    snapshot = await AcpDriver("deepseek-harness").probe(client, ".", instance)
+    snapshot = await AcpDriver(kind).probe(client, ".", instance)
     assert snapshot["models"][0]["effortLevels"] == ["low", "high"]
     runtime = AcpSessionRuntime(client, instance, ".")
     await runtime.open(None)
@@ -370,3 +371,23 @@ def test_deepseek_harness_acp_driver_and_env(tmp_path, monkeypatch):
     assert env["DEEPSEEK_API_KEY"] == "sk-ds-test"
     assert env["DEEPSEEK_BASE_URL"] == "https://api.deepseek.com"
     assert "UNRELATED_API_KEY" not in env
+
+
+def test_workbuddy_local_cli_and_credentials(monkeypatch, tmp_path):
+    from app.services.provider_instances import detect_local_drivers, runtime_env
+
+    monkeypatch.setenv("AGENTHUB_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("CODEBUDDY_API_KEY", "host-secret")
+    monkeypatch.setattr("shutil.which", lambda name: "/bin/codebuddy" if name == "codebuddy" else None)
+    assert {"driverKind": "workbuddy", "displayName": "WorkBuddy", "binaryPath": "/bin/codebuddy"} in detect_local_drivers()
+    driver = AcpDriver("workbuddy")
+    instance = NewInstance(driverKind="workbuddy", displayName="WorkBuddy")
+    env = runtime_env("pi_wb", instance)
+    assert "CODEBUDDY_API_KEY" not in env
+    assert driver.runtime_command(instance, env)[0] == ["/bin/codebuddy", "--acp"]
+    instance.config.binaryPath = "custom-cli"
+    instance.apiKey = "instance-secret"
+    isolated = runtime_env("pi_wb", instance)
+    assert isolated["CODEBUDDY_API_KEY"] == "instance-secret"
+    assert isolated["HOME"] != env["HOME"]
+    assert driver.runtime_command(instance, isolated)[0] == ["custom-cli", "--acp"]

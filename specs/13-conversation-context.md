@@ -237,9 +237,9 @@ reasoning 模型（DeepSeek R1 / OpenAI o1 等）`outputReserve` 加大到 16K-3
 
 ---
 
-## 手动上下文压缩（Phase E，第一版）
+## 共享上下文压缩（Phase E.2）
 
-第一版提供显式压缩入口，不自动触发：
+普通聊天在新一轮开始前检查未覆盖的公开历史，默认达到 24000 估算 token 的 75% 时增量压缩。每个会话只维护一条当前摘要边界，按创建时间与 rowid 排序。也可手动触发。
 
 - 用户在输入框发送 `/compact`
 - 或在 `UsageBadge` popover 点击「压缩上下文」
@@ -276,7 +276,7 @@ artifact 仍只记录 id/title，不内联全文；需要全文时 agent 继续�
 
 ### 注入顺序
 
-`buildHistoryFor` 读取同一 conversation 的最新 summary，并把它作为最早的一条 `user` role context message 注入：
+AgentRunner 将同一会话的最新摘要作为历史资料写入系统上下文，随后加入置顶。每条摘录含角色和原消息 ID，Agent 另带稳定 ID 和名称。被提及者与作者分开标注。用户决定不能从 Agent 报告推断。`build_history_for` 从摘要边界之后继续读取。
 
 ```text
 - conversation summary（如果存在）
@@ -287,21 +287,21 @@ artifact 仍只记录 id/title，不内联全文；需要全文时 agent 继续�
 
 被 summary 覆盖的普通非 pinned 消息不再重复注入，避免摘要和原文双计 token。pinned messages 不受覆盖范围影响，仍按原契约注入。
 
-### ClaudeCodeAdapter 边界
+### 外部会话边界
 
-Claude Code agent 默认通过 SDK `resume` 续接内部 session，不消费 `AdapterInput.history`。手动 compact 成功后必须清掉该 conversation 的 Claude Code session 缓存；下一轮 Claude Code run 不再 resume 老 session，而是在新 prompt 前置 `<conversation_summary>` 块。
+压缩成功后清理该会话普通聊天的 provider_sessions 记录，下一轮从摘要与最近原文恢复。独立委派和工作流不受影响。需要精确原话、核对冲突或补齐细节时，获授权的 Agent 可调用 `search_chat_history` 取回来源消息。
 
 ### UI 反馈
 
 compact 成功后，service 额外写一条 `role='system'` 的提示消息，例如：
 
 ```text
-已压缩早期上下文，覆盖 18 条消息。
+已压缩早期上下文（本地摘录），新增 18 条，累计覆盖 18 条。
 ```
 
 该系统消息只用于用户可见反馈，不参与 summary 表语义。
 
-第一版不做自动压缩；自动阈值触发留到后续 Phase E.2。
+「设置 → 上下文压缩」支持选择独立的供应商和模型，配置触发阈值、摘要长度上限和失败时的本地降级。自动与手动压缩共用指定的全局模型，无配置时保持自动本地摘录与手动按环境配置选择的行为。只接受能校验出处的引文。若关闭降级且生成失败，保留原上下文，自动跳过，手动提示。配置与边界见 `LONG_CONTEXT_DEV_DOC.md`。
 
 ---
 

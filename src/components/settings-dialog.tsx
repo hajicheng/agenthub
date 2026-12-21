@@ -36,7 +36,9 @@ import {
 import { Input } from '@/components/ui/input'
 import { WorkflowProviderSettings } from '@/components/workflow/workflow-provider-settings'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import type { GuardrailsConfig } from '@/shared/types'
+import type { CompactionConfig, GuardrailsConfig } from '@/shared/types'
+import { AGENT_BUILDER_PROVIDER_DEFAULTS } from '@/shared/agent-builder-config'
+import { useAppStore } from '@/stores/app-store'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import type { AppSettingsRow } from '@/db/schema'
 import {
@@ -62,6 +64,10 @@ interface SettingsForm {
   deploymentPublicBaseUrl: string
   guardrailsConfig: GuardrailsConfig
   workflowAgentLimit: number
+}
+
+const defaultCompaction: CompactionConfig = {
+  provider: 'inherit', model: null, thresholdPercent: 75, maxTokens: 4000, fallbackLocal: true,
 }
 
 const defaultGuardrails: GuardrailsConfig = {
@@ -181,6 +187,17 @@ export function SettingsDialog({
 
   const handleSave = async () => {
     if (busy) return
+    const compression = form.guardrailsConfig.compaction
+    if (compression) {
+      const { provider, model, thresholdPercent, maxTokens } = compression
+      if (!Number.isInteger(thresholdPercent) || thresholdPercent < 40 || thresholdPercent > 95 ||
+          !Number.isInteger(maxTokens) || maxTokens < 500 || maxTokens > 8000 ||
+          (provider !== 'inherit' && provider !== 'local' && !model?.trim())) {
+        setTab('compaction')
+        setSaveError('请填写压缩模型，并检查触发阈值和摘要上限是否在允许范围内。')
+        return
+      }
+    }
     setBusy(true)
     setSaveError('')
     try {
@@ -276,7 +293,7 @@ export function SettingsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="grid max-h-[calc(100vh-2rem)] sm:max-w-xl grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden">
+      <DialogContent className="grid max-h-[calc(100vh-2rem)] sm:max-w-2xl grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden">
         <DialogHeader>
           <DialogTitle>设置</DialogTitle>
           <DialogDescription className="sr-only">AgentHub 设置</DialogDescription>
@@ -289,7 +306,7 @@ export function SettingsDialog({
         ) : (
           <Tabs value={tab} onValueChange={setTab} className="grid min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)] gap-3">
             <div className="flex items-center justify-between gap-2">
-              <TabsList>
+              <TabsList className="min-w-0 justify-start overflow-x-auto">
                 <TabsTrigger value="keys">
                   <KeyRound className="size-3.5" />
                   供应商 Key
@@ -302,6 +319,7 @@ export function SettingsDialog({
                   <FolderUp className="size-3.5" />
                   发布
                 </TabsTrigger>
+                <TabsTrigger value="compaction">上下文压缩</TabsTrigger>
                 <TabsTrigger value="runtime">运行护栏</TabsTrigger>
                 <TabsTrigger value="providers">本机 Agent</TabsTrigger>
               </TabsList>
@@ -402,6 +420,13 @@ export function SettingsDialog({
                 />
               </TabsContent>
               <TabsContent value="providers" className="mt-0 py-1"><WorkflowProviderSettings /></TabsContent>
+              <TabsContent value="compaction" className="mt-0 py-1">
+                <CompactionSettings value={form.guardrailsConfig.compaction ?? defaultCompaction}
+                  onChange={(compaction) => {
+                    setSaveError('')
+                    setForm((f) => ({ ...f, guardrailsConfig: { ...f.guardrailsConfig, compaction } }))
+                  }} />
+              </TabsContent>
               <TabsContent value="runtime" className="mt-0 py-1">
                 <label className="mb-4 flex items-center justify-between gap-3 text-sm">
                   工作流 Agent 并发数
@@ -430,6 +455,96 @@ export function SettingsDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  )
+}
+
+function CompactionSettings({ value, onChange }: {
+  value: CompactionConfig
+  onChange: (next: CompactionConfig) => void
+}) {
+  const agents = useAppStore((s) => s.agents)
+  const { provider } = value
+  const remote = provider !== 'inherit' && provider !== 'local'
+  const defaults = {
+    deepseek: 'deepseek-chat', openai: 'gpt-4o-mini',
+    anthropic: AGENT_BUILDER_PROVIDER_DEFAULTS.anthropic.defaultModel,
+    'volcano-ark': AGENT_BUILDER_PROVIDER_DEFAULTS['volcano-ark'].defaultModel,
+  }
+  const models = new Set<string>()
+  if (remote) {
+    models.add(defaults[provider])
+    for (const agent of Object.values(agents)) {
+      if (agent.adapterName === 'custom' && agent.modelProvider === provider && agent.modelId) {
+        models.add(agent.modelId)
+      }
+    }
+  }
+  return (
+    <div className="grid gap-4 text-sm">
+      <p className="text-xs leading-5 text-muted-foreground">
+        同一聊天中的 Agent 共用一份摘要。最近对话和置顶消息保留原文，旧消息仍可搜索。
+      </p>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <SettingsChoice<CompactionConfig['provider']> label="压缩方式" value={provider}
+          choices={{ inherit: '沿用环境配置', local: '仅本地摘录', deepseek: 'DeepSeek',
+            openai: 'OpenAI', anthropic: 'Anthropic', 'volcano-ark': '火山方舟' }}
+          onChange={(next) => onChange({ ...value, provider: next,
+            model: next === 'local' || next === 'inherit' ? null : defaults[next] })} />
+        {remote && (
+          <div className="grid min-w-0 gap-1">
+            <label htmlFor="compaction-model">压缩模型</label>
+            <div className="flex min-w-0 gap-1">
+              <Input id="compaction-model" placeholder="选择或输入模型 ID" maxLength={200}
+                value={value.model ?? ''} onChange={(e) => onChange({ ...value, model: e.target.value })} />
+              <DropdownMenu>
+                <DropdownMenuTrigger render={<Button type="button" variant="outline" size="icon" aria-label="选择已有模型" />}>
+                  <ChevronDown className="size-4" />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-64">
+                  <DropdownMenuRadioGroup value={value.model ?? ''} onValueChange={(model) => onChange({ ...value, model })}>
+                    {[...models].map((model) => (
+                      <DropdownMenuRadioItem key={model} value={model} closeOnClick>
+                        <span className="break-all">{model}</span>
+                      </DropdownMenuRadioItem>
+                    ))}
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          </div>
+        )}
+      </div>
+      <p className="text-xs leading-5 text-muted-foreground">
+        {remote ? '自动压缩和 /compact 都会把脱敏后的早期对话和上次摘要发给所选模型，可能产生费用。请在「供应商 Key」或环境变量中配置全局密钥。'
+          : provider === 'local' ? '使用规则提取原文，不调用额外模型。'
+          : '未设置环境变量时，自动压缩用本地摘录，手动压缩优先使用已配置的 DeepSeek 或 OpenAI。'}
+      </p>
+      <div className="grid grid-cols-2 gap-3">
+        <label className="grid gap-1">
+          触发阈值（%）
+          <Input type="number" min={40} max={95} value={value.thresholdPercent || ''}
+            onChange={(e) => onChange({ ...value, thresholdPercent: Number(e.target.value) })} />
+          <span className="text-xs text-muted-foreground">历史预算的 40% 至 95%</span>
+        </label>
+        <label className="grid gap-1">
+          摘要上限（tokens）
+          <Input type="number" min={500} max={8000} value={value.maxTokens || ''}
+            onChange={(e) => onChange({ ...value, maxTokens: Number(e.target.value) })} />
+          <span className="text-xs text-muted-foreground">估算值，500 至 8000</span>
+        </label>
+      </div>
+      {provider !== 'local' && (
+        <div className="grid gap-1.5">
+          <label className="flex items-center gap-2">
+            <Checkbox checked={value.fallbackLocal} onCheckedChange={(fallbackLocal) => onChange({ ...value, fallbackLocal })} />
+            模型压缩失败时使用本地摘录
+          </label>
+          <p className="pl-6 text-xs text-muted-foreground">关闭后，模型不可用时跳过压缩，保留原上下文。</p>
+        </div>
+      )}
+      <button type="button" className="justify-self-start text-xs text-muted-foreground hover:underline"
+        onClick={() => onChange(defaultCompaction)}>恢复压缩默认设置</button>
+    </div>
   )
 }
 

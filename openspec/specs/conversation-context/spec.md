@@ -81,3 +81,19 @@ Built-in vision models SHALL receive up to four images across the latest three i
 #### Scenario: A user sends a screenshot
 - **WHEN** a user sends a supported screenshot without text
 - **THEN** the next vision turn includes the screenshot within budget.
+
+### Requirement: Shared conversation memory (Spec 13 Phase E.2)
+
+Ordinary chat SHALL reuse a bounded incremental summary across agents, keep recent turns verbatim and retain original messages for retrieval. Each summary entry MUST attribute its source by message ID and principal. Peer opinions MUST NOT become user decisions.
+
+#### Scenario: Long conversation with conflicting answers
+- **WHEN** the public history reaches the compaction threshold or the user invokes /compact
+- **THEN** compress the eligible prefix in order, preserve pins and recent turns, and invalidate stale ordinary provider sessions.
+- **AND** questions about exact wording, conflicting claims or missing details can retrieve original public messages using search_chat_history.
+- **AND** automatic summarization stays local unless a model provider is configured explicitly.
+
+#### Scenario: Selecting a dedicated summary model
+- **WHEN** the user selects a global provider and model for shared summaries
+- **THEN** automatic and manual compaction use that model independently of the active agent, using global credentials only.
+- **AND** the history trigger defaults to 75 percent and the estimated summary cap defaults to 4000 tokens. Both are configurable.
+- **AND** if local fallback is disabled, failed model calls preserve the previous summary boundary and native sessions without blocking ordinary chat.

@@ -8,6 +8,9 @@ import {
 } from '@xyflow/react'
 import { nanoid } from 'nanoid'
 import { create } from 'zustand'
+import { fetchAgents } from '@/lib/api'
+import { providerIcon } from '@/lib/provider-icon'
+import { useAppStore } from './app-store'
 
 import {
   persistedStoreSchema, workflowDocumentSchema, workflowProviderOptionsSchema, type CanvasTool, type WorkflowDocument,
@@ -41,6 +44,8 @@ export function createDefaultNodeData(kind: WorkflowNodeKind): WorkflowNodeData 
         triggerType: 'manual',
         inputPrompt: '输入本次工作流的初始任务目标…',
       }
+    case 'bot':
+      return { kind, title: 'Bot', description: '', prompt: '', allowTools: true }
     case 'agent':
       return {
         kind: 'agent',
@@ -254,6 +259,11 @@ function cloneSnapshot(doc: WorkflowDocument): HistorySnapshot {
 
 const sessions = new Map<string, WorkflowWsAdapter>()
 const creating = new Map<string, Promise<WorkflowDocument>>()
+
+export async function flushWorkflowEdits(id: string) {
+  const created = await creating.get(id)
+  return (await sessions.get(id)?.flushEdits()) ?? created
+}
 let mounted: string | undefined
 let hydration: Promise<void> | undefined
 
@@ -408,7 +418,6 @@ interface WorkflowStoreState {
   conversationContextId: string | null
   tool: CanvasTool
   snapEnabled: boolean
-  miniMapOpen: boolean
   shortcutHelpOpen: boolean
   past: HistorySnapshot[]
   future: HistorySnapshot[]
@@ -452,7 +461,6 @@ interface WorkflowStoreState {
   setInspectorOpen(open: boolean): void
   setTool(tool: CanvasTool): void
   toggleSnap(): void
-  toggleMiniMap(): void
   setShortcutHelpOpen(open: boolean): void
 }
 
@@ -473,7 +481,6 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
   conversationContextId: null,
   tool: 'move',
   snapEnabled: true,
-  miniMapOpen: false,
   shortcutHelpOpen: false,
   past: [],
   future: [],
@@ -577,8 +584,7 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
     if (bindConversationId && (state.activeWorkflowId !== id || state.conversationContextId !== bindConversationId)) {
       throw new Error('请从关联会话打开工作流后再复制为会话副本')
     }
-    await creating.get(id)
-    await sessions.get(id)?.flushEdits()
+    await flushWorkflowEdits(id)
     const name = `${source.name.slice(0, 197).trimEnd()} 副本`
     const copy = await duplicateRemote(id, name, bindConversationId)
     set((state) => ({ workflows: { ...state.workflows, [copy.id]: copy } }))
@@ -619,6 +625,13 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
     if (!agentId && entry.providerInstanceId) {
       const agent = await ensureWorkflowAgent(entry.providerInstanceId)
       agentId = agent.id
+      const instanceId = entry.providerInstanceId
+      const icon = providerIcon(entry.driverKind, entry.acpAgentId)
+      const chatAgent = (await fetchAgents()).find((item) => item.id === agent.id)
+      if (chatAgent) useAppStore.getState().upsertAgent(chatAgent)
+      useAppStore.setState((state) => {
+        state.providerIcons[instanceId] = icon
+      })
       set((state) => state.runtime?.workflow.id === workflowId ? { runtime: {
         ...state.runtime,
         availableAgents: [...state.runtime.availableAgents.filter((item) => item.id !== agent.id), agent],
@@ -939,7 +952,7 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
     set({
       workflows: nextWorkflows,
       selectedNodeId: id,
-      inspectorOpen: kind !== 'agent',
+      inspectorOpen: kind !== 'agent' && kind !== 'bot',
       past: [...state.past.slice(-(MAX_HISTORY - 1)), snapshot],
       future: [],
     })
@@ -1071,6 +1084,5 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
   setInspectorOpen: (open) => set((state) => ({ inspectorOpen: open && state.selectedNodeId !== null })),
   setTool: (tool) => set({ tool }),
   toggleSnap: () => set((s) => ({ snapEnabled: !s.snapEnabled })),
-  toggleMiniMap: () => set((s) => ({ miniMapOpen: !s.miniMapOpen })),
   setShortcutHelpOpen: (open) => set({ shortcutHelpOpen: open }),
 }))

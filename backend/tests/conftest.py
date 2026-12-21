@@ -8,6 +8,11 @@ from app import observability
 
 
 @pytest.fixture(autouse=True)
+def isolated_workspaces(monkeypatch, tmp_path):
+    monkeypatch.setenv("AGENTHUB_WORKSPACES_DIR", str(tmp_path / "scratch"))
+
+
+@pytest.fixture(autouse=True)
 def disable_cloud_tracing(monkeypatch):
     monkeypatch.setenv("LANGFUSE_TRACING_ENABLED", "false")
     observability._get_tracing.cache_clear()

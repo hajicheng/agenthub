@@ -102,6 +102,8 @@ message.parts = [
 
 FastAPI 后端由 `backend/app/runner/orchestration_graph.py` 定义委派工作流。同步结果回到主 Agent 工具循环，异步完成后通过 `delegated_tasks` 和队列合并唤醒。主 Agent 可用 send_to_agent 追问子任务或联系同伴，用 list_pending_requests 和 respond_pending_request 查看并代答子任务问题。权限审批仅限用户。主 Agent 用 `task_status`、`task_cancel` 管理委派。内置和本地 MCP 工具 `list_agent_runs`、`read_agent_output`、`wait_agent_run` 提供受控读取与等待，`submit_output` 提交经 Schema 校验的 JSON。详见 Spec 06、07 与 `INTER_AGENT_OUTPUT_DEV_DOC.md`。
 
+可在「设置 → 上下文压缩」指定独立模型、触发阈值、摘要上限及失败降级。压缩使用全局密钥。普通聊天按会话增量压缩较早的公开消息，共享带发言者和来源 ID 的摘要并保留最近原文。`search_chat_history` 只检索当前会话，支持按消息 ID 核对前后文。自定义 Agent 在普通聊天中默认内置此工具，委派和工作流隔离。详见 Spec 13、16 与 `LONG_CONTEXT_DEV_DOC.md`。
+
 委派可显式指定 `isolation="worktree"`，复用 `backend/app/services/worktree_service.py`。主 Agent 通过 `read_agent_output(view="diff")` 查看改动，通过 `worktree_cleanup` 回收目录并保留分支。详见 Spec 07、08。
 
 Spec 24 的可视化工作流由 `backend/app/workflow/` 调度。Agent 节点复用 `AgentRunner`、审批和工作区机制，原生会话按工作流节点的 scope 隔离。

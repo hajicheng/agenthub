@@ -8,6 +8,7 @@ const AGENTHUB_TOOL_LABELS = {
   delegate_task: '委派任务',
   list_agent_runs: '查找 Agent 运行记录',
   read_agent_output: '读取 Agent 输出',
+  search_chat_history: '搜索聊天记录',
   wait_agent_run: '等待 Agent',
   send_to_agent: '向 Agent 发消息',
   list_pending_requests: '查看子任务待处理请求',

@@ -23,18 +23,20 @@ from app.adapters.multimodal import encode_image, load_attachments
 from app.tools.registry import tool_registry
 from app.tools.types import OUTPUT_TOOL_NAMES, TASK_TOOL_NAMES, ToolContext, ToolResult
 
-TOOLS = ["read_attachment", *OUTPUT_TOOL_NAMES, *TASK_TOOL_NAMES, "send_to_agent", "submit_output", "write_artifact", "read_artifact", "deploy_artifact", "deploy_workspace", "ask_user"]
+TOOLS = ["search_chat_history", "read_attachment", *OUTPUT_TOOL_NAMES, *TASK_TOOL_NAMES, "send_to_agent", "submit_output", "write_artifact", "read_artifact", "deploy_artifact", "deploy_workspace", "ask_user"]
 
 
 class AgentHubLocalMcpServer:
     def __init__(self, ctx: ToolContext, runtime: DurableRuntime | None,
-                 emit: Callable[..., None], workspace_mode: str = "sandbox", *, has_output_schema: bool = False) -> None:
+                 emit: Callable[..., None], workspace_mode: str = "sandbox", *, has_output_schema: bool = False, allow_chat_history: bool = False) -> None:
         self.ctx = ctx
         self.runtime = runtime
         self.emit = emit
         self.allow_shell = workspace_mode == "local" or os.name != "nt"
         self.token = secrets.token_urlsafe(32)
         self.tools = {tool.name: tool for tool in tool_registry.resolve(TOOLS, can_delegate=ctx.delegate_task is not None)}
+        if not allow_chat_history:
+            self.tools.pop("search_chat_history", None)
         if not has_output_schema:
             self.tools.pop("submit_output", None)
         self.lock = asyncio.Lock()

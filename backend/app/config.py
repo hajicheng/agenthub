@@ -25,8 +25,28 @@ def get_db_path() -> Path:
     return get_data_dir() / "agenthub.db"
 
 
-def get_workspaces_root() -> Path:
-    return get_data_dir() / "workspaces"
+def get_workspaces_root(mode: str = "sandbox") -> Path:
+    if mode == "local":
+        # Local conversations keep uploads separate from the bound checkout.
+        return get_data_dir() / "workspaces"
+    override = os.environ.get("AGENTHUB_WORKSPACES_DIR")
+    root = Path(override).expanduser() if override else Path.home() / ".agenthub" / "workspaces"
+    if not root.is_absolute():
+        raise ValueError("AGENTHUB_WORKSPACES_DIR 必须是绝对路径")
+    root = root.resolve()
+    if checkout := containing_checkout(root):
+        raise ValueError(f"无项目工作目录位于 Git 仓库 {checkout} 内，请将 AGENTHUB_WORKSPACES_DIR 设为仓库外的目录")
+    return root
+
+
+def containing_checkout(root: Path) -> Path | None:
+    for folder in (root, *root.parents):
+        try:
+            (folder / ".git").lstat()
+        except FileNotFoundError:
+            continue
+        return folder
+    return None
 
 
 def get_deployments_root() -> Path:

@@ -8,7 +8,7 @@ import { fetchWorkflowProviders, probeWorkflowProvider, workflowRequest } from '
 import { useWorkflowStore } from '@/stores/workflow-store'
 
 const DRIVER_NAMES = {
-  codex: 'Codex', 'claude-code-cli': 'Claude Code', 'deepseek-harness': 'DeepSeek Harness',
+  codex: 'Codex', 'claude-code-cli': 'Claude Code', workbuddy: 'WorkBuddy', 'deepseek-harness': 'DeepSeek Harness',
   opencode: 'OpenCode', cursor: 'Cursor', pi: 'Pi', muse: 'Muse', antigravity: 'Antigravity',
   fx: 'Fx', kiro: 'Kiro', 'acp-registry': 'ACP Registry',
 }
@@ -165,6 +165,7 @@ export function WorkflowProviderSettings() {
   const unconfiguredDetected = detectedDrivers.filter(
     (entry) => !instances.some((item) => item.driverKind === entry.driverKind),
   )
+  const workBuddyPath = detectedDrivers.find((entry) => entry.driverKind === 'workbuddy')?.binaryPath
 
   return <div className="grid gap-4 text-sm">
     {instances.length > 0 && <ul className="grid gap-2">
@@ -192,6 +193,13 @@ export function WorkflowProviderSettings() {
           {item.lastSnapshot?.statusMessage && item.lastSnapshot.status !== 'ready' && (
             <p className="text-xs text-amber-600 dark:text-amber-300">{item.lastSnapshot.statusMessage}</p>
           )}
+          {item.driverKind === 'workbuddy' && item.lastSnapshot?.status === 'unauthenticated' &&
+            !item.hasApiKey && !isIsolated && (
+              <p className="break-all text-xs text-muted-foreground">
+                在终端运行 <code className="select-all">{String(item.config?.binaryPath || workBuddyPath || 'codebuddy')}</code>
+                {' '}并完成登录，然后点击「探测」。
+              </p>
+            )}
         </li>
       })}
     </ul>}
@@ -227,6 +235,12 @@ export function WorkflowProviderSettings() {
           required value={registryCommand} onChange={(event) => setRegistryCommand(event.target.value)} /></label>
       </> : <label className="grid gap-1">可执行文件路径<input className="rounded-md border px-2 py-1.5"
         placeholder="留空时使用系统 PATH" value={path} onChange={(event) => setPath(event.target.value)} /></label>}
+      {driver === 'workbuddy' && (
+        <p className="text-xs text-muted-foreground">
+          使用 WorkBuddy Code CLI。请在终端运行 codebuddy 登录，或在高级选项填写 API Key。
+          {workBuddyPath ? '已检测到 CLI，路径可留空。' : '请安装 @tencent-ai/codebuddy-code 或填写 CLI 路径，勿选择桌面应用。'}
+        </p>
+      )}
       <details className="text-xs text-muted-foreground">
         <summary className="cursor-pointer select-none py-1">高级选项（多账号 / 独立 API Key）</summary>
         <div className="mt-2 grid gap-2 text-foreground">

@@ -440,3 +440,76 @@ def test_codex_shared_history_after_mention(client, monkeypatch, mode):
     send(codex, "Continue")
     assert "FDE-answer" not in prompts[-1]
     assert len(injections) == (0 if mode == "inline" else 1)
+
+
+def test_long_chat_shares_one_summary_and_retains_recent_originals(client, monkeypatch):
+    from app.adapters.custom_adapter import CustomAgentAdapter
+    from app.adapters.mock_adapter import MockAdapter
+    from app.db.client import db_read
+
+    monkeypatch.setenv("AGENTHUB_HISTORY_TOKENS", "1024")
+    monkeypatch.setenv("AGENTHUB_SUMMARY_PROVIDER", "local")
+    monkeypatch.setattr("app.adapters.mock_adapter._pick_script", lambda _: [
+        {"kind": "text", "content": "agent response"},
+    ])
+    seen = []
+    stream = MockAdapter.stream
+
+    async def record(self, inp, abort_event):
+        seen.append(inp)
+        async for event in stream(self, inp, abort_event):
+            yield event
+
+    monkeypatch.setattr(CustomAgentAdapter, "stream", record)
+    agents = [client.post("/api/agents", json={
+        "name": name, "adapterName": "custom", "description": "Test", "systemPrompt": "Hi",
+        "modelProvider": "deepseek", "modelId": "test-model", "toolNames": tools,
+    }).json()["agent"]["id"] for name, tools in (("Alpha", []), ("Beta", ["search_chat_history", "fs_list"]))]
+    cid = client.post("/api/conversations", json={"mode": "single", "agentIds": agents[:1]}).json()["conversation"]["id"]
+    url = f"/api/conversations/{cid}"
+
+    def send(text, agent):
+        result = client.post(url + "/messages", json={"content": text, "mentionedAgentIds": [agent]})
+        result.raise_for_status()
+        for _ in range(200):
+            with db_read() as db:
+                status = db.execute("SELECT status FROM agent_runs WHERE id=?", (result.json()["runIds"][0],)).fetchone()[0]
+            if status == "complete":
+                return result.json()["messageId"]
+            time.sleep(0.03)
+        pytest.fail(status)
+
+    first = send("original choice SQLite " + "x" * 2350, agents[0])
+    send("recent question", agents[1])
+    send("what did Beta say?", agents[0])
+    send("what did Alpha say?", agents[1])
+    for inp in seen[-2:]:
+        assert first in inp.system_prompt and "Alpha" in inp.system_prompt and agents[0] in inp.system_prompt
+        assert inp.tool_names.count("search_chat_history") == 1
+        assert ("fs_list" in inp.tool_names) == (inp.agent_id == agents[1])
+        assert "read_agent_output" not in inp.tool_names
+        assert "recent question" in str(inp.history) and "original choice" not in str(inp.history)
+    assert "Beta" in str(seen[-2].history)
+    with db_read() as db:
+        assert db.execute("SELECT count(*) FROM conversation_context_summaries WHERE conversation_id=?", (cid,)).fetchone()[0] == 1
+    result = client.post(url + "/compact")
+    result.raise_for_status()
+    assert result.json()["message"]["role"] == "system"
+    assert first in result.json()["summary"]["summary"]
+    hits = client.get("/api/search", params={"q": "SQLite", "conversationId": cid}).json()["data"]["hits"]
+    assert hits[0]["messageId"] == first
+
+
+def test_compaction_settings_roundtrip_and_validation(client):
+    config = {"provider": "deepseek", "model": "summary-test", "maxTokens": 1500,
+              "thresholdPercent": 55, "fallbackLocal": False}
+    url = "/api/settings"
+
+    def patch(value):
+        return client.patch(url, json={"guardrailsConfig": {"compaction": value}})
+
+    assert patch(config).status_code == 200
+    for invalid in ({"model": "  "}, {"provider": "missing"}, {"thresholdPercent": 39},
+                    {"maxTokens": 8001}, {"fallbackLocal": "false"}):
+        assert patch({**config, **invalid}).status_code == 400
+    assert client.get(url).json()["settings"]["guardrailsConfig"]["compaction"] == config

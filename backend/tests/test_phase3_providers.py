@@ -23,13 +23,13 @@ from app.services.provider_requests import RuntimeRequests
 from app.tools.types import ToolResult
 
 
-def test_all_ten_drivers_registered_and_capabilities():
+def test_all_drivers_registered_and_capabilities():
     expected = {
         "codex", "claude-code-cli", "antigravity", "fx", "kiro", "deepseek-harness", "acp-registry",
-        "opencode", "pi", "cursor", "muse",
+        "opencode", "pi", "cursor", "muse", "workbuddy",
     }
     assert set(DRIVERS.keys()) == expected
-    for kind in ("opencode", "pi", "cursor", "muse"):
+    for kind in ("opencode", "pi", "cursor", "muse", "workbuddy"):
         assert isinstance(adapter_registry.get_adapter({"adapterName": kind}), ExternalProviderAdapter)
     assert capabilities("opencode")["threads"]["canForkThread"] is True
     assert capabilities("opencode")["turns"]["supportsActiveSteering"] is False

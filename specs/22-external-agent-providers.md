@@ -34,6 +34,7 @@
    - `antigravity`（Antigravity CLI via ACP）
    - `fx`（Fx CLI via ACP）
    - `kiro`（Kiro CLI via ACP）
+   - `workbuddy`（WorkBuddy Code CLI `codebuddy --acp`）。优先使用自定义路径，再查 PATH，最后查 `<dataDir>/tools/workbuddy/node_modules/.bin/codebuddy`。默认复用 CLI 登录态，独立密钥通过 `CODEBUDDY_API_KEY` 注入隔离目录下的进程。桌面应用不作为 CLI 使用。
    - `deepseek-harness`（DeepSeek Harness `dsh --profile acp` via ACP）
    - `acp-registry`（Agent Client Protocol Registry 动态生态 + 自定义 ACP CLI）
 2. **统一 Provider 生命周期**：支持多实例配置（同一驱动多个账号/Profile）、健康检查与版本升级提示、认证状态与登录流、动态模型目录与选项（thinking/effort/mode）、Skills / Slash Commands 发现、用量限额读取。
@@ -60,7 +61,8 @@
 | 8 | `fx` | `@t3tools/provider-fx` + `provider-acp` | ACP JSON-RPC 2.0 over stdio + `fx.steer` 扩展 | 原生 Python `AcpClient` + Fx Flavor | ✅ | ✅ | ✅ | — / — | — | ✅ | ✅ / ✅ | ✅ | — |
 | 9 | `kiro` | `@t3tools/provider-kiro` + `provider-acp` | ACP JSON-RPC 2.0 over stdio + `_session/steer` / `_kiro/session/compact` | 原生 Python `AcpClient` + Kiro Flavor | ✅ | ✅ | ✅ | ✅ / — | ✅ | ✅ | ✅ / ✅ | ✅ | — |
 | 10 | `deepseek-harness` | AgentHub 扩展（共享 `provider-acp` 引擎） | `dsh --profile acp` ACP JSON-RPC 2.0 over stdio（`DSH_HOME` 隔离） | 原生 Python `AcpClient` | ✅ | ✅（按能力协商） | 按能力 | 按能力 | 按能力 | ✅ | ✅ / ✅ | ✅ | — |
-| 11 | `acp-registry` | `@t3tools/provider-acp-registry` + `provider-acp` | ACP Registry 索引 + 托管安装（`npx@exact`/`uvx@exact`/SHA-256 归档）+ 自定义 ACP CLI | 原生 Python `AcpClient` + Registry Manager + 厂商 Flavor | ✅ | ✅（按能力协商） | 按能力 | 按能力 | 按能力 | ✅ | ✅ / ✅ | ✅（含 Claude/Copilot/Devin 等） | — |
+| 11 | `workbuddy` | AgentHub 扩展 | `codebuddy --acp` stdio | 原生 Python `AcpClient` | ✅ | 按能力 | 按能力 | 按能力 | 按能力 | 按能力 | 按能力 | 按能力 | — |
+| 12 | `acp-registry` | `@t3tools/provider-acp-registry` + `provider-acp` | ACP Registry 索引 + 托管安装（`npx@exact`/`uvx@exact`/SHA-256 归档）+ 自定义 ACP CLI | 原生 Python `AcpClient` + Registry Manager + 厂商 Flavor | ✅ | ✅（按能力协商） | 按能力 | 按能力 | 按能力 | ✅ | ✅ / ✅ | ✅（含 Claude/Copilot/Devin 等） | — |
 
 > 注：`acp-registry` 除通用 ACP 协议外，复刻 t3code 内置的厂商兼容 Flavor（`claude-acp`、`copilot-acp`、`devin-acp`、`droid-acp`、`kimi-acp`、`omp-acp`、`opencode-acp`、`mistral-vibe` 等），并允许用户直接搜索安装 ACP Registry（`https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json`）中的任意 Agent（如 Gemini CLI、GitHub Copilot、Devin 等）或手动填写自定义 ACP 命令。
 
@@ -432,7 +434,7 @@ CREATE INDEX IF NOT EXISTS idx_provider_sessions_conv ON provider_sessions(conve
 
 ## 10. 后端 REST API 设计（FastAPI）
 
-- `GET /api/providers/drivers` — 列出全部 10 种内置 Driver 元数据与默认配置 schema
+- `GET /api/providers/drivers` — 列出全部内置 Driver 元数据与默认配置 schema
 - `GET /api/providers/instances` — 列出已配置的 Provider 实例及缓存快照
 - `POST /api/providers/instances` / `PATCH /api/providers/instances/{id}` / `DELETE /api/providers/instances/{id}` — 多实例 CRUD
 - `POST /api/providers/instances/{id}/probe` — 立即触发健康/模型/技能探测（可传 `cwd`）

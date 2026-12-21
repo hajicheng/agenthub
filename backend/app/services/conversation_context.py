@@ -1,11 +1,18 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from typing import Any
 
 from app.adapters.multimodal import build_openai_user_content, load_attachments
 from app.db.client import db_read, parse_json, row_to_message
 from app.observability import trace_step
+
+
+PUBLIC_CHAT = """m.role IN ('user','agent') AND m.status='complete'
+    AND r.parent_run_id IS NULL AND r.delegate_scope IS NULL
+    AND COALESCE(r.request_id,'') NOT LIKE 'workflow:%'
+    AND NOT EXISTS (SELECT 1 FROM workflow_node_runs n WHERE n.agent_run_id=m.run_id)"""
 
 
 def estimate_tokens(text: str | list[dict]) -> int:
@@ -34,8 +41,10 @@ def build_history_for(
     *,
     conversation_id: str,
     current_agent_id: str,
+    current_bot_id: str | None = None,
     exclude_message_id: str | None = None,
     after_created_at: int | None = None,
+    after_message_id: str | None = None,
     max_tokens: int = 24000,
     supports_vision: bool = False,
     max_history_images: int = 4,
@@ -61,11 +70,17 @@ def build_history_for(
                 """SELECT m.* FROM messages m LEFT JOIN agent_runs r ON r.id = m.run_id
                 WHERE m.conversation_id = ? AND r.parent_run_id IS NULL AND r.delegate_scope IS NULL
                   AND (? IS NULL OR m.run_id IS NULL OR m.run_id != ?)
+                  AND (? IS NULL OR (m.created_at,m.rowid) > (
+                       SELECT created_at,rowid FROM messages WHERE id=? AND conversation_id=?))
                 ORDER BY m.created_at ASC, m.rowid ASC""",
-                (conversation_id, exclude_run_id, exclude_run_id),
+                (conversation_id, exclude_run_id, exclude_run_id, after_message_id, after_message_id, conversation_id),
             ).fetchall()
         agent_rows = conn.execute("SELECT id, name FROM agents").fetchall()
-    agent_names = {r["id"]: r["name"] for r in agent_rows}
+    counts = Counter(r["name"] for r in agent_rows)
+    agent_names = {
+        r["id"]: r["name"] if counts[r["name"]] == 1 else f"{r['name']} ({r['id']})"
+        for r in agent_rows
+    }
 
     messages = [] if isolated else [row_to_message(r) for r in rows]
     chat_msgs: list[dict[str, Any]] = []
@@ -84,7 +99,7 @@ def build_history_for(
     for m in messages:
         if exclude_message_id and m["id"] == exclude_message_id:
             continue
-        if after_created_at is not None and m["createdAt"] <= after_created_at:
+        if not after_message_id and after_created_at is not None and m["createdAt"] <= after_created_at:
             continue
         if native_chat and m["status"] != "complete":
             continue
@@ -96,7 +111,8 @@ def build_history_for(
                 inserted_inheritance = True
             continue
         text = extract_text_from_parts(m["parts"])
-        if m["role"] == "agent" and m["agentId"] == current_agent_id and m["status"] in ("aborted", "error"):
+        same_speaker = m["agentId"] == current_agent_id and m.get("botId") == current_bot_id
+        if m["role"] == "agent" and same_speaker and m["status"] in ("aborted", "error"):
             completed = {part.get("callId") for part in m["parts"] if part.get("type") == "tool_result"}
             pending = [
                 {"id": part.get("callId"), "type": "function",
@@ -113,10 +129,10 @@ def build_history_for(
             if supports_vision and (ids := [p["attachmentId"] for p in m["parts"] if p["type"] == "image_attachment"]):
                 image_turns.append((chat_msgs[-1], ids))
         elif m["role"] == "agent":
-            if m["agentId"] == current_agent_id:
+            if same_speaker:
                 chat_msgs.append({"role": "assistant", "content": text})
             else:
-                name = agent_names.get(m["agentId"] or "", m["agentId"] or "Agent")
+                name = m.get("botName") or agent_names.get(m["agentId"] or "", m["agentId"] or "Agent")
                 chat_msgs.append({"role": "user", "content": f"[{name}]: {text}"})
                 if native_chat:
                     chat_msgs[-1]["peerMessageId"] = m["id"]
@@ -166,7 +182,9 @@ def build_resumed_tool_context(conversation_id: str, current_agent_id: str, run_
         source = conn.execute(
             """SELECT * FROM agent_runs WHERE conversation_id = ? AND parent_run_id IS NULL
                AND rowid < (SELECT rowid FROM agent_runs WHERE id = ?)
-               ORDER BY started_at DESC, rowid DESC LIMIT 1""", (conversation_id, run_id),
+               AND json_extract(bot_member_json, '$.id') IS
+                   (SELECT json_extract(bot_member_json, '$.id') FROM agent_runs WHERE id = ?)
+               ORDER BY started_at DESC, rowid DESC LIMIT 1""", (conversation_id, run_id, run_id),
         ).fetchone()
         if not source or source["agent_id"] != current_agent_id or source["state"] not in ("aborted", "paused", "interrupted"):
             return None, []
@@ -259,9 +277,11 @@ def get_pinned_messages_block(conversation_id: str) -> str:
             return ""
         placeholders = ",".join("?" for _ in pinned_ids)
         rows = conn.execute(
-            f"""SELECT m.* FROM messages m LEFT JOIN agent_runs r ON r.id = m.run_id
-            WHERE m.id IN ({placeholders}) AND r.parent_run_id IS NULL ORDER BY m.created_at ASC""",
-            pinned_ids,
+            f"""SELECT m.*,a.name FROM messages m LEFT JOIN agent_runs r ON r.id = m.run_id
+            LEFT JOIN agents a ON a.id=m.agent_id
+            WHERE m.conversation_id=? AND m.id IN ({placeholders}) AND {PUBLIC_CHAT}
+            ORDER BY m.created_at,m.rowid""",
+            (conversation_id, *pinned_ids),
         ).fetchall()
     if not rows:
         return ""
@@ -270,6 +290,7 @@ def get_pinned_messages_block(conversation_id: str) -> str:
         m = row_to_message(r)
         text = extract_text_from_parts(m["parts"])
         if text:
-            lines.append(f"- [{m['role']}] {text}")
+            speaker = "user" if m["role"] == "user" else f"agent {r['name']} ({m['agentId']})"
+            lines.append(f"- [{speaker} {m['id']}] {text}")
     lines.append("</pinned_messages>")
     return "\n".join(lines) if len(lines) > 2 else ""

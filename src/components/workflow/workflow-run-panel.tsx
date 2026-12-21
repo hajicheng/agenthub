@@ -158,7 +158,7 @@ export function WorkflowRunPanel({ contextConversationId }: { contextConversatio
           void fetchConversations().then((items) => {
             setConversations(items)
             hydrateChat(run.conversationId)
-            setMode('conversations')
+            setMode(items.find(c => c.id === run.conversationId)?.isBot ? 'bots' : 'conversations')
           }).catch((error) => setError(String(error)))
         }}>查看执行会话</Button>}
       </div>

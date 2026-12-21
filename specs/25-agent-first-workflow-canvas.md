@@ -47,6 +47,7 @@ Spec 24 已完成后端 DAG 编排引擎（`WorkflowEngine`）、全站 WebSocke
 export const EXTERNAL_DRIVER_KINDS = [
   'codex',
   'claude-code-cli',
+  'workbuddy',
   'deepseek-harness',
   'opencode',
   'cursor',
@@ -141,7 +142,7 @@ class NodeData(BaseModel):
 |---|---|---|---|---|
 | **Codex** (`codex`) | `model/list`（已有） | `drivers.py:114` 当前未提取 `supportedReasoningEfforts` | `adapter.py:155` 已传 `turn/start.effort` | 在 `CodexDriver.probe` 中提取 `supportedReasoningEfforts`（映射为 `effortLevels`）与 `defaultReasoningEffort`；若返回缺失，按推理模型兜底 `['low', 'medium', 'high', 'xhigh']`。 |
 | **Claude Code CLI** (`claude-code-cli`) | `q.supportedModels()`（已有） | `worker.mjs:99` 当前仅返回 `id/name` | `adapter.py:169` + `worker.mjs:55` 已传 `options.effort` | 在 `worker.mjs` `driver.probe` 中透传 SDK 返回的 `supportedEffortLevels` / `supportsEffort`；若 SDK 未显式返回，对支持推理的 Claude 模型提供标准档位 `['low', 'medium', 'high', 'max']`。 |
-| **ACP 驱动** (`deepseek-harness` / `antigravity` / `fx` / `kiro` / `acp-registry`) | `availableModels` 或 `configOptions[category=model]`（已有） | `acp.py:147` 已返回 `configOptions` | `acp.py:211-225` 已将 `reasoningEffort` 映射到 `thought_level` / `thinking` / `effort` / `reasoning_effort` / `effortLevel` / `thoughtLevel` | 1) 在 `AcpDriver.probe` 从 `configOptions` 中解析并回填到 `models[*].effortLevels`（或顶层默认选项）便于统一渲染；<br>2) `AcpSessionRuntime.configure` 补充透传 `options.get("acpConfig")` 中的额外 `configId -> value`（仅限当前 `state.configOptions` 声明的合法 ID）。 |
+| **ACP 驱动** (`workbuddy` / `deepseek-harness` / `antigravity` / `fx` / `kiro` / `acp-registry`) | `availableModels` 或 `configOptions[category=model]`（已有） | `acp.py:147` 已返回 `configOptions` | `acp.py:211-225` 已将 `reasoningEffort` 映射到 `thought_level` / `thinking` / `effort` / `reasoning_effort` / `effortLevel` / `thoughtLevel` | 1) 在 `AcpDriver.probe` 从 `configOptions` 中解析并回填到 `models[*].effortLevels`（或顶层默认选项）便于统一渲染；<br>2) `AcpSessionRuntime.configure` 补充透传 `options.get("acpConfig")` 中的额外 `configId -> value`（仅限当前 `state.configOptions` 声明的合法 ID）。 |
 | **Pi** (`pi`) | `get_available_models`（已有） | `pi.py:434` 已探测 `supportsReasoning` | `pi.py:486-488` 已调 `set_thinking_level` | 当 `supportsReasoning=True` 时，在 `PiDriver.probe` 中填充 `effortLevels: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh']`。 |
 | **Muse** (`muse`) | `models/list`（已有） | `muse-worker.mjs:221` 已探测 `supportsReasoning` | `muse-worker.mjs:189` 已传 `reasoningEffort` | 若 `models/list` 返回 `effortLevels` 则直透；否则 `supportsReasoning=true` 时兜底 `['low', 'medium', 'high']`。 |
 | **OpenCode** (`opencode`) | `/config/providers`（已有） | 视 OpenCode 模型元数据 `variants` / `reasoning` | `opencode.py:554` 尚未透传 `variant` | 若模型支持 `variants` 或 `reasoningEffort`，在 `prompt_async` 中按 OpenCode API 传递 `variant`；不支持时安全忽略。 |
@@ -298,6 +299,7 @@ flowchart LR
 |---|---|---|
 | `codex` | `/icons/skills/codex.svg` | 是（`invert`） |
 | `claude-code-cli` | `/icons/skills/claude.svg` | 否 |
+| `workbuddy` | `/icons/skills/workbuddy.svg` | 否 |
 | `deepseek-harness` | `/icons/skills/deepseek-harness.svg` | 否 |
 | `opencode` | `/icons/skills/opencode.svg` | 否 |
 | `cursor` | `/icons/skills/cursor.svg` | 是（`invert`） |

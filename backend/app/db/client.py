@@ -16,22 +16,23 @@ _conn: sqlite3.Connection | None = None
 logger = logging.getLogger(__name__)
 
 
-def _recover_sandbox_paths(conn: sqlite3.Connection, workspaces_root: Path) -> None:
+def _recover_sandbox_paths(conn: sqlite3.Connection) -> None:
     rows = conn.execute("SELECT conversation_id, root_path FROM workspaces WHERE mode = 'sandbox'").fetchall()
     with conn:
         for row in rows:
             try:
                 if Path(row["root_path"]).is_dir():
                     continue
+                workspaces_root = get_workspaces_root()
                 current = workspaces_root / row["conversation_id"]
                 if current.parent != workspaces_root or current.resolve() != current:
                     continue
-                current.mkdir(exist_ok=True)
+                current.mkdir(mode=0o700, parents=True, exist_ok=True)
                 conn.execute(
                     "UPDATE workspaces SET root_path = ? WHERE conversation_id = ?",
                     (str(current), row["conversation_id"]),
                 )
-            except OSError as exc:
+            except (OSError, ValueError, RuntimeError) as exc:
                 logger.warning("Sandbox directory recovery failed for %s (%s)", row["conversation_id"], type(exc).__name__)
 
 
@@ -43,7 +44,6 @@ def init_db(db_path: str | None = None) -> sqlite3.Connection:
         if db_path is None:
             data_dir = get_data_dir()
             data_dir.mkdir(parents=True, exist_ok=True)
-            get_workspaces_root().mkdir(parents=True, exist_ok=True)
             target = str(get_db_path())
         else:
             target = db_path
@@ -54,7 +54,7 @@ def init_db(db_path: str | None = None) -> sqlite3.Connection:
         conn.execute("PRAGMA foreign_keys = ON")
         bootstrap_database(conn)
         if db_path is None:
-            _recover_sandbox_paths(conn, get_workspaces_root().resolve())
+            _recover_sandbox_paths(conn)
         _conn = conn
         return conn
 
@@ -160,6 +160,9 @@ def row_to_conversation(row: sqlite3.Row, ws_mode: str = "sandbox", ws_bound_pat
         "workspaceMode": ws_mode,
         "workspaceBoundPath": ws_bound_path,
         "workflowId": row["workflow_id"],
+        "isBot": bool(row["is_bot"]),
+        "botGroup": parse_json(row["bot_group_json"]) if row["is_bot"] else None,
+        "botProfile": parse_json(row["bot_profile_json"]) if row["is_bot"] else None,
         "runtimeOverrides": parse_json(row["runtime_overrides_json"], {}) if "runtime_overrides_json" in row.keys() else {},
     }
 
@@ -170,6 +173,8 @@ def row_to_message(row: sqlite3.Row) -> dict[str, Any]:
         "conversationId": row["conversation_id"],
         "role": row["role"],
         "agentId": row["agent_id"],
+        "botId": row["bot_id"] if "bot_id" in row.keys() else None,
+        "botName": row["bot_name"] if "bot_name" in row.keys() else None,
         "parts": parse_json(row["parts"], []),
         "status": row["status"],
         "parentMessageId": row["parent_message_id"],

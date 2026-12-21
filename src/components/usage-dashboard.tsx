@@ -426,7 +426,7 @@ export function UsageDashboard() {
                     color: SERIES_COLORS[idx % SERIES_COLORS.length],
                     onClick: () => {
                       setActiveConversation(c.id)
-                      setSidebarMode('conversations')
+                      setSidebarMode(useAppStore.getState().conversations[c.id]?.isBot ? 'bots' : 'conversations')
                     },
                   }))}
                 />

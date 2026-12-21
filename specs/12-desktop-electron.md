@@ -172,7 +172,7 @@ async function startEmbeddedServer(): Promise<number> {
 ### 5.1 现状
 
 - DB：`process.cwd()/.agenthub-data/agenthub.db` —— 运行目录 = 仓库根
-- Workspace：`process.cwd()/.agenthub-data/workspaces/<convId>/`
+- 新建无项目工作空间默认位于 `~/.agenthub/workspaces/<convId>/`。
 
 打包后 `process.cwd()` 是用户启动 app 的目录（macOS 通常是 `/`），写不进去也不对。
 
@@ -194,23 +194,7 @@ process.env.AGENTHUB_DATA_DIR = app.isPackaged
   : path.resolve(__dirname, '../..', '.agenthub-data')  // 回到仓库根
 ```
 
-改 `src/db/client.ts`：
-
-```ts
-const DATA_DIR = process.env.AGENTHUB_DATA_DIR
-  ?? path.resolve(process.cwd(), '.agenthub-data')      // web 模式兜底
-```
-
-改 `src/server/conversation-service.ts`：
-
-```ts
-const WORKSPACES_ROOT = path.join(
-  process.env.AGENTHUB_DATA_DIR ?? path.resolve(process.cwd(), '.agenthub-data'),
-  'workspaces',
-)
-```
-
-**为什么走 env var 而不是改成 export const fn**：减少 src 侧改动；env var 一处设置，DB 与 workspace 自动跟随；测试期可 stub。
+FastAPI 通过 `backend/app/config.py` 读取数据目录。无项目会话独立使用 `AGENTHUB_WORKSPACES_DIR` 或默认的 `~/.agenthub/workspaces`，创建前检查真实路径及其所有父目录的 `.git` 标记。已存在的目录沿用数据库中的路径。本地项目仍以绑定路径为工作目录，附件由数据目录管理。
 
 **迁移现有 DB**：本地用户可手动把 `.agenthub-data/` 整个拷贝到 `~/Library/Application Support/AgentHub/data`。Phase 1 不做自动迁移（用户量小、迁移逻辑容易出 corner case；提供文档说明即可）。
 

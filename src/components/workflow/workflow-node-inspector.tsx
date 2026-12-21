@@ -6,7 +6,7 @@ import { useState } from 'react'
 import { z } from 'zod'
 
 import { issueWebhookToken, revokeWebhookToken } from '@/lib/ws/workflow-ws-service'
-import { useAppStore } from '@/stores/app-store'
+import { useAppStore, useConversationList } from '@/stores/app-store'
 import { useWorkflowStore } from '@/stores/workflow-store'
 
 import { formatStats, parseNodeStats } from './workflow-stats'
@@ -40,6 +40,7 @@ function WorktreeChanges({ output }: { output: string }) {
 }
 
 export function WorkflowNodeInspector() {
+  const availableBots = useConversationList().filter(c => c.isBot && !c.archived)
   const workflows = useWorkflowStore((s) => s.workflows)
   const activeWorkflowId = useWorkflowStore((s) => s.activeWorkflowId)
   const selectedNodeId = useWorkflowStore((s) => s.selectedNodeId)
@@ -274,6 +275,30 @@ export function WorkflowNodeInspector() {
                   <option key={agent.id} value={agent.id}>{agent.name}</option>)}
               </select>
             </Field>
+          </>
+        )}
+
+        {data.kind === 'bot' && (
+          <>
+          <Field label="来源 Bot 或群聊">
+            <select aria-label="来源 Bot 或群聊" className="w-full rounded-lg border border-white/15 bg-[#18181b] p-2"
+              value={data.botId ?? ''} onChange={e => {
+                const selected = availableBots.find(c => c.id === e.target.value)
+                if (selected) updateNodeData(node.id, { botId: selected.id, title: selected.title })
+              }}>
+              {!availableBots.some(c => c.id === data.botId) && <option value={data.botId ?? ''} disabled>来源不可用，请重新选择</option>}
+              {availableBots.map(c => <option value={c.id} key={c.id}>{c.botGroup ? '群聊' : 'Bot'} · {c.title}</option>)}
+            </select>
+          </Field>
+          <Field label="Bot 任务">
+            <textarea rows={5} value={data.prompt ?? ''} placeholder="留空时使用上游输出或初始输入"
+              onChange={e => updateNodeData(node.id, { prompt: e.target.value })}
+              className="w-full resize-y rounded-xl border border-cyan-400/25 bg-cyan-500/10 p-3 text-xs text-cyan-100" />
+            <label className="mt-2 flex items-center gap-2 text-xs">
+              <input type="checkbox" checked={!!data.allowTools} onChange={e => updateNodeData(node.id, { allowTools: e.target.checked })} />
+              允许普通 Bot 使用工具（编排 Bot 使用自身节点配置）
+            </label>
+          </Field>
           </>
         )}
 

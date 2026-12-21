@@ -58,6 +58,12 @@ agents {
 
 ## 2. conversations
 
+群聊使用 `conversations.bot_group_json` 存成员身份快照及默认回复者。运行时 `agent_runs.bot_member_json` 和 `workflow_runs.bot_member_json` 携带执行身份，`messages.bot_id`、`messages.bot_name` 标记实际发言者。字段均为可空 TEXT，通过启动迁移补齐。
+
+`bot_profile_json TEXT` 存储 Bot 头像与职责。历史记录默认 NULL。模型和推理强度写入原有会话级 runtime_overrides_json，权限复用 approval_mode。
+
+`is_bot INTEGER NOT NULL DEFAULT 0` 由 SQLite bootstrap 兼容迁移。Bot 复用会话生命周期，编排型 Bot 的 `workflow_id` 指向发布时生成的独立副本。
+
 ```ts
 conversations {
   id                       text PK           // conv_<nanoid>
@@ -140,7 +146,7 @@ INDEX idx_artifacts_conv ON (conversation_id)
 workspaces {
   id              text PK              // ws_<nanoid>
   conversation_id text NOT NULL UNIQUE FK→conversations.id  ON DELETE CASCADE
-  root_path       text NOT NULL        // 绝对路径，物理位于 .agenthub-data/workspaces/<conversationId>/
+  root_path       text NOT NULL        // 绝对路径，新沙箱默认 ~/.agenthub/workspaces/<conversationId>/
   mode            text NOT NULL default 'sandbox'  // 'sandbox' | 'local'
   bound_path      text                 // mode='local' 时填，绝对路径；sandbox 时为 null
   created_at      int  NOT NULL

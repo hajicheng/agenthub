@@ -22,7 +22,7 @@ from app.services.env_policy import build_sandbox_env
 
 DriverKind = Literal[
     "codex", "claude-code-cli", "antigravity", "fx", "kiro", "deepseek-harness", "acp-registry",
-    "opencode", "pi", "cursor", "muse",
+    "opencode", "pi", "cursor", "muse", "workbuddy",
 ]
 
 
@@ -85,6 +85,7 @@ NON_EXTERNAL_ADAPTERS = {"custom", "mock", "claude-code"}
 LOCAL_CLI_SPECS: tuple[tuple[DriverKind, str, str], ...] = (
     ("codex", "codex", "Codex"),
     ("claude-code-cli", "claude", "Claude Code"),
+    ("workbuddy", "codebuddy", "WorkBuddy"),
     ("opencode", "opencode", "OpenCode"),
     ("cursor", "cursor-agent", "Cursor"),
     ("pi", "pi", "Pi"),
@@ -99,6 +100,9 @@ LOCAL_CLI_SPECS: tuple[tuple[DriverKind, str, str], ...] = (
 def find_local_binary(driver_kind: str, binary: str) -> str | None:
     if found := shutil.which(binary):
         return found
+    if driver_kind == "workbuddy":
+        bin_dir = get_data_dir() / "tools" / "workbuddy" / "node_modules" / ".bin"
+        return shutil.which(str(bin_dir / "codebuddy"))
     if driver_kind == "deepseek-harness":
         candidates: list[Path] = []
         if os.name == "nt":
@@ -361,6 +365,8 @@ def runtime_env(instance_id: str, instance: NewInstance) -> dict[str, str]:
             env.setdefault("SSH_CONNECTION", "127.0.0.1 0 127.0.0.1 0")
             if instance.apiKey:
                 env["GOOGLE_API_KEY"] = instance.apiKey
+        elif instance.driverKind == "workbuddy" and instance.apiKey:
+            env["CODEBUDDY_API_KEY"] = instance.apiKey
         elif instance.driverKind == "deepseek-harness":
             dsh_home = Path(instance.config.homePath or Path.home() / ".dsh").resolve() if inherit else home
             env["DSH_HOME"] = str(dsh_home)

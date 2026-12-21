@@ -5,11 +5,13 @@ import os
 import re
 import shutil
 import sqlite3
+import tempfile
 import time
 from contextlib import nullcontext
+from pathlib import Path
 from typing import Any, Literal
 
-from app.config import PIN_LIMIT_PER_CONVERSATION, get_workspaces_root
+from app.config import PIN_LIMIT_PER_CONVERSATION, containing_checkout, get_workspaces_root
 from app.db.client import (
     db_read,
     db_tx,
@@ -64,34 +66,7 @@ def workflow_conversation_roster(
     return "group", roster if lead else ["ag_orchestrator", *roster]
 
 
-def create_conversation(
-    *,
-    mode: str,
-    agent_ids: list[str],
-    title: str | None = None,
-    bound_path: str | None = None,
-    transaction: sqlite3.Connection | None = None,
-    workflow_id: str | None = None,
-) -> dict[str, Any]:
-    if not agent_ids:
-        raise ValueError("At least one agent is required")
-    if mode == "single" and len(agent_ids) != 1:
-        raise ValueError("Single conversation requires exactly one agent")
-    if mode == "group" and len(set(agent_ids)) < 2:
-        raise ValueError("Group conversation requires at least two agents")
-
-    placeholders = ",".join("?" for _ in agent_ids)
-    with (db_read() if transaction is None else nullcontext(transaction)) as conn:
-        agent_rows = conn.execute(
-            f"SELECT * FROM agents WHERE id IN ({placeholders})", agent_ids
-        ).fetchall()
-    if len(agent_rows) != len(set(agent_ids)):
-        found = {r["id"] for r in agent_rows}
-        missing = [aid for aid in agent_ids if aid not in found]
-        raise ValueError(f"Agents not found: {', '.join(missing)}")
-    if mode == "group" and sum(bool(row["is_orchestrator"]) for row in agent_rows) != 1:
-        raise ValueError("群聊需要选择一位主 Agent（Orchestrator）")
-
+def _workspace_binding(bound_path: str | None) -> tuple[str, str | None]:
     workspace_mode = "sandbox"
     resolved_bound_path: str | None = None
     if bound_path and bound_path.strip():
@@ -100,9 +75,9 @@ def create_conversation(
             raise ValueError(
                 f"boundPath must start with a drive letter (e.g. D:\\projects\\foo) on Windows: {raw}"
             )
-        candidate = os.path.abspath(raw)
-        if not os.path.isabs(candidate):
+        if not os.path.isabs(raw):
             raise ValueError("boundPath must be absolute")
+        candidate = os.path.abspath(raw)
         if not os.path.exists(candidate):
             raise ValueError(f"Path does not exist: {candidate}")
         if not os.path.isdir(candidate):
@@ -114,21 +89,125 @@ def create_conversation(
         workspace_mode = "local"
         resolved_bound_path = candidate
 
+    return workspace_mode, resolved_bound_path
+
+
+def _sandbox_for_switch(ws: sqlite3.Row) -> str:
+    previous = Path(ws["root_path"])
+    if not previous.is_absolute() or previous.resolve() != previous or previous.name != ws["conversation_id"]:
+        raise ValueError("会话工作目录路径异常")
+    if previous.is_dir() and not containing_checkout(previous.parent):
+        return str(previous)
+    root = get_workspaces_root()
+    target = root / previous.name
+    if target.exists() or target.is_symlink():
+        raise ValueError("目标沙箱目录已存在，无法安全切换")
+    root.mkdir(parents=True, exist_ok=True)
+    # Older local conversations kept their managed uploads under the app checkout.
+    with tempfile.TemporaryDirectory(dir=root) as stage:
+        folder = Path(stage) / previous.name
+        if previous.is_dir():
+            shutil.copytree(previous, folder, symlinks=True)
+        else:
+            folder.mkdir(mode=0o700)
+        folder.rename(target)
+    return str(target)
+
+
+async def switch_workspace(conversation_id: str, bound_path: str | None, confirmed: bool) -> dict[str, Any]:
+    from app.services.external_sessions import external_sessions
+
+    if bound_path is not None and not bound_path.strip():
+        raise ValueError("请选择有效的本地目录")
+    mode, path = _workspace_binding(bound_path)
+    with db_tx() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT * FROM conversations WHERE id=?", (conversation_id,)).fetchone()
+        ws = conn.execute("SELECT * FROM workspaces WHERE conversation_id=?", (conversation_id,)).fetchone()
+        if not row or not ws:
+            raise ValueError("会话不存在")
+        if (ws["mode"], ws["bound_path"]) == (mode, path):
+            return _with_workspace_meta(conn, row)
+        _check_workflows_settled(conn, conversation_id)
+        busy = conn.execute("""
+            SELECT 1 FROM agent_runs WHERE conversation_id=? AND (status IN ('queued','running') OR state='paused')
+            UNION ALL SELECT 1 FROM background_tasks WHERE conversation_id=? AND status IN ('running','input_required')
+            UNION ALL SELECT 1 FROM run_message_queue WHERE conversation_id=? AND status IN ('queued','sending','paused')
+            LIMIT 1
+        """, (conversation_id,) * 3).fetchone()
+        if busy:
+            raise RuntimeError("请先结束当前会话的任务并处理排队消息，再切换工作目录")
+        if not confirmed and conn.execute("SELECT 1 FROM messages WHERE conversation_id=? LIMIT 1",
+                                          (conversation_id,)).fetchone():
+            raise RuntimeError("会话已有消息，请确认后再切换工作目录")
+        root = _sandbox_for_switch(ws) if mode == "sandbox" else ws["root_path"]
+        conn.execute("UPDATE workspaces SET mode=?, bound_path=?, root_path=? WHERE conversation_id=?",
+                     (mode, path, root, conversation_id))
+        conn.execute("DELETE FROM provider_sessions WHERE conversation_id=?", (conversation_id,))
+        conn.execute("DELETE FROM tool_approval_grants WHERE conversation_id=?", (conversation_id,))
+        conn.execute("UPDATE conversations SET updated_at=? WHERE id=?", (int(time.time() * 1000), conversation_id))
+        updated = conn.execute("SELECT * FROM conversations WHERE id=?", (conversation_id,)).fetchone()
+        result = _with_workspace_meta(conn, updated)
+    await external_sessions.close(conversation_id)
+    return result
+
+
+def create_conversation(
+    *,
+    mode: str,
+    agent_ids: list[str],
+    title: str | None = None,
+    bound_path: str | None = None,
+    transaction: sqlite3.Connection | None = None,
+    workflow_id: str | None = None,
+    is_bot: bool = False,
+    bot_profile: dict[str, str] | None = None,
+    bot_launch: dict[str, str] | None = None,
+    bot_group: dict | None = None,
+) -> dict[str, Any]:
+    if not agent_ids:
+        raise ValueError("At least one agent is required")
+    if mode == "single" and len(agent_ids) != 1:
+        raise ValueError("Single conversation requires exactly one agent")
+    if mode == "group" and not bot_group and len(set(agent_ids)) < 2:
+        raise ValueError("Group conversation requires at least two agents")
+
+    placeholders = ",".join("?" for _ in agent_ids)
+    with (db_read() if transaction is None else nullcontext(transaction)) as conn:
+        agent_rows = conn.execute(
+            f"SELECT * FROM agents WHERE id IN ({placeholders})", agent_ids
+        ).fetchall()
+    if len(agent_rows) != len(set(agent_ids)):
+        found = {r["id"] for r in agent_rows}
+        missing = [aid for aid in agent_ids if aid not in found]
+        raise ValueError(f"Agents not found: {', '.join(missing)}")
+    if mode == "group" and not bot_group and sum(bool(row["is_orchestrator"]) for row in agent_rows) != 1:
+        raise ValueError("群聊需要选择一位主 Agent（Orchestrator）")
+
+    workspace_mode, resolved_bound_path = _workspace_binding(bound_path)
+
     now = int(time.time() * 1000)
     conv_id = new_conversation_id()
     ws_id = new_workspace_id()
-    root_path = str((get_workspaces_root() / conv_id).resolve())
+    root_path = str(get_workspaces_root(workspace_mode) / conv_id)
 
     names = [r["name"] for r in agent_rows]
     final_title = title if title else (f"与 {names[0]} 的对话" if len(names) == 1 else " / ".join(names))
+    launch = dict(bot_launch or {})
+    policy = launch.pop("approvalMode", "ask")
+    write_policy = "auto" if policy == "full" else "review"
+    overrides = normalize_runtime_overrides({"agents": {agent_ids[0]: launch}}) if launch else {}
 
     with (db_tx() if transaction is None else nullcontext(transaction)) as conn:
         conn.execute(
             """INSERT INTO conversations (
                 id, title, mode, agent_ids, pinned_message_ids, bookmarked_message_ids,
-                archived, pinned_at, fs_write_approval_mode, created_at, updated_at, workflow_id
-            ) VALUES (?, ?, ?, ?, '[]', '[]', 0, NULL, 'review', ?, ?, ?)""",
-            (conv_id, final_title, mode, json.dumps(agent_ids), now, now, workflow_id),
+                archived, pinned_at, fs_write_approval_mode, created_at, updated_at, workflow_id, is_bot,
+                bot_profile_json, approval_mode, runtime_overrides_json, bot_group_json
+            ) VALUES (?, ?, ?, ?, '[]', '[]', 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (conv_id, final_title, mode, json.dumps(agent_ids), write_policy, now, now, workflow_id, is_bot,
+             json.dumps(bot_profile, ensure_ascii=False) if bot_profile else None, policy, json.dumps(overrides),
+             json.dumps(bot_group, ensure_ascii=False) if bot_group else None),
         )
         conn.execute(
             """INSERT INTO workspaces (
@@ -136,7 +215,7 @@ def create_conversation(
             ) VALUES (?, ?, ?, ?, ?, ?)""",
             (ws_id, conv_id, root_path, workspace_mode, resolved_bound_path, now),
         )
-        os.makedirs(root_path, exist_ok=True)
+        os.makedirs(root_path, mode=0o700, exist_ok=False)
 
     return {
         "id": conv_id,
@@ -147,14 +226,18 @@ def create_conversation(
         "bookmarkedMessageIds": [],
         "archived": False,
         "pinnedAt": None,
-        "fsWriteApprovalMode": "review",
-        "approvalMode": "ask",
+        "fsWriteApprovalMode": write_policy,
+        "approvalMode": policy,
+        "botProfile": bot_profile,
+        "botGroup": bot_group,
+        "runtimeOverrides": overrides,
         "runTokenBudget": None,
         "createdAt": now,
         "updatedAt": now,
         "workspaceMode": workspace_mode,
         "workspaceBoundPath": resolved_bound_path,
         "workflowId": workflow_id,
+        "isBot": is_bot,
     }
 
 
@@ -244,6 +327,8 @@ def add_agents_to_conversation(conversation_id: str, agent_ids: list[str]) -> di
         if not row:
             raise ValueError(f"Conversation not found: {conversation_id}")
         placeholders = ",".join("?" for _ in agent_ids)
+        if row["is_bot"]:
+            raise ValueError("Bot 会话不能直接添加 Agent，请使用 Bot 群聊")
         found_rows = conn.execute(
             f"SELECT id FROM agents WHERE id IN ({placeholders})", agent_ids
         ).fetchall()
@@ -635,7 +720,13 @@ async def send_message(
     responder = None
     workflow_input = None
     mentions: list[str] = []
-    if deploy_intent is None and workflow_intent is None:
+    members = []
+    if conv.get("botGroup") and deploy_intent is None and workflow_intent is None:
+        from app.services.bot_groups import audience, validate_recipients
+        members = audience(conv["botGroup"], content, mentioned_agent_ids)
+        validate_recipients(members)
+        mentions = [m["id"] for m in members]
+    elif deploy_intent is None and workflow_intent is None:
         with db_read() as conn:
             mentions = _resolve_mentioned_agents(conn, conv, content, mentioned_agent_ids)
         if mentions:
@@ -697,6 +788,10 @@ async def send_message(
         return {"messageId": message_id, "runIds": [], "messages": [wf_res["message"]], "workflow": wf_res}
 
     from app.runner.agent_runner import agent_runner
+
+    if members:
+        from app.services.bot_groups import dispatch_members
+        return {"messageId": message_id, "runIds": dispatch_members(members, msg_record)}
 
     assert responder is not None
     run_id = agent_runner.start_run(
@@ -803,8 +898,12 @@ async def withdraw_latest_user_message(conversation_id: str, message_id: str) ->
 
         if msg_ids:
             ph = ",".join("?" for _ in msg_ids)
+            conn.execute(f"""DELETE FROM conversation_context_summaries WHERE conversation_id=?
+                             AND covered_until_message_id IN ({ph})""", (conversation_id, *msg_ids))
             conn.execute(f"DELETE FROM messages WHERE id IN ({ph})", msg_ids)
-            conn.execute("DELETE FROM provider_sessions WHERE conversation_id = ? AND session_scope_key='conversation'", (conversation_id,))
+            conn.execute("""DELETE FROM provider_sessions WHERE conversation_id = ?
+                            AND (session_scope_key='conversation' OR session_scope_key LIKE 'bot:%')""",
+                         (conversation_id,))
         if art_ids:
             ph = ",".join("?" for _ in art_ids)
             conn.execute(f"DELETE FROM artifacts WHERE id IN ({ph})", list(art_ids))
@@ -841,7 +940,12 @@ async def regenerate_latest_response(conversation_id: str) -> dict[str, Any]:
 
     with db_read() as conn:
         target = latest_user["mentionedAgentIds"][:1]
-        responder = _resolve_mentioned_agents(conn, conv, "", target)[0] if target else _resolve_responder(conv)
+        if conv.get("botGroup"):
+            from app.services.bot_groups import audience, validate_recipients
+            members = audience(conv["botGroup"], "", latest_user["mentionedAgentIds"])
+            validate_recipients(members)
+        else:
+            responder = _resolve_mentioned_agents(conn, conv, "", target)[0] if target else _resolve_responder(conv)
         running = conn.execute(
             "SELECT id FROM agent_runs WHERE conversation_id = ? AND started_at > ? AND status = 'running'",
             (conversation_id, latest_user["createdAt"]),
@@ -878,8 +982,12 @@ async def regenerate_latest_response(conversation_id: str) -> dict[str, Any]:
 
         if msg_ids:
             ph = ",".join("?" for _ in msg_ids)
+            conn.execute(f"""DELETE FROM conversation_context_summaries WHERE conversation_id=?
+                             AND covered_until_message_id IN ({ph})""", (conversation_id, *msg_ids))
             conn.execute(f"DELETE FROM messages WHERE id IN ({ph})", msg_ids)
-            conn.execute("DELETE FROM provider_sessions WHERE conversation_id = ? AND session_scope_key='conversation'", (conversation_id,))
+            conn.execute("""DELETE FROM provider_sessions WHERE conversation_id = ?
+                            AND (session_scope_key='conversation' OR session_scope_key LIKE 'bot:%')""",
+                         (conversation_id,))
         if art_ids:
             ph = ",".join("?" for _ in art_ids)
             conn.execute(f"DELETE FROM artifacts WHERE id IN ({ph})", list(art_ids))
@@ -899,17 +1007,19 @@ async def regenerate_latest_response(conversation_id: str) -> dict[str, Any]:
 
     from app.runner.agent_runner import agent_runner
 
-    new_run_id = agent_runner.start_run(
-        agent_id=responder,
-        conversation_id=conversation_id,
-        trigger_message_id=latest_user["id"],
-        rollback_snapshot=rollback_snapshot,
-    )
+    if conv.get("botGroup"):
+        from app.services.bot_groups import dispatch_members
+        new_runs = dispatch_members(members, latest_user, rollback_snapshot)
+    else:
+        new_runs = [agent_runner.start_run(
+            agent_id=responder, conversation_id=conversation_id,
+            trigger_message_id=latest_user["id"], rollback_snapshot=rollback_snapshot,
+        )]
     return {
         "deletedMessageIds": msg_ids,
         "deletedArtifactIds": list(art_ids),
         "triggerMessageId": latest_user["id"],
-        "runIds": [new_run_id],
+        "runIds": new_runs,
     }
 
 
@@ -940,7 +1050,13 @@ async def edit_and_resend_latest_user_message(
     if not conv:
         raise ValueError(f"Conversation not found: {conversation_id}")
     with db_read() as conn:
-        mentions = _resolve_mentioned_agents(conn, conv, trimmed)
+        if conv.get("botGroup"):
+            from app.services.bot_groups import audience, validate_recipients
+            recipients = audience(conv["botGroup"], trimmed)
+            validate_recipients(recipients)
+            mentions = [m["id"] for m in recipients]
+        else:
+            mentions = _resolve_mentioned_agents(conn, conv, trimmed)
         was_chat = not orig["mentionedAgentIds"] and conn.execute(
             """SELECT 1 FROM agent_runs WHERE conversation_id=? AND trigger_message_id=?
                AND parent_run_id IS NULL AND COALESCE(request_id,'') NOT LIKE 'workflow:%' LIMIT 1""",

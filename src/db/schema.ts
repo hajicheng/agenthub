@@ -48,7 +48,29 @@ export interface ConversationRuntimeOverrides {
   workflowNodes?: Record<string, Record<string, RuntimeModelOverride>>
 }
 
+export interface BotProfile {
+  avatar: string
+  purpose: string
+}
+
+export interface BotMember extends Partial<BotProfile> {
+  id: string
+  name: string
+  agentId: string
+  workflowId?: string | null
+  modelId?: string
+  reasoningEffort?: string
+}
+
+export interface BotGroup {
+  members: BotMember[]
+  defaultBotId: string | null
+}
+
 export interface ConversationRow {
+  botGroup?: BotGroup | null
+  isBot?: boolean
+  botProfile?: BotProfile | null
   id: string
   title: string
   mode: 'single' | 'group'
@@ -79,6 +101,8 @@ export interface MessageUsage {
 }
 
 export interface MessageRow {
+  botId?: string | null
+  botName?: string | null
   id: string
   conversationId: string
   role: 'user' | 'agent' | 'system'

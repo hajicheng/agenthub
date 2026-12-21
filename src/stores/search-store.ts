@@ -7,11 +7,6 @@ import { searchMessagesApi } from '@/lib/api'
 import type { SearchHit } from '@/shared/types'
 
 const DEBOUNCE_MS = 200
-const CHINESE_RE = /\p{Script=Han}/gu
-
-function chineseCharCount(s: string): number {
-  return (s.match(CHINESE_RE) ?? []).length
-}
 
 interface SearchState {
   isOpen: boolean
@@ -63,7 +58,7 @@ export const useSearchStore = create<SearchState>()(
         set((s) => { s.hits = []; s.total = 0; s.loading = false; s.error = null })
         return
       }
-      const fallback = chineseCharCount(q) < 3 ? 'like' as const : undefined
+      const fallback = Array.from(q).length < 3 ? 'like' as const : undefined
       set((s) => { s.loading = true; s.error = null })
       try {
         const r = await searchMessagesApi(q, { fallback })

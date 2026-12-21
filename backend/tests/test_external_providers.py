@@ -99,6 +99,25 @@ def test_windows_launcher_resolves_executable_without_using_shell(tmp_path):
     assert launcher(str(shim)) == [str(target)]
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows shim fixture")
+def test_workbuddy_managed_cli_launches_with_node(tmp_path, monkeypatch):
+    from app.services.provider_instances import find_local_binary
+
+    monkeypatch.setenv("AGENTHUB_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    modules = tmp_path / "tools/workbuddy/node_modules"
+    target = modules / "@tencent-ai/codebuddy-code/bin/codebuddy"
+    target.parent.mkdir(parents=True)
+    target.touch()
+    shim = modules / ".bin/codebuddy.cmd"
+    shim.parent.mkdir()
+    shim.write_text(r'node "%~dp0\..\@tencent-ai\codebuddy-code\bin\codebuddy" %*')
+    node = shim.parent / "node.exe"
+    node.touch()
+    assert Path(find_local_binary("workbuddy", "codebuddy")) == shim
+    assert launcher(str(shim)) == [str(node), str(target)]
+
+
 async def test_rpc_timeout_identifies_method():
     import os
 

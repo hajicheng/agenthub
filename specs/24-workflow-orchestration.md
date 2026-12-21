@@ -10,7 +10,7 @@
 
 ## 1. 背景与目标
 
-AgentHub 已在 `specs/22-external-agent-providers.md` 中打通本机外部 Coding Agent（Codex、Claude Code CLI、DSH `deepseek-harness`、OpenCode、Pi、Cursor、Muse、ACP Registry），并在前端具备 `@xyflow/react` 可视化画布雏形（`src/components/workflow/`、`src/stores/workflow-store.ts`）。
+AgentHub 已在 `specs/22-external-agent-providers.md` 中打通本机外部 Coding Agent（Codex、Claude Code CLI、WorkBuddy、DSH `deepseek-harness`、OpenCode、Pi、Cursor、Muse、ACP Registry），并在前端具备 `@xyflow/react` 可视化画布雏形（`src/components/workflow/`、`src/stores/workflow-store.ts`）。
 
 本规格解决两个核心问题：
 1. **传输层升级**：将全站实时通信从 SSE（`/api/stream`）统一替换为 **WebSocket**（借鉴 `mvland-web` 的「基础 SDK + 业务 Adapter」双层架构），同时承载 IM 实时事件流与 Workflow 画布的高频双向操作。
@@ -316,3 +316,7 @@ CREATE INDEX IF NOT EXISTS idx_wf_node_runs_run ON workflow_node_runs(workflow_r
 ### Phase 3：高阶编排拓展
 - 新增节点类型：`human_gate`（人工审批/多选决策）、`script`（受 Workspace 沙箱约束的本地测试/构建脚本）、`loop`（受最大迭代次数保护的「编码→跑测→修复」闭环）、`sub_workflow`。
 - 支持定时（Cron）/ Webhook 触发，以及在 IM 群聊中通过 `/workflow <名称>` 触发编排。
+
+## Bot 与群聊节点
+
+从编排的「选择 Bots」点选现有单聊或群聊，生成一个 `kind: 'bot'` 节点。仅保存来源会话 `botId` 与节点设置，运行使用当前编排工作区。用户创建 Bot 或群聊不会修改任何画布。群聊按成员顺序执行，每人可参考先前回复，输出合并到同一节点的 `text`、`json.members`、`artifactIds` 和 `usage`。来源失效或成员执行失败时节点报错。详见 [Bots 开发文档](../openspec/changes/add-conversation-bots/design.md)。

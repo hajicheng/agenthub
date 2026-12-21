@@ -62,12 +62,15 @@ interface Conversation {
   id: string                    // conv_<nanoid>
   title: string                 // 首条消息自动生成 or 用户改名
   mode: 'single' | 'group'
-  agentIds: string[]            // 参与的 Agent（单聊 1 个；群聊 ≥ 2 个）
+  agentIds: string[]            // 参与的 Agent 去重列表，Bot 群聊成员可共用 Agent
   pinnedMessageIds: string[]    // 用户 pin 的关键消息，作为长期上下文
 
   approvalMode: 'ask' | 'auto' | 'full'  // Spec 18 统一工具审批
   runTokenBudget: number | null          // null 时继承全局预算
   workflowId?: string | null             // 会话显式运行时的默认工作流
+  botGroup?: { members: BotMember[]; defaultBotId: string | null } | null
+  isBot?: boolean                       // 持久 Bot 联系人，旧会话默认 false
+  botProfile?: { avatar: string; purpose: string } | null // Bot 专属头像和职责，名称复用 title
   runtimeOverrides?: {                   // 会话级模型/思考强度覆写，不修改全局 Agent 或原编排模板
     agents?: Record<string, { modelId?: string | null; reasoningEffort?: string | null }>
     workflowNodes?: Record<string, Record<string, { modelId?: string | null; reasoningEffort?: string | null }>>
@@ -81,7 +84,8 @@ interface Conversation {
 ```
 
 **约束**：
-- 单聊 `agentIds.length === 1`，群聊 `>= 2`
+- 单聊 `agentIds.length === 1`，普通群聊 `>= 2`
+- Bot 群聊的 `botGroup.members` 至少两位。BotMember 含 id、name、agentId 和可选的 avatar、purpose、workflowId、modelId、reasoningEffort。defaultBotId 为空表示默认全员回复。
 - 群聊里 `isOrchestrator: true` 的 Agent 最多 1 个
 - 创建 Conversation 时自动创建关联的 Workspace（1:1）
 - `pinnedMessageIds` 上限 **5 条**（常量 `PIN_LIMIT_PER_CONVERSATION` 定义在 `src/shared/constants.ts`，service 在超出时抛 `PIN_LIMIT_EXCEEDED`）。被 pin 的消息由 `agent-runner` 在拼 system prompt 时注入 `<pinned_messages>` 块。前端 UI 入口见 spec 09 `PinnedMessagesBar` 与 `MessageItem` 的 📌 按钮
@@ -98,13 +102,15 @@ interface Message {
   conversationId: string
 
   role: 'user' | 'agent' | 'system'
+  botId?: string | null         // 发言 Bot 的会话 ID
+  botName?: string | null       // 发言时的 Bot 名称
   agentId?: string              // role === 'agent' 时必填
 
   parts: MessagePart[]          // 详见 Spec 03（含 image_attachment / file_attachment 引用）
 
   status: 'streaming' | 'complete' | 'error' | 'aborted'
   parentMessageId?: string      // 回复 / 引用关系
-  mentionedAgentIds: string[]   // 按正文顺序去重的提及目标，首项决定本轮直连 Agent
+  mentionedAgentIds: string[]   // 普通会话首项决定直连 Agent，Bot 群聊记录本轮接收者的 Bot ID
 
   runId?: string                // role === 'agent' 时，由哪个 AgentRun 产生
   createdAt: number
@@ -162,7 +168,7 @@ interface Workspace {
   id: string                    // ws_<nanoid>
   conversationId: string        // unique，与 Conversation 1:1
   rootPath: string              // 绝对路径
-                                // <projectRoot>/.agenthub-data/workspaces/<conversationId>/
+                                // 新沙箱默认 ~/.agenthub/workspaces/<conversationId>/，本地模式用数据目录保存附件
   /**
    * 'sandbox' — 隔离目录（rootPath），默认
    * 'local'   — 绑定用户机器上的真实目录（boundPath）

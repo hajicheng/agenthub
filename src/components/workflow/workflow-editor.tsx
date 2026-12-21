@@ -8,18 +8,20 @@ import {
   type EdgeTypes,
   type NodeTypes,
 } from '@xyflow/react'
-import { Download, RotateCcw, Star, Workflow } from 'lucide-react'
+import { Bot, Download, RotateCcw, Star, Workflow } from 'lucide-react'
 import dynamic from 'next/dynamic'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { fetchConversations } from '@/lib/api'
+import type { WorkflowDocument } from '@/lib/workflow-model'
 import { useAppStore } from '@/stores/app-store'
 import { cn } from '@/lib/utils'
-import { useWorkflowStore } from '@/stores/workflow-store'
+import { flushWorkflowEdits, useWorkflowStore } from '@/stores/workflow-store'
 
 import { DotMatrixCanvas } from './dot-matrix-canvas'
 import { WorkflowConnectionLine } from './workflow-connection-line'
 import { ExternalAgentChoices, WorkflowContextMenu, type CanvasContextMenuState } from './workflow-context-menu'
+import { WorkflowBotPicker } from './workflow-bot-picker'
 import { WorkflowControls } from './workflow-controls'
 import { WorkflowEdgeComponent } from './workflow-edge'
 import { WorkflowLibraryPopover } from './workflow-library-popover'
@@ -27,8 +29,11 @@ import { WorkflowNodeComponent } from './workflow-node'
 import { WorkflowNodeEditDock } from './workflow-node-edit-dock'
 import { WorkflowNodeInspector } from './workflow-node-inspector'
 import { WorkflowRunPanel } from './workflow-run-panel'
-import { WorkflowToolbelt } from './workflow-toolbelt'
 import './workflow-canvas.css'
+
+const PublishBotDialog = dynamic(
+  () => import('@/components/bots/bot-create-dialog').then((m) => m.BotCreateDialog),
+)
 
 const SettingsDialog = dynamic(() => import('@/components/settings-dialog').then((m) => m.SettingsDialog),
   { ssr: false })
@@ -89,6 +94,7 @@ function WorkflowEditorInner() {
   const [draftName, setDraftName] = useState('')
   const [libraryError, setLibraryError] = useState('')
   const [libraryBusy, setLibraryBusy] = useState(false)
+  const [publishing, setPublishing] = useState<WorkflowDocument | null>(null)
   const [providerSettings, setProviderSettings] = useState(false)
   const closeContextMenu = useCallback(() => setContextMenu(null), [])
 
@@ -202,6 +208,22 @@ function WorkflowEditorInner() {
     })
   }, [])
 
+  async function preparePublication() {
+    setLibraryError('')
+    setLibraryBusy(true)
+    try {
+      const saved = await flushWorkflowEdits(activeWorkflowId)
+      const state = useWorkflowStore.getState()
+      if (state.activeWorkflowId !== activeWorkflowId) return
+      if (state.syncConflict || state.syncError) throw new Error('请先解决画布同步问题再发布')
+      setPublishing(saved ?? state.workflows[activeWorkflowId])
+    } catch (error) {
+      setLibraryError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setLibraryBusy(false)
+    }
+  }
+
   async function libraryAction(action: 'default' | 'duplicate' | 'conversationCopy', targetId = activeWorkflowId) {
     setLibraryBusy(true)
     setLibraryError('')
@@ -304,7 +326,29 @@ function WorkflowEditorInner() {
             className={cn('grid size-7 place-items-center rounded-lg hover:bg-white/10 disabled:opacity-40', isDefault ? 'text-amber-300' : 'text-white/60')}>
             <Star className={cn('size-4', isDefault && 'fill-current')} />
           </button>
+          <WorkflowBotPicker disabled={!activeWorkflow || !hydrated || libraryBusy || syncConflict || !!syncError}
+            onPick={bot => {
+              const rect = containerRef.current?.getBoundingClientRect()
+              if (!rect) return
+              const center = screenToFlowPosition({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 })
+              const position = { x: center.x - 132, y: center.y - 70 }
+              // Search outward from the viewport centre without covering existing nodes.
+              for (let i = 0; nodes.some(n => Math.abs(n.position.x - position.x) < 285
+                && Math.abs(n.position.y - position.y) < 175) && i < 100; i++) {
+                const angle = i * 2.4
+                position.x = center.x - 132 + Math.round(Math.cos(angle) * 300 * Math.sqrt(1 + i / 5))
+                position.y = center.y - 70 + Math.round(Math.sin(angle) * 190 * Math.sqrt(1 + i / 5))
+              }
+              useWorkflowStore.getState().addNode('bot', position, { botId: bot.id, title: bot.title })
+            }} />
           <WorkflowRunPanel key={activeWorkflowId} contextConversationId={conversationId} />
+          <button type="button" title="发布为 Bot" aria-label="发布为 Bot"
+            disabled={libraryBusy || !hydrated || !nodes.length || syncConflict || !!syncError}
+            onClick={() => void preparePublication()}
+            className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg bg-fuchsia-400/15 px-2.5 text-xs font-medium text-fuchsia-200 hover:bg-fuchsia-400/25 disabled:opacity-40">
+            <Bot className="size-3.5" />
+            <span className="hidden lg:inline">发布为 Bot</span>
+          </button>
           <button
             type="button"
             onClick={resetActiveWorkflowToTemplate}
@@ -312,7 +356,7 @@ function WorkflowEditorInner() {
             className="inline-flex h-7 items-center gap-1.5 rounded-xl px-2.5 text-xs text-white/75 transition hover:bg-white/10 hover:text-white"
           >
             <RotateCcw className="size-3.5" />
-            <span>重置示例</span>
+            <span className="hidden xl:inline">重置示例</span>
           </button>
           <button
             type="button"
@@ -321,11 +365,13 @@ function WorkflowEditorInner() {
             className="inline-flex h-7 items-center gap-1.5 rounded-xl bg-white/12 px-2.5 text-xs font-medium text-white transition hover:bg-white/20"
           >
             <Download className="size-3.5" />
-            <span>导出 JSON</span>
+            <span className="hidden xl:inline">导出 JSON</span>
           </button>
         </div>
       </div>
 
+      {publishing && <PublishBotDialog publishWorkflow={publishing}
+        onOpenChange={(open) => { if (!open) setPublishing(null) }} />}
       {providerSettings && <SettingsDialog open onOpenChange={(open) => {
         setProviderSettings(open)
         if (!open) void refreshCatalog().catch((error) => setLibraryError(String(error)))
@@ -378,11 +424,10 @@ function WorkflowEditorInner() {
         deleteKeyCode={['Delete', 'Backspace']}
       >
         <DotMatrixCanvas gridStep={SNAP_GRID[0]} />
-        <WorkflowToolbelt />
         <WorkflowControls />
         {hydrated && nodes.length === 0 && <div className="pointer-events-none absolute inset-0 z-[5] grid place-items-center px-6">
           <div className="max-w-md text-center">
-            <p className="pb-3 text-sm text-white/55">右键画布选择本机 Agent 开始编排</p>
+            <p className="pb-3 text-sm text-white/55">点击「选择 Bots」添加 Bot 或群聊，也可以右键画布选择本机 Agent</p>
             <div className="nodrag nopan pointer-events-auto">
               <ExternalAgentChoices compact onConfigure={() => setProviderSettings(true)} onPick={async (entry) => {
                 const rect = containerRef.current?.getBoundingClientRect()

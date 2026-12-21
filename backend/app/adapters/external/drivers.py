@@ -72,7 +72,9 @@ def launcher_with_env(name: str) -> tuple[list[str], dict[str, str]]:
             script = handle.read(65536)
         if electron := _parse_electron_cmd_shim(shim, script):
             return electron
-        for relative in re.findall(r'"(?:%dp0%|%~dp0)[\\/]*([^"%\r\n]+\.(?:exe|c?m?js))"', script, re.I):
+        # Tencent's npm shim points to an extensionless Node entry point.
+        pattern = r'"(?:%dp0%|%~dp0)[\\/]*([^"%\r\n]+(?:\.(?:exe|c?m?js)|[\\/]codebuddy-code[\\/]bin[\\/]codebuddy))"'
+        for relative in re.findall(pattern, script, re.I):
             target = (shim.parent / relative).resolve()
             if not target.is_file() or target.name.lower() == "node.exe":
                 continue

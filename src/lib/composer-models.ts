@@ -80,7 +80,7 @@ export function isExternalAdapter(agent: Pick<AgentRow, 'adapterName' | 'provide
 }
 
 export function resolveAgentModelState(params: {
-  agent: AgentRow
+  agent: Pick<AgentRow, 'adapterName' | 'providerInstanceId' | 'providerOptions' | 'modelId' | 'modelProvider'>
   snapshot?: WorkflowProviderProbe | null
   driverKind?: string
   acpAgentId?: string | null

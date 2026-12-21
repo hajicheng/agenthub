@@ -86,7 +86,7 @@ Orchestrator 接收群聊消息并直接回复。它可以向用户提问，也�
 ### Workspace 文件与审批
 
 - 每个会话有一个 workspace。
-- Sandbox 模式把文件存在 `.agenthub-data/workspaces/<conversationId>` 下。
+- 新建无项目会话时，沙箱默认使用 `~/.agenthub/workspaces/<会话ID>`。可将 `AGENTHUB_WORKSPACES_DIR` 设为 Git 仓库外的绝对路径。已有会话保留原目录。
 - Local 模式把会话绑定到一个真实的本地项目目录。
 - `fs_read`、`fs_write`、`bash` 都被限制在生效的 workspace 目录内。
 - Review 模式可以在文件写入前要求审批。
@@ -286,7 +286,7 @@ pnpm electron:build      # 桌面打包
 
 ```text
 .agenthub-data/agenthub.db
-.agenthub-data/workspaces/
+~/.agenthub/workspaces/
 ```
 
 打包后的桌面数据：

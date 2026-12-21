@@ -100,11 +100,7 @@ it('preselects the default, allows opting out, and resets the form on cancel', a
   expect(elements(view).some((element) => Children.toArray(element.props.children).includes('暂无可用 Agent'))).toBe(true)
   elements(view).find((element) => element.props.placeholder === '留空自动命名')!
     .props.onChange!({ target: { value: '旧标题' } })
-  elements(view).filter((element) => element.type === 'input')[1].props.onChange!({ target: { value: '' } })
-  view = render()
-  const path = elements(view).find((element) => element.props.placeholder === '/Users/me/projects/foo')!
-  path.props.onChange!({ target: { value: '/old/path' } })
-  view = render()
+  expect(elements(view).some((element) => element.props.children === '绑定本地目录')).toBe(false)
   elements(view).find((element) => element.props.children === '取消')!.props.onClick!()
   expect(onOpenChange).toHaveBeenCalledWith(false)
 
@@ -114,7 +110,6 @@ it('preselects the default, allows opting out, and resets the form on cancel', a
   view = render()
   expect(getSelect(view).props.value).toBe(workflow.id)
   expect(elements(view).find((element) => element.props.placeholder === '留空自动命名')?.props.value).toBe('')
-  expect(elements(view).some((element) => element.props.placeholder === '/Users/me/projects/foo')).toBe(false)
 })
 
 it('shows the current bound workflow name and global reuse hint over stale cache data', async () => {

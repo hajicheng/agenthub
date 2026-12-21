@@ -117,7 +117,7 @@ export function CreateAgentDialog({
               ? CODEX_DEFAULT_MODEL
               : PROVIDER_DEFAULTS[p].defaultModel),
       )
-      setToolNames(new Set(agent.toolNames))
+      setToolNames(new Set(agent.isBuiltin ? agent.toolNames : agent.toolNames.filter((name) => name !== 'search_chat_history')))
       setSupportsVision(agent.supportsVision)
       setApiKey(agent.apiKey ?? '')
       setApiBaseUrl(agent.apiBaseUrl ?? '')
@@ -676,6 +676,11 @@ export function CreateAgentDialog({
                           )
                         })}
                       </div>
+                      {!agent?.isBuiltin && (
+                        <p className="text-xs text-muted-foreground">
+                          已内置「搜索聊天记录」，普通聊天中可按需查找当前会话的公开消息。
+                        </p>
+                      )}
                       {AVAILABLE_AGENT_TOOLS.map((t) => {
                         const meta = TOOL_META[t]
                         return (

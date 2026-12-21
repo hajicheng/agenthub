@@ -15,9 +15,10 @@ from app.services.env_policy import build_sandbox_env
 if TYPE_CHECKING:
     from app.services.provider_instances import NewInstance
 
-ACP_KINDS = ("antigravity", "fx", "kiro", "deepseek-harness", "acp-registry")
+ACP_KINDS = ("antigravity", "fx", "kiro", "deepseek-harness", "workbuddy", "acp-registry")
 COMMANDS = {"antigravity": ("agy", "acp"), "fx": ("fx", "acp"),
             "kiro": ("kiro-cli", "acp", "--agent-engine=v3", "--auth-method=cli"),
+            "workbuddy": ("codebuddy", "--acp"),
             "deepseek-harness": ("dsh", "--profile", "acp")}
 AUTH_REQUIRED = -32000
 EFFORT_OPTIONS = {"thought_level", "thoughtLevel", "thinking", "effort", "reasoning",
@@ -79,9 +80,9 @@ class AcpDriver:
         command, defaults = self.command(instance)
         if self.kind == "antigravity":
             command.extend(["--gemini-dir", env["GEMINI_HOME"], "--app-data-dir", "antigravity-acp"])
-        elif self.kind == "deepseek-harness" and not instance.config.binaryPath:
+        elif self.kind in ("deepseek-harness", "workbuddy") and not instance.config.binaryPath:
             from app.services.provider_instances import find_local_binary
-            if resolved := find_local_binary("deepseek-harness", command[0]):
+            if resolved := find_local_binary(self.kind, command[0]):
                 command[0] = resolved
         return command, defaults
 
