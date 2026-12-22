@@ -80,7 +80,7 @@ test('单 Agent Bot 在独立分组中持久化并支持聊天', async ({ page }
   await expect(bots.getByText('测试助手', { exact: true })).toBeVisible()
 })
 
-test('从画布发布已保存的工作流，打开独立 Bot', async ({ page, request }) => {
+test('画布移除发布入口，从侧栏使用已保存的编排创建独立 Bot', async ({ page, request }) => {
   const created = await request.post('/api/workflows', { data: {
     id: 'wf-bot-test', name: '测试编排', edges: [],
     nodes: [{ id: 'first', position: { x: 0, y: 0 }, data: {
@@ -96,12 +96,17 @@ test('从画布发布已保存的工作流，打开独立 Bot', async ({ page, r
   const name = page.locator('.workflow-canvas-root input').first()
   await name.fill('刚保存的编排')
   await name.press('Enter')
-  await page.getByRole('button', { name: '发布为 Bot' }).click()
-  const dialog = page.getByRole('dialog')
-  await expect(dialog.getByLabel('Bot 名称')).toHaveValue('刚保存的编排')
-  await dialog.getByLabel('Bot 名称').fill('编排助手')
-  await dialog.getByRole('button', { name: '发布并打开' }).click()
+  await expect(page.getByRole('button', { name: '发布为 Bot' })).toHaveCount(0)
+  await expect.poll(async () => (await (await request.get('/api/workflows/wf-bot-test/snapshot')).json()).workflow.name).toBe('刚保存的编排')
+  await page.getByRole('button', { name: 'Bots', exact: true }).click()
   const bots = page.getByRole('region', { name: 'Bots' })
+  await bots.getByRole('button', { name: /^Bots/ }).click()
+  await bots.getByRole('button', { name: '新建 Bot' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel('Bot 名称').fill('编排助手')
+  await dialog.getByRole('button', { name: '使用编排' }).click()
+  await dialog.getByLabel('工作流编排').selectOption('wf-bot-test')
+  await dialog.getByRole('button', { name: '创建 Bot', exact: true }).click()
   await expect(bots.getByText('编排助手', { exact: true })).toBeVisible()
   await expect(bots.getByText('编排 Bot')).toBeVisible()
   const result = await request.get('/api/conversations')

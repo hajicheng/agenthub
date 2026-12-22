@@ -8,15 +8,14 @@ import {
   type EdgeTypes,
   type NodeTypes,
 } from '@xyflow/react'
-import { Bot, Download, RotateCcw, Star, Workflow } from 'lucide-react'
+import { Download, RotateCcw, Star, Workflow } from 'lucide-react'
 import dynamic from 'next/dynamic'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { fetchConversations } from '@/lib/api'
-import type { WorkflowDocument } from '@/lib/workflow-model'
 import { useAppStore } from '@/stores/app-store'
 import { cn } from '@/lib/utils'
-import { flushWorkflowEdits, useWorkflowStore } from '@/stores/workflow-store'
+import { useWorkflowStore } from '@/stores/workflow-store'
 
 import { DotMatrixCanvas } from './dot-matrix-canvas'
 import { WorkflowConnectionLine } from './workflow-connection-line'
@@ -28,12 +27,7 @@ import { WorkflowLibraryPopover } from './workflow-library-popover'
 import { WorkflowNodeComponent } from './workflow-node'
 import { WorkflowNodeEditDock } from './workflow-node-edit-dock'
 import { WorkflowNodeInspector } from './workflow-node-inspector'
-import { WorkflowRunPanel } from './workflow-run-panel'
 import './workflow-canvas.css'
-
-const PublishBotDialog = dynamic(
-  () => import('@/components/bots/bot-create-dialog').then((m) => m.BotCreateDialog),
-)
 
 const SettingsDialog = dynamic(() => import('@/components/settings-dialog').then((m) => m.SettingsDialog),
   { ssr: false })
@@ -94,7 +88,6 @@ function WorkflowEditorInner() {
   const [draftName, setDraftName] = useState('')
   const [libraryError, setLibraryError] = useState('')
   const [libraryBusy, setLibraryBusy] = useState(false)
-  const [publishing, setPublishing] = useState<WorkflowDocument | null>(null)
   const [providerSettings, setProviderSettings] = useState(false)
   const closeContextMenu = useCallback(() => setContextMenu(null), [])
 
@@ -207,22 +200,6 @@ function WorkflowEditorInner() {
       height: rect.height,
     })
   }, [])
-
-  async function preparePublication() {
-    setLibraryError('')
-    setLibraryBusy(true)
-    try {
-      const saved = await flushWorkflowEdits(activeWorkflowId)
-      const state = useWorkflowStore.getState()
-      if (state.activeWorkflowId !== activeWorkflowId) return
-      if (state.syncConflict || state.syncError) throw new Error('请先解决画布同步问题再发布')
-      setPublishing(saved ?? state.workflows[activeWorkflowId])
-    } catch (error) {
-      setLibraryError(error instanceof Error ? error.message : String(error))
-    } finally {
-      setLibraryBusy(false)
-    }
-  }
 
   async function libraryAction(action: 'default' | 'duplicate' | 'conversationCopy', targetId = activeWorkflowId) {
     setLibraryBusy(true)
@@ -341,14 +318,6 @@ function WorkflowEditorInner() {
               }
               useWorkflowStore.getState().addNode('bot', position, { botId, targetKind, title })
             }} />
-          <WorkflowRunPanel key={activeWorkflowId} contextConversationId={conversationId} />
-          <button type="button" title="发布为 Bot" aria-label="发布为 Bot"
-            disabled={libraryBusy || !hydrated || !nodes.length || syncConflict || !!syncError}
-            onClick={() => void preparePublication()}
-            className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg bg-fuchsia-400/15 px-2.5 text-xs font-medium text-fuchsia-200 hover:bg-fuchsia-400/25 disabled:opacity-40">
-            <Bot className="size-3.5" />
-            <span className="hidden lg:inline">发布为 Bot</span>
-          </button>
           <button
             type="button"
             onClick={resetActiveWorkflowToTemplate}
@@ -370,8 +339,6 @@ function WorkflowEditorInner() {
         </div>
       </div>
 
-      {publishing && <PublishBotDialog publishWorkflow={publishing}
-        onOpenChange={(open) => { if (!open) setPublishing(null) }} />}
       {providerSettings && <SettingsDialog open onOpenChange={(open) => {
         setProviderSettings(open)
         if (!open) void refreshCatalog().catch((error) => setLibraryError(String(error)))

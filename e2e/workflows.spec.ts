@@ -65,7 +65,7 @@ test('绑定会话默认执行编排，停止后可切回普通对话并解绑',
   await expect(page.getByRole('button', { name: '普通对话' })).toHaveCount(0)
 })
 
-test('画布运行工作流并在刷新后恢复节点状态与输出', async ({ page, request }) => {
+test('画布在刷新后恢复工作流节点状态与输出', async ({ page, request }) => {
   const id = `wf-e2e-${Date.now()}`
   const title = '端到端工作流'
   const nodes = [
@@ -79,17 +79,19 @@ test('画布运行工作流并在刷新后恢复节点状态与输出', async ({
 
   await page.goto('/')
   await page.getByRole('button', { name: '编排', exact: true }).click()
-  const runButton = page.getByRole('button', { name: '运行工作流', exact: true })
-  await expect(runButton).toBeEnabled()
-  await runButton.click()
-  const dialog = page.getByRole('dialog')
-  await dialog.getByRole('textbox', { name: '输入', exact: true }).fill('你好')
-  await dialog.getByRole('button', { name: '新建运行' }).click()
+  const editor = page.locator('.workflow-canvas-root')
+  await expect(editor.getByText('Mock 节点', { exact: true })).toBeVisible()
+  await expect(editor.getByRole('button', { name: '运行工作流', exact: true })).toHaveCount(0)
+  const run = await request.post(`/api/workflows/${id}/runs`, {
+    data: { idempotencyKey: id, input: { text: '你好' } },
+  })
+  expect(run.status()).toBe(201)
   await expect(page.locator('[data-node-status="completed"]')).toHaveCount(3)
   await page.reload()
   const canvas = page.locator('.workflow-canvas-root')
   if (!(await canvas.isVisible())) await page.getByRole('button', { name: '编排', exact: true }).click()
   await expect(page.locator('[data-node-status="completed"]')).toHaveCount(3, { timeout: 30_000 })
+  await expect(canvas.getByRole('button', { name: '已完成', exact: true })).toHaveCount(0)
   await canvas.getByText('Mock 节点', { exact: true }).click()
   await expect(page.getByRole('region', { name: 'Agent 节点配置' })).toBeVisible()
   await canvas.getByRole('button', { name: '高级设置与日志', exact: true }).click()
@@ -139,8 +141,8 @@ test('从右键菜单落卡，保存 Agent 节点配置并设置全局默认', a
   await page.goto('/')
   await page.getByRole('button', { name: '编排', exact: true }).click()
   const canvas = page.locator('.workflow-canvas-root')
-  await expect(canvas.getByText('右键画布选择本机 Agent 开始编排')).toBeVisible()
-  await expect(canvas.getByRole('button', { name: '运行工作流', exact: true })).toBeEnabled()
+  await expect(canvas.getByText(/右键画布选择本机 Agent/)).toBeVisible()
+  await expect(canvas.getByRole('button', { name: '运行工作流', exact: true })).toHaveCount(0)
   await canvas.locator('.react-flow__pane').click({ button: 'right', position: { x: 170, y: 130 } })
   const menu = canvas.getByLabel('画布右键菜单')
   await expect(menu.getByRole('button', { name: new RegExp(providerName) })).toBeVisible()
