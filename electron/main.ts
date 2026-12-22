@@ -1,7 +1,14 @@
 import { app, BrowserWindow, Menu, nativeTheme, session, shell } from 'electron'
+import path from 'node:path'
 
 import { setupDataDir } from './paths'
 import { startEmbeddedServer } from './server-bootstrap'
+import {
+  MIN_WINDOW_HEIGHT,
+  MIN_WINDOW_WIDTH,
+  resolveInitialWindowState,
+  trackWindowState,
+} from './window-state'
 
 const isDev = process.env.AGENTHUB_DEV === '1'
 const DEV_URL = 'http://localhost:3000'
@@ -61,11 +68,14 @@ if (!gotLock) {
             },
           }
 
+    const windowStateFile = path.join(app.getPath('userData'), 'window-state.json')
+    const initialWindow = resolveInitialWindowState(windowStateFile)
+
     const win = new BrowserWindow({
-      width: 1280,
-      height: 800,
-      minWidth: 980,
-      minHeight: 600,
+      ...initialWindow.bounds,
+      minWidth: MIN_WINDOW_WIDTH,
+      minHeight: MIN_WINDOW_HEIGHT,
+      show: false,
       title: 'AgentHub',
       backgroundColor: isDark ? '#0a0a0a' : '#fcfcfc',
       autoHideMenuBar: true,
@@ -78,6 +88,16 @@ if (!gotLock) {
       },
     })
     win.removeMenu()
+    trackWindowState(win, windowStateFile)
+
+    let revealed = false
+    const revealWindow = () => {
+      if (revealed || win.isDestroyed()) return
+      revealed = true
+      if (initialWindow.maximized) win.maximize()
+      win.show()
+    }
+    win.once('ready-to-show', revealWindow)
 
     if (process.platform !== 'darwin') {
       nativeTheme.on('updated', () => {
@@ -108,6 +128,7 @@ if (!gotLock) {
     })
 
     await win.loadURL(url)
+    revealWindow()
   })
 
   app.on('window-all-closed', () => {
