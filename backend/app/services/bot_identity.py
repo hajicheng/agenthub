@@ -303,11 +303,22 @@ def resolve_bot_identity(
     if state != "active":
         raise BotIdentityUnavailableError(f"Bot「{row['name']}」状态异常（{state}），请先修复")
 
+    agent_id = row["agent_id"]
+    if entry_kind == "direct_chat" and conversation_id and row["source_kind"] == "agent":
+        chat = db.execute(
+            """SELECT c.agent_ids FROM bot_chats bc JOIN conversations c ON c.id = bc.conversation_id
+               WHERE bc.bot_id = ? AND bc.conversation_id = ? AND c.mode = 'single'""",
+            (bot_id, conversation_id),
+        ).fetchone()
+        if chat:
+            roster = parse_json(chat["agent_ids"], [])
+            if len(roster) == 1:
+                agent_id = roster[0]
     if row["source_kind"] == "workflow":
         if not row["workflow_id"]:
             raise BotIdentityUnavailableError(f"Bot「{row['name']}」的编排副本已不可用，请检查编排")
     else:
-        if not row["agent_id"] or not db.execute("SELECT 1 FROM agents WHERE id = ?", (row["agent_id"],)).fetchone():
+        if not agent_id or not db.execute("SELECT 1 FROM agents WHERE id = ?", (agent_id,)).fetchone():
             raise BotIdentityUnavailableError(f"Bot「{row['name']}」关联的 Agent 已不可用")
 
     try:
@@ -350,8 +361,9 @@ def resolve_bot_identity(
     model_id: str | None = None
     reasoning_effort: str | None = None
     if row["source_kind"] == "agent":
-        model_id = row["model_id"]
-        reasoning_effort = row["reasoning_effort"]
+        if agent_id == row["agent_id"]:
+            model_id = row["model_id"]
+            reasoning_effort = row["reasoning_effort"]
         if entry_kind == "direct_chat" and isinstance(chat_overrides, dict):
             if chat_model := str(chat_overrides.get("modelId") or "").strip():
                 model_id = chat_model
@@ -377,7 +389,7 @@ def resolve_bot_identity(
         memory_load_warning=memory_warning,
         entry_kind=entry_kind,
         source_kind=row["source_kind"],
-        agent_id=row["agent_id"],
+        agent_id=agent_id,
         workflow_id=row["workflow_id"],
         model_id=model_id,
         reasoning_effort=reasoning_effort,

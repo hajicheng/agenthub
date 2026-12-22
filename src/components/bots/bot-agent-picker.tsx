@@ -4,9 +4,11 @@ import { useState } from 'react'
 import { AgentAvatar } from '@/components/agent-avatar'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import type { AgentRow } from '@/db/schema'
+import { fetchAgents } from '@/lib/api'
+import { useAppStore } from '@/stores/app-store'
 import { resolveAgentModelState } from '@/lib/composer-models'
 import { cn } from '@/lib/utils'
-import { probeWorkflowProvider, type fetchWorkflowProviders, type WorkflowProviderProbe } from '@/lib/ws/workflow-ws-service'
+import { ensureWorkflowAgent, probeWorkflowProvider, type fetchWorkflowProviders, type WorkflowProviderProbe } from '@/lib/ws/workflow-ws-service'
 
 export type Directory = Awaited<ReturnType<typeof fetchWorkflowProviders>>
 export type BotTarget = Pick<AgentRow, 'id' | 'name' | 'adapterName' | 'modelId' | 'modelProvider' | 'providerOptions' | 'providerInstanceId'> & {
@@ -14,19 +16,27 @@ export type BotTarget = Pick<AgentRow, 'id' | 'name' | 'adapterName' | 'modelId'
   snapshot?: WorkflowProviderProbe | null
 }
 
-export function botTargets(agents: AgentRow[], directory?: Directory): BotTarget[] {
+export function botTargets(agents: AgentRow[], directory?: { instances: Pick<Directory['instances'][number], 'id' | 'lastSnapshot'>[]; externalCatalog: Directory['externalCatalog'] }): BotTarget[] {
   const targets: BotTarget[] = agents.map((agent) => {
     const entry = directory?.externalCatalog.find((item) => item.agentId === agent.id)
     const instance = directory?.instances.find((item) => item.id === agent.providerInstanceId)
     return { ...agent, snapshot: instance?.lastSnapshot ?? entry?.snapshot }
   })
   for (const entry of directory?.externalCatalog ?? []) {
-    if (entry.agentId || !entry.providerInstanceId) continue
+    if (entry.agentId || !entry.providerInstanceId || agents.some((a) => a.providerInstanceId === entry.providerInstanceId)) continue
     targets.push({ id: 'instance-' + entry.providerInstanceId, name: entry.displayName,
       adapterName: 'external', providerInstanceId: entry.providerInstanceId, modelProvider: null,
       providerOptions: entry.providerOptions, modelId: entry.modelId ?? null, snapshot: entry.snapshot, needsAgent: true })
   }
   return targets
+}
+
+export async function resolveBotAgentId(target: BotTarget): Promise<string> {
+  if (!target.needsAgent) return target.id
+  if (!target.providerInstanceId) throw new Error('请重新选择智能体')
+  const agent = await ensureWorkflowAgent(target.providerInstanceId)
+  useAppStore.getState().setAgents(await fetchAgents())
+  return agent.id
 }
 
 export type BotChoice = { id: string; modelId?: string; reasoningEffort?: string }

@@ -296,6 +296,7 @@ export async function createBot(body: CreateBotBody): Promise<{
 }
 
 export interface UpdateBotBody {
+  agentId?: string
   expectedRevision: number
   name?: string
   avatar?: string
@@ -472,6 +473,19 @@ export async function updateRunPolicy(
     }),
   )
   return conversation
+}
+
+export async function switchBotChatAgent(conversationId: string, agentId: string): Promise<ConversationWithMeta> {
+  const res = await fetch(`/api/conversations/${encodeURIComponent(conversationId)}/bot-agent`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ agentId }),
+  })
+  if (!res.ok) {
+    const body = await res.json().catch(() => null)
+    throw new Error(body?.error || '切换智能体失败')
+  }
+  return (await res.json()).conversation
 }
 
 export async function updateConversationRuntimeOverrides(

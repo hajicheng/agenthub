@@ -20,7 +20,7 @@ import { fetchWorkflowProviders } from '@/lib/ws/workflow-ws-service'
 import { useAgentList, useAppStore } from '@/stores/app-store'
 
 import { AvatarPicker } from './bot-avatar'
-import { BotAgentPicker, botTargets, type BotChoice, type Directory } from './bot-agent-picker'
+import { BotAgentPicker, botTargets, resolveBotAgentId, type BotChoice, type Directory } from './bot-agent-picker'
 
 export const REVIEW_SOUL_TEMPLATE = [
   '你负责代码审查。优先发现会导致数据丢失、错误结果或行为回退的问题。',
@@ -135,7 +135,7 @@ export function BotSettingsDialog({
   }, [loadAll])
 
   const targets = botTargets(agents, directory)
-  const selectedTarget = bot?.agentId ? targets.find((t) => t.id === bot.agentId) : undefined
+  const selectedTarget = targets.find((t) => t.id === choice?.id)
 
   async function saveProfile() {
     if (!bot || busy) return
@@ -295,16 +295,20 @@ export function BotSettingsDialog({
     setError('')
     setStatusMessage('')
     try {
+      if (!selectedTarget) throw new Error('请重新选择智能体')
+      const agentId = await resolveBotAgentId(selectedTarget)
       const updated = await updateBot(bot.id, {
         expectedRevision: bot.revision,
+        agentId,
         modelId: choice?.modelId ?? null,
         reasoningEffort: choice?.reasoningEffort ?? null,
       })
       setBot(updated)
       setSoulRevision(updated.revision)
       setMemoryRevision(updated.revision)
-      setStatusMessage('默认执行配置已保存')
+      setChoice({ id: agentId, modelId: updated.modelId ?? undefined, reasoningEffort: updated.reasoningEffort ?? undefined })
       await syncStore(updated)
+      setStatusMessage('默认执行配置已保存')
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
@@ -699,13 +703,13 @@ export function BotSettingsDialog({
                       <div className="space-y-1.5">
                         <div className="text-xs font-medium text-muted-foreground">默认智能体与模型</div>
                         <BotAgentPicker
-                          targets={targets.filter((t) => t.id === bot.agentId)}
+                          targets={targets}
                           selected={selectedTarget}
                           choice={choice}
                           onChange={setChoice}
                         />
                         <p className="text-[11px] text-muted-foreground">
-                          切换默认模型时，身份与长期记忆会继续保留，并按目标模型重新计算上下文预算。
+                          新私聊使用默认智能体，已有私聊保留各自的智能体。切换后仍保留 Bot 身份和长期记忆。
                         </p>
                       </div>
                       <div className="flex justify-end">

@@ -26,6 +26,7 @@ from app.services.conversation_service import (
     set_conversation_approval_mode,
     set_conversation_run_token_budget,
     set_conversation_runtime_overrides,
+    switch_bot_chat_agent,
     switch_workspace,
     toggle_archive_conversation,
     toggle_pin_conversation,
@@ -205,6 +206,20 @@ async def patch_workspace(conv_id: str, body: WorkspaceChange) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=409)
     except (ValueError, OSError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+class SwitchBotChatAgentBody(BaseModel, extra="forbid"):
+    agentId: str = Field(min_length=1, max_length=128)
+
+
+@router.patch("/{conv_id}/bot-agent")
+async def patch_bot_chat_agent(conv_id: str, body: SwitchBotChatAgentBody) -> JSONResponse:
+    try:
+        return JSONResponse({"conversation": switch_bot_chat_agent(conv_id, body.agentId)})
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except RuntimeError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
 
 
 @router.patch("/{conv_id}")

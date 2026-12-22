@@ -552,6 +552,63 @@ def test_p2_5_bot_default_model_change_applies_to_primary_chat(client, monkeypat
     assert seen_models[-1] == "model-c"
 
 
+def test_bot_agent_switch_scopes_and_execution(client, monkeypatch):
+    seen = []
+    original = MockAdapter.stream
+
+    async def capture(self, inp, abort_event):
+        seen.append(inp)
+        async for ev in original(self, inp, abort_event):
+            yield ev
+
+    monkeypatch.setattr(MockAdapter, "stream", capture)
+    with db_tx() as db:
+        db.execute("UPDATE agents SET adapter_name='mock' WHERE id='ag_reviewer'")
+    created = client.post("/api/bots", json={
+        "name": "review", "agentId": "ag_frontend", "modelId": "original-model",
+        "purpose": "Keep this review identity", "reasoningEffort": "high",
+    }).json()
+    bid, cid = created["botId"], created["primaryConversationId"]
+    bot_url = f"/api/bots/{bid}"
+    chat_url = f"/api/conversations/{cid}"
+    memory = client.put(bot_url + "/memory", json={
+        "expectedRevision": created["bot"]["revision"], "content": "- Prefer short reviews.\n",
+    })
+    assert memory.status_code == 200
+    rev = memory.json()["revision"]
+    assert client.patch(bot_url, json={"expectedRevision": rev, "agentId": "missing"}).status_code == 400
+    result = client.patch(bot_url, json={"expectedRevision": rev, "agentId": "ag_reviewer"})
+    assert result.status_code == 200, result.text
+    updated = result.json()["bot"]
+    assert updated["agentId"] == "ag_reviewer"
+    assert updated["modelId"] is None and updated["reasoningEffort"] is None
+    assert client.patch(bot_url, json={"expectedRevision": rev, "agentId": "ag_pm"}).status_code == 409
+    other = client.post(bot_url + "/chats", json={}).json()["conversation"]
+    assert other["agentIds"] == ["ag_reviewer"]
+    assert client.post(chat_url + "/messages", json={"content": "before"}).status_code == 202
+    _wait_complete_messages(client, cid, 2)
+    assert seen[-1].agent_id == "ag_frontend" and seen[-1].model_id == "original-model"
+    assert client.patch(chat_url + "/bot-agent", json={"agentId": "missing"}).status_code == 400
+    switched = client.patch(chat_url + "/bot-agent", json={"agentId": "ag_reviewer"})
+    assert switched.status_code == 200, switched.text
+    assert switched.json()["conversation"]["agentIds"] == ["ag_reviewer"]
+    assert client.post(chat_url + "/messages", json={"content": "after"}).status_code == 202
+    messages = _wait_complete_messages(client, cid, 4)
+    assert len(messages) == 4 and "Keep this review identity" in seen[-1].system_prompt
+    assert seen[-1].agent_id == "ag_reviewer" and seen[-1].model_id != "original-model"
+    assert "Prefer short reviews." in seen[-1].system_prompt
+    assert client.patch(chat_url + "/bot-agent", json={"agentId": "ag_frontend"}).status_code == 200
+    assert client.get(bot_url).json()["bot"]["agentId"] == "ag_reviewer"
+    chats = {c["id"]: c for c in client.get("/api/conversations").json()["conversations"]}
+    assert chats[cid]["agentIds"] == ["ag_frontend"]
+    assert chats[other["id"]]["agentIds"] == ["ag_reviewer"]
+    with db_tx() as db:
+        db.execute("UPDATE agent_runs SET state='paused', status='aborted' WHERE conversation_id=?", (cid,))
+    assert client.patch(chat_url + "/bot-agent", json={"agentId": "ag_pm"}).status_code == 409
+    ordinary = client.post("/api/conversations", json={"mode": "single", "agentIds": ["ag_frontend"]}).json()["conversation"]
+    assert client.patch(f"/api/conversations/{ordinary['id']}/bot-agent", json={"agentId": "ag_pm"}).status_code == 400
+
+
 def test_p2_6_missing_memory_file_degrades_gracefully_without_blocking_chat(client, monkeypatch):
     seen_prompts: list[str] = []
     original = MockAdapter.stream

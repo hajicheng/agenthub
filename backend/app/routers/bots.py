@@ -27,6 +27,7 @@ class CreateBotBody(BaseModel, extra="forbid"):
 
 
 class UpdateBotBody(BaseModel, extra="forbid"):
+    agentId: str | None = Field(default=None, min_length=1, max_length=128)
     expectedRevision: int = Field(ge=1, strict=True)
     name: str | None = Field(default=None, min_length=1, max_length=100)
     avatar: str | None = Field(default=None, max_length=49152)
@@ -107,6 +108,7 @@ async def patch_bot(bot_id: str, body: UpdateBotBody) -> JSONResponse:
         bot = bot_service.update_bot(
             bot_id,
             expected_revision=body.expectedRevision,
+            agent_id=body.agentId,
             name=body.name if "name" in fields else None,
             avatar=body.avatar if "avatar" in fields else None,
             model_id=body.modelId if "modelId" in fields else bot_service._UNSET,

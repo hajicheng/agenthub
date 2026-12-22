@@ -10,14 +10,14 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { WorkflowPreview } from '@/components/workflow/workflow-preview'
-import { createBot, fetchAgents, getServerPlatform } from '@/lib/api'
+import { createBot, getServerPlatform } from '@/lib/api'
 import type { WorkflowDocument } from '@/lib/workflow-model'
-import { ensureWorkflowAgent, fetchWorkflowProviders, listWorkflows } from '@/lib/ws/workflow-ws-service'
+import { fetchWorkflowProviders, listWorkflows } from '@/lib/ws/workflow-ws-service'
 import type { ApprovalMode } from '@/shared/types'
 import { useAgentList, useAppStore } from '@/stores/app-store'
 
 import { AvatarPicker } from './bot-avatar'
-import { BotAgentPicker, botTargets, type BotChoice, type Directory } from './bot-agent-picker'
+import { BotAgentPicker, botTargets, resolveBotAgentId, type BotChoice, type Directory } from './bot-agent-picker'
 import { REVIEW_SOUL_TEMPLATE } from './bot-settings-dialog'
 
 function ProjectPicker({ path, onChange }: { path?: string; onChange: (path?: string) => void }) {
@@ -94,11 +94,7 @@ export function BotCreateDialog({ onOpenChange, publishWorkflow }: {
     setError('')
     try {
       const store = useAppStore.getState()
-      let agentId = selected?.id
-      if (!workflow && selected?.needsAgent && selected.providerInstanceId) {
-        agentId = (await ensureWorkflowAgent(selected.providerInstanceId)).id
-        store.setAgents(await fetchAgents())
-      }
+      const agentId = !workflow && selected ? await resolveBotAgentId(selected) : undefined
       if (!workflow && !agentId) throw new Error('请重新选择智能体')
       const created = await createBot(workflow
         ? {

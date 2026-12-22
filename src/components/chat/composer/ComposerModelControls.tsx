@@ -9,6 +9,7 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
+import { botTargets, resolveBotAgentId } from '@/components/bots/bot-agent-picker'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { ProviderLogo, supportsProviderLogo } from '@/components/workflow/provider-logo'
 import type {
@@ -17,7 +18,7 @@ import type {
   ConversationWithMeta,
   RuntimeModelOverride,
 } from '@/db/schema'
-import { updateConversationRuntimeOverrides } from '@/lib/api'
+import { switchBotChatAgent, updateConversationRuntimeOverrides } from '@/lib/api'
 import {
   clearAgentRuntimeOverride,
   clearAllWorkflowRuntimeOverrides,
@@ -267,6 +268,29 @@ export function ComposerModelControls({
     [directory],
   )
 
+  const canSwitchAgent = botRecord?.sourceKind === 'agent' && conversation.mode === 'single' &&
+    !mentionedAgent && !boundWorkflowId && botRecord.state === 'active'
+  const chatAgents = useMemo(
+    () => canSwitchAgent ? botTargets(Object.values(agents), directory ?? undefined) : [],
+    [agents, canSwitchAgent, directory],
+  )
+
+  async function changeChatAgent(id: string) {
+    const target = chatAgents.find((item) => item.id === id)
+    if (!target || busy || disabled || id === conversation.agentIds[0]) return
+    setBusy(true)
+    onError?.(null)
+    try {
+      const agentId = await resolveBotAgentId(target)
+      upsertConversation(await switchBotChatAgent(conversation.id, agentId))
+      setSearchQuery('')
+    } catch (err) {
+      onError?.(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const persistOverrides = useCallback(
     async (next: ConversationRuntimeOverrides) => {
       setBusy(true)
@@ -335,8 +359,8 @@ export function ComposerModelControls({
         snapshot: prov.snapshot,
         driverKind: prov.driverKind,
         acpAgentId: prov.acpAgentId,
-        baseModelId: !mentionedAgent ? botRecord?.modelId ?? null : null,
-        baseEffort: !mentionedAgent ? botRecord?.reasoningEffort ?? null : null,
+        baseModelId: !mentionedAgent && botRecord?.agentId === targetAgent.id ? botRecord?.modelId ?? null : null,
+        baseEffort: !mentionedAgent && botRecord?.agentId === targetAgent.id ? botRecord?.reasoningEffort ?? null : null,
         override,
       })
       const apply = (patch: RuntimeModelOverride) => {
@@ -431,6 +455,7 @@ export function ComposerModelControls({
     })
   }, [
     agents,
+    botRecord?.agentId,
     botRecord?.modelId,
     botRecord?.reasoningEffort,
     boundWorkflowId,
@@ -577,7 +602,7 @@ export function ComposerModelControls({
               acpAgentId={singleResolved.acpAgentId}
               size={15}
             />
-            <span className="min-w-0 truncate">{singleModelLabel}</span>
+            <span className="min-w-0 truncate">{canSwitchAgent && `${activeTarget.title} · `}{singleModelLabel}</span>
             {singleEffortVisual && (
               <span className="flex shrink-0 items-center gap-1 text-muted-foreground group-hover/model-trigger:text-foreground group-data-popup-open/model-trigger:text-foreground">
                 {singleEffortVisual.word ? (
@@ -609,6 +634,23 @@ export function ComposerModelControls({
         className="w-auto max-w-[calc(100vw-1.5rem)] gap-0 overflow-hidden rounded-xl border border-border/80 bg-popover p-0 shadow-xl ring-0"
       >
         <div className="flex flex-col">
+          {canSwitchAgent && (
+            <label className="flex items-center gap-3 border-b border-border/60 px-3 py-2 text-xs">
+              <span className="shrink-0 text-muted-foreground">当前对话智能体</span>
+              <select
+                value={conversation.agentIds[0]}
+                disabled={busy || disabled}
+                onChange={(event) => void changeChatAgent(event.target.value)}
+                className="min-w-0 flex-1 cursor-pointer rounded-md border bg-background px-2 py-1 text-sm disabled:opacity-50"
+              >
+                {chatAgents.map((agent) => (
+                  <option key={agent.id} value={agent.id}>
+                    {agent.name}{agent.id === botRecord.agentId ? '（Bot 默认）' : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <div className="flex h-[264px] min-h-0 max-sm:h-auto max-sm:flex-col">
             {/* 左栏：多节点编排图标轨（对齐 t3code ModelPickerSidebar） */}
             {isMultiNode && (

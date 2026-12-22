@@ -336,6 +336,31 @@ def rename_conversation(conversation_id: str, title: str) -> dict[str, Any]:
         return _with_workspace_meta(conn, updated)
 
 
+def switch_bot_chat_agent(conversation_id: str, agent_id: str) -> dict[str, Any]:
+    with db_tx() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        chat = conn.execute(
+            """SELECT c.* FROM conversations c JOIN bot_chats bc ON bc.conversation_id = c.id
+               JOIN bots b ON b.id = bc.bot_id WHERE c.id = ? AND c.mode = 'single'
+               AND b.source_kind = 'agent' AND b.state = 'active'""", (conversation_id,),
+        ).fetchone()
+        if not chat:
+            raise ValueError("仅可切换启用中的智能体型 Bot 私聊")
+        if not conn.execute("SELECT 1 FROM agents WHERE id = ?", (agent_id,)).fetchone():
+            raise ValueError("目标智能体不存在")
+        _check_workflows_settled(conn, conversation_id)
+        if conn.execute(
+            """SELECT 1 FROM agent_runs WHERE conversation_id = ? AND (status IN ('queued','running') OR state='paused')
+               UNION ALL SELECT 1 FROM run_message_queue WHERE conversation_id = ? AND status IN ('queued','sending','paused')
+               LIMIT 1""", (conversation_id, conversation_id),
+        ).fetchone():
+            raise RuntimeError("请先结束当前任务和排队消息，再切换智能体")
+        conn.execute("UPDATE conversations SET agent_ids = ?, updated_at = ? WHERE id = ?",
+                     (json.dumps([agent_id]), int(time.time() * 1000), conversation_id))
+        updated = conn.execute("SELECT * FROM conversations WHERE id = ?", (conversation_id,)).fetchone()
+        return _with_workspace_meta(conn, updated)
+
+
 def add_agents_to_conversation(conversation_id: str, agent_ids: list[str]) -> dict[str, Any]:
     with db_tx() as conn:
         row = conn.execute("SELECT * FROM conversations WHERE id = ?", (conversation_id,)).fetchone()

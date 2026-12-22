@@ -362,6 +362,7 @@ def update_bot(
     bot_id: str,
     *,
     expected_revision: int,
+    agent_id: str | None = None,
     name: str | None = None,
     avatar: str | None = None,
     model_id: Any = _UNSET,
@@ -397,6 +398,32 @@ def update_bot(
 
             next_model = row["model_id"]
             next_effort = row["reasoning_effort"]
+            next_agent = row["agent_id"]
+            if agent_id is not None and agent_id != next_agent:
+                if row["source_kind"] != "agent":
+                    raise ValueError("编排型 Bot 请在编排节点中切换智能体")
+                if not conn.execute("SELECT 1 FROM agents WHERE id = ?", (agent_id,)).fetchone():
+                    raise ValueError("目标智能体不存在")
+                # Keep inherited settings with the old agent in existing chats.
+                if next_model or next_effort:
+                    chats = conn.execute(
+                        """SELECT c.id, c.agent_ids, c.runtime_overrides_json FROM conversations c
+                           JOIN bot_chats bc ON bc.conversation_id = c.id WHERE bc.bot_id = ?""",
+                        (bot_id,),
+                    ).fetchall()
+                    for chat in chats:
+                        if parse_json(chat["agent_ids"], []) != [next_agent]:
+                            continue
+                        overrides = parse_json(chat["runtime_overrides_json"], {}) or {}
+                        entry = overrides.setdefault("agents", {}).setdefault(next_agent, {})
+                        if next_model:
+                            entry.setdefault("modelId", next_model)
+                        if next_effort:
+                            entry.setdefault("reasoningEffort", next_effort)
+                        conn.execute("UPDATE conversations SET runtime_overrides_json = ? WHERE id = ?",
+                                     (json.dumps(overrides), chat["id"]))
+                next_agent = agent_id
+                next_model = next_effort = None
             if model_id is not _UNSET or reasoning_effort is not _UNSET:
                 if row["source_kind"] == "workflow":
                     raise ValueError("编排型 Bot 请在编排节点中设置模型与推理强度")
@@ -419,10 +446,10 @@ def update_bot(
             next_rev = current_rev + 1
             conn.execute(
                 """UPDATE bots SET
-                    name = ?, avatar = ?, model_id = ?, reasoning_effort = ?,
+                    name = ?, avatar = ?, agent_id = ?, model_id = ?, reasoning_effort = ?,
                     memory_enabled = ?, state = ?, revision = ?, updated_at = ?
                    WHERE id = ? AND revision = ?""",
-                (next_name, next_avatar, next_model, next_effort, next_mem_enabled, next_state, next_rev, now, bot_id, current_rev),
+                (next_name, next_avatar, next_agent, next_model, next_effort, next_mem_enabled, next_state, next_rev, now, bot_id, current_rev),
             )
             if state is not None:
                 # Keep primary chat archived flag aligned with Bot archived state
