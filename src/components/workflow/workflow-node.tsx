@@ -109,7 +109,8 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent({
   data,
   selected,
 }: NodeProps<WorkflowNode>) {
-  const { agent, catalog, provider, snapshot, modelId, effort } = useWorkflowAgentConfig(data)
+  const { agent, catalog, instanceId, provider, snapshot, modelId, effort } = useWorkflowAgentConfig(data)
+  const fallbackIcon = useAppStore((s) => (instanceId ? s.providerIcons[instanceId] : undefined))
   const selectNode = useWorkflowStore((s) => s.setSelectedNodeId)
   const openInspector = useWorkflowStore((s) => s.setInspectorOpen)
   const command = useWorkflowStore((s) => s.workflowCommand)
@@ -139,6 +140,12 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent({
   const meta = KIND_META[data.kind]
   const Icon = meta.Icon
   const isAgent = data.kind === 'agent'
+  const isBot = data.kind === 'bot'
+  const activeSingleBot = isBot && data.targetKind !== 'group' && botRecord?.state === 'active' ? botRecord : null
+  const activeBotGroup =
+    isBot && !activeSingleBot && botGroupConv && !botGroupConv.archived && botGroupConv.botGroup
+      ? botGroupConv.botGroup
+      : null
   const driverKind = catalog?.driverKind ?? provider?.driverKind ?? agent?.adapterName
   const agentStatus = ['unauthenticated', 'not_installed'].includes(snapshot?.status ?? '')
   const stats = parseNodeStats(attempt?.output_json)
@@ -221,10 +228,15 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent({
 
       {/* 节点头部 */}
       <div className="flex items-center gap-2.5 border-b border-white/[0.07] px-3.5 py-2.5">
-        {isAgent ? (catalog || provider || supportsProviderLogo(driverKind) ? <ProviderLogo
+        {isAgent ? (catalog || provider || fallbackIcon || supportsProviderLogo(driverKind) ? <ProviderLogo
           driverKind={driverKind}
-          acpAgentId={catalog?.acpAgentId} accentColor={catalog?.accentColor ?? provider?.accentColor} size={22} />
-          : agent?.avatar ? <span className="text-lg">{agent.avatar}</span> : <Bot className="size-5 text-white/55" />) : <div
+          acpAgentId={catalog?.acpAgentId}
+          icon={catalog || provider ? undefined : fallbackIcon}
+          accentColor={catalog?.accentColor ?? provider?.accentColor} size={22} />
+          : agent?.avatar ? <span className="text-lg">{agent.avatar}</span> : <Bot className="size-5 text-white/55" />)
+          : activeSingleBot ? <BotAvatar avatar={activeSingleBot.avatar} className="size-7 shrink-0 rounded-lg" />
+          : activeBotGroup ? <GroupAvatar group={activeBotGroup} />
+          : <div
           className={cn(
             'flex size-7 shrink-0 items-center justify-center rounded-lg border',
             meta.accentBg,
@@ -268,7 +280,7 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent({
             </div>
           )}
           {!isAgent && <div className={cn('text-[10px] font-medium uppercase tracking-wider', meta.accentText)}>
-            {meta.label}
+            {activeBotGroup ? `群聊 · ${activeBotGroup.members.length} 位成员` : meta.label}
             {status && <span className="ml-2 normal-case" data-node-status={status}>● {statusLabel[status] ?? status}</span>}
           </div>}
         </div>
@@ -314,27 +326,22 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent({
         </>}
 
         {data.kind === 'bot' && (
-          data.targetKind !== 'group' && botRecord ? (
-            botRecord.state === 'active' ? (
-              <div className="flex items-center gap-2">
-                <BotAvatar avatar={botRecord.avatar} className="size-8 rounded-xl" />
-                <div className="min-w-0">
-                  <p className="truncate text-white/85">{botRecord.name}</p>
-                  <p className="line-clamp-2">{botRecord.purpose || '按 Bot 配置执行'}</p>
-                </div>
-              </div>
-            ) : (
-              <span className="text-amber-300">Bot「{botRecord.name}」已归档，请恢复或重新选择来源</span>
-            )
-          ) : botGroupConv && !botGroupConv.archived && botGroupConv.botGroup ? (
+          activeSingleBot ? (
+            <p className={cn('line-clamp-3 min-h-8 break-words whitespace-pre-wrap leading-relaxed', !data.prompt?.trim() && !activeSingleBot.purpose && 'text-white/40')}>
+              {data.prompt?.trim() || activeSingleBot.purpose || '按 Bot 配置执行'}
+            </p>
+          ) : data.targetKind !== 'group' && botRecord ? (
+            <span className="text-amber-300">Bot「{botRecord.name}」已归档，请恢复或重新选择来源</span>
+          ) : activeBotGroup ? (
             <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <GroupAvatar group={botGroupConv.botGroup} />
-                <div className="min-w-0">
-                  <p className="truncate text-white/85">群聊 · {botGroupConv.botGroup.members.length} 位成员</p>
-                  <p className="line-clamp-2">{botGroupConv.botGroup.members.map((m) => m.name).join('、')}</p>
-                </div>
-              </div>
+              <p className="line-clamp-2 leading-relaxed">
+                {data.prompt?.trim() || activeBotGroup.members.map((m) => m.name).join('、')}
+              </p>
+              {data.prompt?.trim() && (
+                <p className="truncate text-[11px] text-white/45">
+                  成员：{activeBotGroup.members.map((m) => m.name).join('、')}
+                </p>
+              )}
               {hasInvalidGroupMember && (
                 <p className="text-[11px] text-amber-300">包含已归档或缺失成员，运行前需修复</p>
               )}

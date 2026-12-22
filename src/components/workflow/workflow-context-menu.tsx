@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react'
 
 import type { WorkflowExternalAgent } from '@/lib/ws/workflow-ws-service'
 import { cn } from '@/lib/utils'
+import { WORKFLOW_FIT_MAX_ZOOM } from '@/lib/workflow-viewport-cache'
 import { useWorkflowStore, type WorkflowNodeKind } from '@/stores/workflow-store'
 
 import { ProviderLogo } from './provider-logo'
@@ -131,10 +132,10 @@ export function WorkflowContextMenu({ menu, onClose, onConfigure }: {
     <button type="button" className={rowClass} onClick={() => {
       autoLayout()
       onClose()
-      window.requestAnimationFrame(() => { void fitView({ padding: 0.22, duration: 240 }) })
+      window.requestAnimationFrame(() => { void fitView({ padding: 0.22, maxZoom: WORKFLOW_FIT_MAX_ZOOM, duration: 240 }) })
     }}><LayoutGrid className="size-3.5" />自动整理画布</button>
     <button type="button" className={rowClass} onClick={() => {
-      void fitView({ padding: 0.22, duration: 240 })
+      void fitView({ padding: 0.22, maxZoom: WORKFLOW_FIT_MAX_ZOOM, duration: 240 })
       onClose()
     }}><Maximize2 className="size-3.5" />自适应视图</button>
   </div>

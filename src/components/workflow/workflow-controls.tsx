@@ -3,6 +3,7 @@
 import { useReactFlow, useViewport } from '@xyflow/react'
 import { Magnet, Maximize2, Minus, Plus } from 'lucide-react'
 
+import { WORKFLOW_FIT_MAX_ZOOM } from '@/lib/workflow-viewport-cache'
 import { useWorkflowStore } from '@/stores/workflow-store'
 import { ToolIconButton, WorkflowToolbelt } from './workflow-toolbelt'
 
@@ -18,7 +19,7 @@ export function WorkflowControls() {
     <WorkflowToolbelt>
       <ToolIconButton
         title="自适应视图"
-        onClick={() => void fitView({ padding: 0.22, duration: 240 })}
+        onClick={() => void fitView({ padding: 0.22, maxZoom: WORKFLOW_FIT_MAX_ZOOM, duration: 240 })}
       >
         <Maximize2 className="size-4" />
       </ToolIconButton>

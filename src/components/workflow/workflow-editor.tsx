@@ -7,6 +7,7 @@ import {
   useReactFlow,
   type EdgeTypes,
   type NodeTypes,
+  type Viewport,
 } from '@xyflow/react'
 import { Download, RotateCcw, Star, Workflow } from 'lucide-react'
 import dynamic from 'next/dynamic'
@@ -15,6 +16,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { fetchConversations } from '@/lib/api'
 import { useAppStore } from '@/stores/app-store'
 import { cn } from '@/lib/utils'
+import {
+  DEFAULT_WORKFLOW_VIEWPORT,
+  deleteWorkflowViewportCache,
+  readWorkflowViewportCache,
+  WORKFLOW_FIT_MAX_ZOOM,
+  WORKFLOW_MAX_ZOOM,
+  WORKFLOW_MIN_ZOOM,
+  writeWorkflowViewportCache,
+} from '@/lib/workflow-viewport-cache'
 import { useWorkflowStore } from '@/stores/workflow-store'
 
 import { DotMatrixCanvas } from './dot-matrix-canvas'
@@ -44,7 +54,7 @@ const EDGE_TYPES: EdgeTypes = {
 }
 
 function WorkflowEditorInner() {
-  const { fitView, screenToFlowPosition } = useReactFlow()
+  const { fitView, getNodes, getViewport, screenToFlowPosition, setViewport } = useReactFlow()
   const containerRef = useRef<HTMLDivElement>(null)
 
   const workflows = useWorkflowStore((s) => s.workflows)
@@ -109,17 +119,125 @@ function WorkflowEditorInner() {
   const isDefault = defaultWorkflowId === activeWorkflowId
   const isHandMode = tool === 'hand' || spacePressed
 
-  const prevWorkflowIdRef = useRef(activeWorkflowId)
+  const [flowInitialized, setFlowInitialized] = useState(false)
+  const [viewportReady, setViewportReady] = useState(false)
+  const [defaultViewport] = useState<Viewport>(() =>
+    (hydrated && typeof window !== 'undefined'
+      ? readWorkflowViewportCache(window.localStorage, activeWorkflowId)
+      : null) ?? DEFAULT_WORKFLOW_VIEWPORT,
+  )
+  const viewportReadyRef = useRef(false)
+  const appliedWorkflowRef = useRef<string | null>(null)
+  const latestViewportRef = useRef<{ workflowId: string; viewport: Viewport } | null>(null)
+  const saveViewportTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  // 仅在切换工作流时自适应视图，避免首次挂载与 ReactFlow fitView 抢时序
+  const persistViewportNow = useCallback((workflowId: string, viewport: Viewport) => {
+    if (saveViewportTimerRef.current !== null) {
+      clearTimeout(saveViewportTimerRef.current)
+      saveViewportTimerRef.current = null
+    }
+    if (typeof window !== 'undefined') {
+      writeWorkflowViewportCache(window.localStorage, workflowId, viewport)
+    }
+  }, [])
+
+  const handleViewportChange = useCallback((nextViewport: Viewport) => {
+    if (!viewportReadyRef.current || appliedWorkflowRef.current !== activeWorkflowId) return
+    latestViewportRef.current = { workflowId: activeWorkflowId, viewport: nextViewport }
+    if (saveViewportTimerRef.current !== null) return
+    saveViewportTimerRef.current = setTimeout(() => {
+      saveViewportTimerRef.current = null
+      const latest = latestViewportRef.current
+      if (latest && typeof window !== 'undefined') {
+        writeWorkflowViewportCache(window.localStorage, latest.workflowId, latest.viewport)
+      }
+    }, 300)
+  }, [activeWorkflowId])
+
+  const handleMoveEnd = useCallback((_: unknown, nextViewport: Viewport) => {
+    if (!viewportReadyRef.current || appliedWorkflowRef.current !== activeWorkflowId) return
+    latestViewportRef.current = { workflowId: activeWorkflowId, viewport: nextViewport }
+    persistViewportNow(activeWorkflowId, nextViewport)
+  }, [activeWorkflowId, persistViewportNow])
+
+  useEffect(() => () => {
+    if (saveViewportTimerRef.current !== null) {
+      clearTimeout(saveViewportTimerRef.current)
+      saveViewportTimerRef.current = null
+    }
+    if (viewportReadyRef.current && latestViewportRef.current && typeof window !== 'undefined') {
+      writeWorkflowViewportCache(
+        window.localStorage,
+        latestViewportRef.current.workflowId,
+        latestViewportRef.current.viewport,
+      )
+    }
+  }, [])
+
+  // 优先恢复当前工作流缓存视口；首次打开无缓存时按 maxZoom=1 居中适配，避免少量节点被过度放大
+  const nodeIdsKey = useMemo(() => nodes.map((n) => n.id).join('\0'), [nodes])
   useEffect(() => {
-    if (prevWorkflowIdRef.current === activeWorkflowId) return
-    prevWorkflowIdRef.current = activeWorkflowId
-    const id = window.requestAnimationFrame(() => {
-      void fitView({ padding: 0.22, duration: 220 })
-    })
-    return () => window.cancelAnimationFrame(id)
-  }, [activeWorkflowId, fitView])
+    if (!hydrated || !flowInitialized) return
+    if (appliedWorkflowRef.current === activeWorkflowId) return
+
+    const expectedIds = nodeIdsKey ? nodeIdsKey.split('\0') : []
+    const isSwitch = appliedWorkflowRef.current !== null
+    if (isSwitch && latestViewportRef.current && latestViewportRef.current.workflowId !== activeWorkflowId) {
+      persistViewportNow(latestViewportRef.current.workflowId, latestViewportRef.current.viewport)
+    }
+
+    let cancelled = false
+    const cached = typeof window !== 'undefined'
+      ? readWorkflowViewportCache(window.localStorage, activeWorkflowId)
+      : null
+
+    if (cached || expectedIds.length === 0) {
+      const target = cached ?? DEFAULT_WORKFLOW_VIEWPORT
+      appliedWorkflowRef.current = activeWorkflowId
+      latestViewportRef.current = { workflowId: activeWorkflowId, viewport: target }
+      void setViewport(target, { duration: 0 }).finally(() => {
+        if (cancelled) return
+        viewportReadyRef.current = true
+        setViewportReady(true)
+      })
+      return () => { cancelled = true }
+    }
+
+    const expectedIdSet = new Set(expectedIds)
+    let attempts = 0
+    let rafId = 0
+    const tryFit = () => {
+      if (cancelled) return
+      const currentNodes = getNodes()
+      const allMeasured =
+        currentNodes.length === expectedIdSet.size &&
+        currentNodes.every((n) => expectedIdSet.has(n.id) && (n.measured?.width ?? 0) > 0 && (n.measured?.height ?? 0) > 0)
+      if (!allMeasured && attempts < 12) {
+        attempts += 1
+        rafId = window.requestAnimationFrame(tryFit)
+        return
+      }
+      appliedWorkflowRef.current = activeWorkflowId
+      void fitView({
+        padding: 0.22,
+        maxZoom: WORKFLOW_FIT_MAX_ZOOM,
+        duration: isSwitch ? 220 : 0,
+      }).finally(() => {
+        if (cancelled) return
+        const fitted = getViewport()
+        latestViewportRef.current = { workflowId: activeWorkflowId, viewport: fitted }
+        viewportReadyRef.current = true
+        setViewportReady(true)
+        persistViewportNow(activeWorkflowId, fitted)
+      })
+    }
+
+    rafId = window.requestAnimationFrame(tryFit)
+    return () => {
+      cancelled = true
+      window.cancelAnimationFrame(rafId)
+    }
+  }, [activeWorkflowId, fitView, flowInitialized, getNodes, getViewport, hydrated, nodeIdsKey, persistViewportNow, setViewport])
 
   // 全局画布快捷键（输入框聚焦时跳过）
   useEffect(() => {
@@ -320,7 +438,19 @@ function WorkflowEditorInner() {
             }} />
           <button
             type="button"
-            onClick={resetActiveWorkflowToTemplate}
+            onClick={() => {
+              if (typeof window !== 'undefined') {
+                deleteWorkflowViewportCache(window.localStorage, activeWorkflowId)
+              }
+              resetActiveWorkflowToTemplate()
+              window.requestAnimationFrame(() => {
+                window.requestAnimationFrame(() => {
+                  void fitView({ padding: 0.22, maxZoom: WORKFLOW_FIT_MAX_ZOOM, duration: 220 }).finally(() => {
+                    persistViewportNow(activeWorkflowId, getViewport())
+                  })
+                })
+              })
+            }}
             title="恢复默认示例工作流"
             className="inline-flex h-7 items-center gap-1.5 rounded-xl px-2.5 text-xs text-white/75 transition hover:bg-white/10 hover:text-white"
           >
@@ -358,10 +488,15 @@ function WorkflowEditorInner() {
       </div>}
 
       <ReactFlow
+        className={cn(!viewportReady && 'opacity-0')}
         nodes={nodes}
         edges={edges}
         nodeTypes={NODE_TYPES}
         edgeTypes={EDGE_TYPES}
+        defaultViewport={defaultViewport}
+        onInit={() => setFlowInitialized(true)}
+        onViewportChange={handleViewportChange}
+        onMoveEnd={handleMoveEnd}
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
         onConnect={onConnect}
@@ -378,10 +513,8 @@ function WorkflowEditorInner() {
         connectionLineComponent={WorkflowConnectionLine}
         snapToGrid={snapEnabled}
         snapGrid={SNAP_GRID}
-        minZoom={0.2}
-        maxZoom={2.5}
-        fitView
-        fitViewOptions={{ padding: 0.22 }}
+        minZoom={WORKFLOW_MIN_ZOOM}
+        maxZoom={WORKFLOW_MAX_ZOOM}
         proOptions={PRO_OPTIONS}
         panOnDrag={isHandMode ? [0, 1] : [1]}
         selectionOnDrag={!isHandMode}

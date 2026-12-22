@@ -111,8 +111,58 @@ const providersSchema = z.object({
   })).default([]),
 })
 
-export async function fetchWorkflowProviders() {
-  return providersSchema.parse(await workflowRequest('/api/providers'))
+type WorkflowProvidersResult = z.infer<typeof providersSchema>
+const inFlightProviders = new Map<boolean, Promise<WorkflowProvidersResult>>()
+
+export function fetchWorkflowProviders(options?: { includeDetected?: boolean }): Promise<WorkflowProvidersResult> {
+  const includeDetected = options?.includeDetected ?? false
+  const existing = inFlightProviders.get(includeDetected)
+  if (existing) return existing
+  const headers = includeDetected ? undefined : { 'X-Skip-Driver-Detect': '1' }
+  const promise = workflowRequest('/api/providers', headers ? { headers } : undefined)
+    .then((data) => providersSchema.parse(data))
+    .finally(() => {
+      if (inFlightProviders.get(includeDetected) === promise) inFlightProviders.delete(includeDetected)
+    })
+  inFlightProviders.set(includeDetected, promise)
+  return promise
+}
+
+let cachedBackendPort: number | null = null
+let inFlightBackendPort: Promise<number> | null = null
+
+async function resolveBackendPort(signal: AbortSignal): Promise<number> {
+  if (cachedBackendPort !== null) return cachedBackendPort
+  if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
+  if (!inFlightBackendPort) {
+    const req = fetch('/api/health', { cache: 'no-store' })
+      .then((res) => res.json())
+      .then((data) => {
+        const { backendPort } = z.object({ backendPort: z.number().int().min(1).max(65535) }).parse(data)
+        cachedBackendPort = backendPort
+        return backendPort
+      })
+      .finally(() => {
+        if (inFlightBackendPort === req) inFlightBackendPort = null
+      })
+    req.catch(() => {})
+    inFlightBackendPort = req
+  }
+  const pending = inFlightBackendPort
+  return await new Promise<number>((resolve, reject) => {
+    const onAbort = () => reject(new DOMException('Aborted', 'AbortError'))
+    signal.addEventListener('abort', onAbort, { once: true })
+    pending.then(
+      (port) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(port)
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(err)
+      },
+    )
+  })
 }
 
 export async function ensureWorkflowAgent(instanceId: string): Promise<WorkflowAvailableAgent> {
@@ -260,8 +310,7 @@ export class WorkflowWsAdapter {
     this.socket = new WebSocketClient({
       resolveUrl: async (signal) => {
         await options.created
-        const health = await fetch('/api/health', { signal, cache: 'no-store' })
-        const { backendPort } = z.object({ backendPort: z.number().int().min(1).max(65535) }).parse(await health.json())
+        const backendPort = await resolveBackendPort(signal)
         return `ws://127.0.0.1:${backendPort}/api/ws/workflows/${encodeURIComponent(this.server.id)}`
       },
       initialize: async ({ request }) => {
@@ -311,6 +360,7 @@ export class WorkflowWsAdapter {
         }
       },
       onError: (error) => {
+        if (this.state === 'reconnecting' || this.state === 'disconnected') cachedBackendPort = null
         if (this.state === 'disconnected') this.options.onError(String(error), false)
       },
     })

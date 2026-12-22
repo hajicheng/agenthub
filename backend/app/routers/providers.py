@@ -1,5 +1,8 @@
 import asyncio
 import json
+import os
+import threading
+import time
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -109,14 +112,33 @@ def drivers():
                         for kind in DRIVERS]}
 
 
+_DETECTED_DRIVERS_TTL_S = 30.0
+_detected_drivers_lock = threading.Lock()
+_detected_drivers_cache: tuple[tuple[str, str], float, list[dict]] | None = None
+
+
+def _cached_detected_drivers() -> list[dict]:
+    global _detected_drivers_cache
+    key = (os.environ.get("PATH", ""), str(get_data_dir()))
+    now = time.monotonic()
+    with _detected_drivers_lock:
+        if _detected_drivers_cache and _detected_drivers_cache[0] == key and now - _detected_drivers_cache[1] < _DETECTED_DRIVERS_TTL_S:
+            return _detected_drivers_cache[2]
+    detected = detect_local_drivers()
+    with _detected_drivers_lock:
+        _detected_drivers_cache = (key, time.monotonic(), detected)
+    return detected
+
+
 @router.get("")
 @router.get("/instances")
-def instances():
+def instances(request: Request):
     providers = provider_instances.list()
+    skip_detect = request.headers.get("x-skip-driver-detect") == "1"
     return {
         "instances": providers,
         "externalCatalog": external_catalog(providers),
-        "detectedDrivers": detect_local_drivers(),
+        "detectedDrivers": [] if skip_detect else _cached_detected_drivers(),
     }
 
 

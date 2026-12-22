@@ -49,7 +49,7 @@ export function WorkflowProviderSettings() {
   const [error, setError] = useState('')
 
   async function reload() {
-    const next = await fetchWorkflowProviders()
+    const next = await fetchWorkflowProviders({ includeDetected: true })
     setInstances(next.instances)
     setDetectedDrivers(next.detectedDrivers)
     if (useWorkflowStore.getState().runtime) {
@@ -59,7 +59,7 @@ export function WorkflowProviderSettings() {
 
   useEffect(() => {
     let active = true
-    void fetchWorkflowProviders().then(({ instances, detectedDrivers }) => {
+    void fetchWorkflowProviders({ includeDetected: true }).then(({ instances, detectedDrivers }) => {
       if (active) {
         setInstances(instances)
         setDetectedDrivers(detectedDrivers)

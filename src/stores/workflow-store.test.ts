@@ -203,4 +203,21 @@ describe('workflow-store', () => {
     })
     expect(useWorkflowStore.getState().workflows['wf-test'].edges).toHaveLength(beforeEdges)
   })
+
+  it('clears stale node selection and inspector when reconnecting to a workflow', () => {
+    const store = useWorkflowStore.getState()
+    store.setSelectedNodeId('node-start')
+    expect(useWorkflowStore.getState().selectedNodeId).toBe('node-start')
+    expect(useWorkflowStore.getState().inspectorOpen).toBe(true)
+    expect(useWorkflowStore.getState().workflows['wf-test'].nodes.some((n) => n.selected)).toBe(true)
+
+    const disconnect = store.connectWorkflow('wf-test')
+    try {
+      expect(useWorkflowStore.getState().selectedNodeId).toBeNull()
+      expect(useWorkflowStore.getState().inspectorOpen).toBe(false)
+      expect(useWorkflowStore.getState().workflows['wf-test'].nodes.some((n) => n.selected)).toBe(false)
+    } finally {
+      disconnect()
+    }
+  })
 })

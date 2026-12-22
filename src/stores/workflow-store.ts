@@ -16,6 +16,7 @@ import {
   persistedStoreSchema, workflowDocumentSchema, workflowProviderOptionsSchema, type CanvasTool, type WorkflowDocument,
   type WorkflowEdge, type WorkflowNode, type WorkflowNodeData, type WorkflowNodeKind,
 } from '@/lib/workflow-model'
+import { deleteWorkflowViewportCache } from '@/lib/workflow-viewport-cache'
 
 import { appendWorkflowLogs, createWorkflow as createRemote, deleteWorkflow as deleteRemote, listWorkflows,
   duplicateWorkflow as duplicateRemote, ensureWorkflowAgent, fetchWorkflowProviders, probeWorkflowProvider, setWorkflowDefault,
@@ -524,7 +525,19 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
     const workflow = get().workflows[id]
     if (!workflow) return () => {}
     mounted = id
-    set({ runtime: null, logs: {}, syncError: null, syncConflict: false })
+    set((state) => {
+      const sameWorkflowRuntime = state.runtime?.workflow.id === id
+      return {
+        runtime: sameWorkflowRuntime ? state.runtime : null,
+        logs: sameWorkflowRuntime ? state.logs : {},
+        syncError: null,
+        syncConflict: false,
+        ...CLEARED_SELECTION,
+        workflows: state.workflows[id]
+          ? { ...state.workflows, [id]: clearDocumentSelection(state.workflows[id]) }
+          : state.workflows,
+      }
+    })
     const adapter = workflowSession(workflow)
     adapter.connect()
     return () => {
@@ -676,6 +689,7 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
       if (typeof window !== 'undefined') {
         await creating.get(id)
         await deleteRemote(id)
+        deleteWorkflowViewportCache(window.localStorage, id)
       }
       const state = get()
       if (!state.workflows[id]) return
