@@ -4,7 +4,9 @@ import type {
   AgentRow,
   AgentRunRow,
   AppSettingsRow,
+  BotMemoryGrant,
   BotProfile,
+  BotRecord,
   ArtifactRow,
   AttachmentRow,
   ConversationRuntimeOverrides,
@@ -152,6 +154,228 @@ export async function createBotGroup(body: { title: string; botIds: string[]; de
     }),
   )
   return conversation
+}
+
+// ─── Standalone Bots & Memory ───────────────────
+const botChatSummarySchema = z.object({
+  conversationId: z.string(),
+  title: z.string(),
+  isPrimary: z.boolean(),
+  archived: z.boolean(),
+  workspaceMode: z.enum(['sandbox', 'local']),
+  workspaceBoundPath: z.string().nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+})
+
+const botMemoryGrantSchema = z.object({
+  botId: z.string(),
+  scopeKind: z.enum(['group_chat', 'workflow_node']),
+  scopeId: z.string(),
+  nodeId: z.string(),
+  scopeLabel: z.string().optional(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+})
+
+const botImpactRefSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  nodeIds: z.array(z.string()).optional(),
+})
+
+const botRecordSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  avatar: z.string(),
+  purpose: z.string(),
+  sourceKind: z.enum(['agent', 'workflow']),
+  agentId: z.string().nullable(),
+  workflowId: z.string().nullable(),
+  modelId: z.string().nullable(),
+  reasoningEffort: z.string().nullable(),
+  memoryEnabled: z.boolean(),
+  revision: z.number().int(),
+  soulHash: z.string(),
+  memoryHash: z.string(),
+  state: z.enum(['pending', 'active', 'archived', 'corrupted']),
+  primaryConversationId: z.string().nullable(),
+  chats: z.array(botChatSummarySchema),
+  impacts: z.object({
+    groups: z.array(botImpactRefSchema),
+    workflows: z.array(botImpactRefSchema),
+  }).optional(),
+  memoryGrants: z.array(botMemoryGrantSchema).optional(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+})
+
+const botFileSchema = z.object({
+  botId: z.string(),
+  kind: z.enum(['soul', 'memory']),
+  content: z.string(),
+  hash: z.string(),
+  revision: z.number().int(),
+  entries: z.array(z.string()).optional(),
+})
+
+export type BotFilePayload = z.infer<typeof botFileSchema>
+
+export class BotConflictError extends Error {
+  currentRevision: number
+  currentContent?: string
+  constructor(message: string, currentRevision: number, currentContent?: string) {
+    super(message)
+    this.name = 'BotConflictError'
+    this.currentRevision = currentRevision
+    this.currentContent = currentContent
+  }
+}
+
+async function parseBotResponse<T>(res: Response, schema: z.ZodType<T>): Promise<T> {
+  const raw = await res.json().catch(() => null)
+  if (!res.ok) {
+    const errObj = z.object({
+      error: z.string().optional(),
+      detail: z.string().optional(),
+      currentRevision: z.number().int().optional(),
+      currentContent: z.string().optional(),
+    }).safeParse(raw)
+    const msg = (errObj.success && (errObj.data.error || errObj.data.detail)) || `HTTP ${res.status}`
+    if (res.status === 409 && errObj.success && errObj.data.currentRevision !== undefined) {
+      throw new BotConflictError(msg, errObj.data.currentRevision, errObj.data.currentContent)
+    }
+    throw new Error(msg)
+  }
+  return schema.parse(raw)
+}
+
+export async function fetchBots(): Promise<BotRecord[]> {
+  const res = await fetch('/api/bots', { cache: 'no-store' })
+  return parseBotResponse(res, z.object({ bots: z.array(botRecordSchema) })).then((d) => d.bots)
+}
+
+export async function fetchBot(botId: string): Promise<BotRecord> {
+  const res = await fetch(`/api/bots/${encodeURIComponent(botId)}`, { cache: 'no-store' })
+  return parseBotResponse(res, z.object({ bot: botRecordSchema })).then((d) => d.bot)
+}
+
+export interface CreateBotBody {
+  name: string
+  avatar?: string
+  purpose?: string
+  agentId?: string
+  workflowId?: string
+  workflowRevision?: number
+  modelId?: string
+  reasoningEffort?: string
+  approvalMode?: ApprovalMode
+  boundPath?: string
+}
+
+export async function createBot(body: CreateBotBody): Promise<{
+  bot: BotRecord
+  conversation: ConversationWithMeta
+  botId: string
+  primaryConversationId: string
+}> {
+  const res = await fetch('/api/bots', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  return parseBotResponse(
+    res,
+    z.object({
+      bot: botRecordSchema,
+      conversation: z.custom<ConversationWithMeta>(),
+      botId: z.string(),
+      primaryConversationId: z.string(),
+    }),
+  )
+}
+
+export interface UpdateBotBody {
+  expectedRevision: number
+  name?: string
+  avatar?: string
+  modelId?: string | null
+  reasoningEffort?: string | null
+  memoryEnabled?: boolean
+  state?: 'active' | 'archived'
+}
+
+export async function updateBot(botId: string, body: UpdateBotBody): Promise<BotRecord> {
+  const res = await fetch(`/api/bots/${encodeURIComponent(botId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  return parseBotResponse(res, z.object({ bot: botRecordSchema })).then((d) => d.bot)
+}
+
+export async function createBotChat(
+  botId: string,
+  body: { title?: string; boundPath?: string; approvalMode?: ApprovalMode } = {},
+): Promise<ConversationWithMeta> {
+  const res = await fetch(`/api/bots/${encodeURIComponent(botId)}/chats`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  return parseBotResponse(res, z.object({ conversation: z.custom<ConversationWithMeta>() })).then((d) => d.conversation)
+}
+
+export async function fetchBotFile(botId: string, kind: 'soul' | 'memory'): Promise<BotFilePayload> {
+  const res = await fetch(`/api/bots/${encodeURIComponent(botId)}/${kind}`, { cache: 'no-store' })
+  return parseBotResponse(res, botFileSchema)
+}
+
+export async function updateBotFile(
+  botId: string,
+  kind: 'soul' | 'memory',
+  body: { expectedRevision: number; content: string },
+): Promise<BotFilePayload> {
+  const res = await fetch(`/api/bots/${encodeURIComponent(botId)}/${kind}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  return parseBotResponse(res, botFileSchema)
+}
+
+export async function updateBotMemoryGrant(
+  botId: string,
+  body: { scopeKind: 'group_chat' | 'workflow_node'; scopeId: string; nodeId?: string; allowed: boolean },
+): Promise<{ allowed: boolean; grants: BotMemoryGrant[] }> {
+  const res = await fetch(`/api/bots/${encodeURIComponent(botId)}/memory-grants`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nodeId: '', ...body }),
+  })
+  return parseBotResponse(res, z.object({ allowed: z.boolean(), grants: z.array(botMemoryGrantSchema) }))
+}
+
+export async function fetchScopeMemoryGrants(
+  scopeKind: 'group_chat' | 'workflow_node',
+  scopeId: string,
+  nodeId = '',
+): Promise<BotMemoryGrant[]> {
+  const params = new URLSearchParams({ scopeKind, scopeId, nodeId })
+  const res = await fetch(`/api/bots/memory-grants?${params.toString()}`, { cache: 'no-store' })
+  return parseBotResponse(res, z.object({ grants: z.array(botMemoryGrantSchema) })).then((d) => d.grants)
+}
+
+export async function updateBotGroupSettings(
+  groupId: string,
+  body: { defaultBotId: string | null },
+): Promise<ConversationWithMeta> {
+  const res = await fetch(`/api/bots/groups/${encodeURIComponent(groupId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  return parseBotResponse(res, z.object({ conversation: z.custom<ConversationWithMeta>() })).then((d) => d.conversation)
 }
 
 export async function createConversation(body: CreateConversationBody): Promise<ConversationWithMeta> {

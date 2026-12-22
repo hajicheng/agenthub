@@ -141,8 +141,12 @@ test('从供应商目录搜索模型并将推理强度保存至 Bot', async ({ p
   await dialog.getByRole('button', { name: '创建 Bot', exact: true }).click()
   await expect(dialog).toBeHidden()
   const rows = (await (await request.get('/api/conversations')).json()).conversations
-  const bot = rows.find((item: { title: string }) => item.title === '推理助手')
-  expect(bot.runtimeOverrides.agents.ag_e2e_mock).toEqual({ modelId: 'model-test', reasoningEffort: 'high' })
+  const conv = rows.find((item: { title: string }) => item.title === '推理助手')
+  expect(conv.runtimeOverrides?.agents?.ag_e2e_mock).toBeUndefined()
+  const bots = (await (await request.get('/api/bots')).json()).bots
+  const bot = bots.find((item: { name: string }) => item.name === '推理助手')
+  expect(bot.modelId).toBe('model-test')
+  expect(bot.reasoningEffort).toBe('high')
 })
 
 test('上传头像与关联本地项目，取消后不创建 Bot', async ({ page, request }) => {
@@ -225,4 +229,117 @@ test('Bot 群聊按名字回复，画布仅在手动点选后各添加一个节�
   await page.getByRole('button', { name: '编排', exact: true }).click()
   await expect(nodes).toHaveCount(2)
   await expect(nodes.filter({ hasText: '文字组' })).toHaveCount(1)
+})
+
+test('Bot 多聊天、独立改名、设置冲突草稿保留与画布去重换源', async ({ page, request }) => {
+  const created = await request.post('/api/bots', { data: {
+    name: 'review',
+    avatar: 'fox',
+    purpose: '先列出阻塞发布的问题。',
+    agentId: 'ag_e2e_mock',
+  } })
+  expect(created.ok()).toBeTruthy()
+  const { botId } = await created.json()
+
+  const second = await request.post('/api/bots', { data: {
+    name: 'writer',
+    avatar: 'owl',
+    purpose: '负责整理发布说明。',
+    agentId: 'ag_e2e_mock',
+  } })
+  expect(second.ok()).toBeTruthy()
+
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Bots', exact: true }).click()
+  const bots = page.getByRole('region', { name: 'Bots' })
+  await expect(bots.getByText('review', { exact: true })).toBeVisible()
+
+  // 为 review 开新聊天
+  await bots.getByText('review', { exact: true }).click()
+  await bots.getByRole('button', { name: '为 review 新建聊天' }).click()
+  await expect(bots.getByText('新聊天 1')).toBeVisible()
+
+  // 打开 Bot 设置，模拟并发冲突后草稿保留
+  await page.getByRole('button', { name: 'Bot 设置' }).click()
+  const settings = page.getByRole('dialog', { name: /Bot 设置/ })
+  await settings.getByRole('tab', { name: '身份与工作方式' }).click()
+  const soulBox = settings.getByLabel('身份与工作方式正文')
+  await soulBox.fill('本地草稿：按风险排序并标注文件行号')
+
+  // 另一个窗口先更新了 SOUL.md，造成版本冲突
+  const externalPut = await request.put(`/api/bots/${botId}/soul`, { data: {
+    expectedRevision: 1,
+    content: '另一窗口保存的职责版本',
+  } })
+  expect(externalPut.ok()).toBeTruthy()
+
+  await settings.getByRole('button', { name: '保存身份与工作方式' }).click()
+  await expect(settings.getByText(/检测到版本冲突/)).toBeVisible()
+  await expect(soulBox).toHaveValue('本地草稿：按风险排序并标注文件行号')
+  await settings.getByRole('button', { name: /保留当前草稿并基于 v2 重试/ }).click()
+  await settings.getByRole('button', { name: '保存身份与工作方式' }).click()
+  await expect(settings.getByText(/身份与工作方式已保存/)).toBeVisible()
+
+  // 切换到长期记忆页签并保存一条偏好
+  await settings.getByRole('tab', { name: '长期记忆' }).click()
+  await settings.getByLabel('新增长期记忆条目').fill('团队将阻塞发布的问题标记为 P0。')
+  await settings.getByRole('button', { name: '添加', exact: true }).click()
+  await settings.getByRole('button', { name: '保存长期记忆' }).click()
+  await expect(settings.getByText('长期记忆已保存')).toBeVisible()
+  await settings.screenshot({ path: 'test-results/bot-settings-memory.png', animations: 'disabled' })
+  await settings.getByRole('button', { name: 'Close' }).click()
+  await expect(settings).toBeHidden()
+
+  // 打开编排画布：review 有 2 条聊天但在「选择 Bots」中只出现 1 次
+  const wfRes = await request.post('/api/workflows', { data: {
+    id: 'wf-dedup-bots', name: '去重换源', nodes: [], edges: [],
+  } })
+  expect(wfRes.ok()).toBeTruthy()
+  await page.evaluate(() => sessionStorage.setItem('agenthub:active-workflow', 'wf-dedup-bots'))
+  await page.getByRole('button', { name: '编排', exact: true }).click()
+  await expect(page.getByText('去重换源', { exact: true }).first()).toBeVisible()
+  await page.getByRole('button', { name: '选择 Bots', exact: true }).click()
+  await expect(page.getByRole('button', { name: '添加单个 Bot节点 review' })).toHaveCount(1)
+  await page.getByRole('button', { name: '添加单个 Bot节点 review' }).click()
+  const nodes = page.locator('.react-flow__node')
+  await expect(nodes).toHaveCount(1)
+})
+
+test('记到 Bot 预览取消无副作用，确认保存后持久生效', async ({ page, request }) => {
+  const b1 = await (await request.post('/api/bots', { data: {
+    name: 'review', purpose: '代码审查', agentId: 'ag_e2e_mock',
+  } })).json()
+  const b2 = await (await request.post('/api/bots', { data: {
+    name: 'writer', purpose: '文档整理', agentId: 'ag_e2e_mock',
+  } })).json()
+  const grp = await (await request.post('/api/conversations/bot-groups', { data: {
+    title: '发布检查', botIds: [b1.botId, b2.botId], defaultBotId: b1.botId,
+  } })).json()
+
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Bots', exact: true }).click()
+  await page.getByRole('region', { name: 'Bot 群聊' }).getByText('发布检查').click()
+
+  const input = page.getByTestId('composer-input')
+  await input.fill('审查意见按风险排序')
+  await input.press('Enter')
+  await expect(page.locator('[data-role="user"]').first()).toContainText('审查意见按风险排序')
+
+  // 点「记到 Bot」后取消 -> 记忆保持为空
+  await page.locator('[data-role="user"]').first().getByRole('button', { name: '记到 Bot' }).click({ force: true })
+  const saveDialog = page.getByRole('dialog', { name: '记到 Bot 长期记忆' })
+  await expect(saveDialog.getByRole('button', { name: '确认保存到记忆' })).toBeDisabled()
+  await saveDialog.getByRole('button', { name: '取消' }).click()
+  await expect(saveDialog).toBeHidden()
+  const memAfterCancel = await (await request.get(`/api/bots/${b1.botId}/memory`)).json()
+  expect(memAfterCancel.entries).toEqual([])
+
+  // 再次打开，显式选择 review 并确认保存
+  await page.locator('[data-role="user"]').first().getByRole('button', { name: '记到 Bot' }).click({ force: true })
+  await saveDialog.getByLabel('选择目标 Bot').selectOption(b1.botId)
+  await saveDialog.getByRole('button', { name: '确认保存到记忆' }).click()
+  await expect(saveDialog).toBeHidden()
+  const memAfterSave = await (await request.get(`/api/bots/${b1.botId}/memory`)).json()
+  expect(memAfterSave.entries.some((line: string) => line.includes('审查意见按风险排序'))).toBe(true)
+  expect(grp.conversation.id).toBeTruthy()
 })

@@ -35,6 +35,7 @@ export interface WorkflowNodeData extends Record<string, unknown> {
   cronExpression?: string | null
   inputPrompt?: string
   botId?: string | null
+  targetKind?: 'bot' | 'group' | null
   agentId?: string | null
   providerInstanceId?: string | null
   modelId?: string | null
@@ -97,6 +98,7 @@ const workflowNodeDataSchema = z.object({
   cronExpression: z.string().nullable().optional(),
   inputPrompt: z.string().optional(),
   botId: z.string().nullable().optional(),
+  targetKind: z.enum(['bot', 'group']).nullable().optional(),
   agentId: z.string().nullable().optional(),
   providerInstanceId: z.string().max(128).nullish(),
   modelId: z.string().max(200).nullish(),

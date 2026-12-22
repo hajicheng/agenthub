@@ -525,7 +525,15 @@ export interface LiveToolOutput {
   elapsedMs: number
   truncated?: boolean
 }
-export type GuardrailKind = 'loop_warn' | 'loop_capped' | 'budget_warn' | 'budget_capped' | 'dangling_repaired'
+export type GuardrailKind =
+  | 'loop_warn'
+  | 'loop_capped'
+  | 'budget_warn'
+  | 'budget_capped'
+  | 'dangling_repaired'
+  | 'bot_memory_warning'
+  | 'bot_memory_omitted'
+  | 'bot_memory_revoked'
 export type QueueMode = 'steer' | 'follow_up'
 export type RunPhase = 'model' | 'tool'
 export type RunInputMode = QueueMode | 'interrupt'

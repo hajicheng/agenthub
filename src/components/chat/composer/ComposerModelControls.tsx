@@ -183,6 +183,7 @@ export function ComposerModelControls({
   onError,
 }: ComposerModelControlsProps) {
   const agents = useAppStore((s) => s.agents)
+  const botRecord = useAppStore((s) => (conversation.botId ? s.bots[conversation.botId] : null))
   const upsertConversation = useAppStore((s) => s.upsertConversation)
   const storeWorkflows = useWorkflowStore((s) => s.workflows)
   const workflowHydrated = useWorkflowStore((s) => s.hydrated)
@@ -334,6 +335,8 @@ export function ComposerModelControls({
         snapshot: prov.snapshot,
         driverKind: prov.driverKind,
         acpAgentId: prov.acpAgentId,
+        baseModelId: !mentionedAgent ? botRecord?.modelId ?? null : null,
+        baseEffort: !mentionedAgent ? botRecord?.reasoningEffort ?? null : null,
         override,
       })
       const apply = (patch: RuntimeModelOverride) => {
@@ -428,6 +431,8 @@ export function ComposerModelControls({
     })
   }, [
     agents,
+    botRecord?.modelId,
+    botRecord?.reasoningEffort,
     boundWorkflowId,
     conversation.agentIds,
     conversation.mode,

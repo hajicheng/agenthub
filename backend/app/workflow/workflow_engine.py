@@ -145,6 +145,15 @@ class WorkflowEngine:
                 elif parent_run_id:
                     db.execute('''UPDATE workflow_runs SET bot_member_json=(
                         SELECT bot_member_json FROM workflow_runs WHERE id=?) WHERE id=?''', (parent_run_id, run_id))
+                if parent_run_id is None:
+                    snapshots = self._freeze_workflow_bot_snapshots(
+                        db, workflow, single_node=node_id, root_run_id=run_id, conversation_id=conversation_id,
+                    )
+                    if snapshots:
+                        db.execute(
+                            'UPDATE workflow_runs SET bot_snapshots_json=? WHERE id=?',
+                            (json.dumps(snapshots, ensure_ascii=False), run_id),
+                        )
         except Exception:
             if new_workspace is not None:
                 try:
@@ -212,6 +221,7 @@ class WorkflowEngine:
                 if single is None:
                     raise repo.Conflict('No unfinished node to resume')
             plan = self._plan(parse_json(run['graph_snapshot_json'], {}), single)
+            self._verify_resumable_bot_snapshots(run, attempts, single)
             with db_tx() as db:
                 for key, node in plan.nodes.items():
                     if single and key != single:
@@ -418,12 +428,10 @@ class WorkflowEngine:
         changed = lambda: self._notify(run, key)
         try:
             if node.data.kind == 'bot':
-                from app.services.bot_groups import execution_identity, resolve_bot
-
-                with db_read() as db:
-                    members = [execution_identity(m) for m in resolve_bot(db, node.data.botId)['members']]
+                members = self._resolve_node_bot_members(run, node)
                 prompt = render_prompt(node.data.prompt or '', values, upstream, input_data)
-                snapshot.update(prompt=prompt, botId=node.data.botId)
+                snapshot.update(prompt=prompt, botId=node.data.botId,
+                                **({'targetKind': node.data.targetKind} if node.data.targetKind else {}))
                 if not self._claim(attempt, snapshot):
                     return
                 started = now_ms()
@@ -551,6 +559,199 @@ class WorkflowEngine:
         except Exception as exc:
             repo.finish(run['id'], attempt['id'], 'failed', error=str(exc))
         changed()
+
+    def _freeze_workflow_bot_snapshots(
+        self,
+        db,
+        workflow: dict,
+        *,
+        single_node: str | None = None,
+        root_run_id: str | None = None,
+        conversation_id: str | None = None,
+    ) -> dict[str, dict]:
+        from app.services import bot_groups, bot_identity
+
+        snapshots: dict[str, dict] = {}
+        agents = {row[0] for row in db.execute('SELECT id FROM agents')}
+
+        def visit(wf: dict, *, only: str | None = None, stack: tuple[str, ...] = ()) -> None:
+            wf_id = wf['id']
+            if wf_id in stack or len(stack) >= 6:
+                return
+            next_stack = (*stack, wf_id)
+            for raw_node in wf.get('nodes') or ():
+                if only is not None and raw_node.get('id') != only:
+                    continue
+                data = raw_node.get('data') or {}
+                kind = data.get('kind')
+                nid = raw_node.get('id')
+                if kind == 'sub_workflow':
+                    sub_id = (data.get('subWorkflowId') or '').strip()
+                    if sub_id and sub_id not in next_stack:
+                        try:
+                            child_wf = repo.get_workflow(sub_id, transaction=db)
+                        except LookupError:
+                            continue
+                        visit(child_wf, stack=next_stack)
+                elif kind == 'bot':
+                    snap_key = f'{wf_id}:{nid}'
+                    if snap_key in snapshots:
+                        continue
+                    try:
+                        ref_kind, resolved_id = bot_identity.resolve_bot_reference(
+                            db, data.get('botId'), target_kind=data.get('targetKind'),
+                        )
+                        if ref_kind == 'group':
+                            group = bot_groups.resolve_bot(db, resolved_id, target_kind='group')
+                            frozen_members = []
+                            for m in group['members']:
+                                if m.get('missing'):
+                                    raise ValueError(f"群成员「{m.get('name') or m['id']}」已缺失，请修复或更换群聊来源")
+                                ctx = bot_identity.resolve_bot_identity(
+                                    db,
+                                    bot_id=m['id'],
+                                    entry_kind='workflow_group_member',
+                                    conversation_id=conversation_id,
+                                    root_run_id=root_run_id,
+                                    node_path=snap_key,
+                                    workflow_id=wf_id,
+                                    node_id=nid,
+                                    persist_audit=True,
+                                )
+                                if ctx.workflow_id:
+                                    child_wf = repo.get_workflow(ctx.workflow_id, transaction=db)
+                                    Plan(Graph.model_validate(child_wf), agents, workflow_id=ctx.workflow_id,
+                                         workflow_loader=lambda wid: repo.get_workflow(wid, transaction=db),
+                                         call_stack=next_stack)
+                                    visit(child_wf, stack=next_stack)
+                                elif not ctx.agent_id or ctx.agent_id not in agents:
+                                    raise ValueError(f"群成员「{ctx.bot_name}」的 Agent 已不可用")
+                                frozen_members.append(bot_groups.execution_identity(ctx.to_snapshot_dict()))
+                            snapshots[snap_key] = {'targetKind': 'group', 'botId': resolved_id, 'members': frozen_members}
+                        else:
+                            ctx = bot_identity.resolve_bot_identity(
+                                db,
+                                bot_id=resolved_id,
+                                entry_kind='workflow_node',
+                                conversation_id=conversation_id,
+                                root_run_id=root_run_id,
+                                node_path=snap_key,
+                                workflow_id=wf_id,
+                                node_id=nid,
+                                persist_audit=True,
+                            )
+                            if ctx.workflow_id:
+                                child_wf = repo.get_workflow(ctx.workflow_id, transaction=db)
+                                Plan(Graph.model_validate(child_wf), agents, workflow_id=ctx.workflow_id,
+                                     workflow_loader=lambda wid: repo.get_workflow(wid, transaction=db),
+                                     call_stack=next_stack)
+                                visit(child_wf, stack=next_stack)
+                            elif not ctx.agent_id or ctx.agent_id not in agents:
+                                raise ValueError(f"Bot「{ctx.bot_name}」的 Agent 已不可用")
+                            snapshots[snap_key] = {
+                                'targetKind': 'bot',
+                                'botId': resolved_id,
+                                'members': [bot_groups.execution_identity(ctx.to_snapshot_dict())],
+                            }
+                    except Exception as exc:
+                        snapshots[snap_key] = {'error': str(exc)}
+
+        visit(workflow, only=single_node)
+        return snapshots
+
+    def _root_bot_snapshots(self, run: dict) -> dict[str, dict]:
+        current_id = run['id']
+        parent_id = run.get('parent_workflow_run_id')
+        with db_read() as db:
+            while parent_id:
+                row = db.execute(
+                    'SELECT id, parent_workflow_run_id, bot_snapshots_json FROM workflow_runs WHERE id=?',
+                    (parent_id,),
+                ).fetchone()
+                if not row:
+                    break
+                current_id = row['id']
+                parent_id = row['parent_workflow_run_id']
+            root_row = db.execute(
+                'SELECT bot_snapshots_json FROM workflow_runs WHERE id=?', (current_id,),
+            ).fetchone()
+        return parse_json(root_row['bot_snapshots_json'], {}) if root_row and root_row['bot_snapshots_json'] else {}
+
+    def _verify_resumable_bot_snapshots(self, run: dict, attempts: dict[str, dict], single: str | None) -> None:
+        from app.services import bot_identity
+
+        snapshots = self._root_bot_snapshots(run)
+        if not snapshots:
+            return
+        with db_read() as db:
+            for key, attempt in attempts.items():
+                if single and key != single:
+                    continue
+                if attempt['status'] in SETTLED:
+                    continue
+                entry = snapshots.get(f"{run['workflow_id']}:{key}")
+                if not entry or entry.get('error'):
+                    continue
+                for raw_member in entry.get('members') or ():
+                    ctx = bot_identity.ResolvedBotContext.from_snapshot_dict(raw_member)
+                    ok, reason = bot_identity.verify_live_memory_access(db, ctx)
+                    if not ok:
+                        raise repo.Conflict(reason or 'Bot 长期记忆授权已变更，请重新发起编排')
+
+    def _resolve_node_bot_members(self, run: dict, node) -> list[dict]:
+        from app.services import bot_groups, bot_identity
+
+        snap_key = f"{run['workflow_id']}:{node.id}"
+        snapshots = self._root_bot_snapshots(run)
+        if snap_key in snapshots:
+            entry = snapshots[snap_key]
+            if entry.get('error'):
+                raise ValueError(entry['error'])
+            members = list(entry.get('members') or ())
+            with db_read() as db:
+                for raw_member in members:
+                    ctx = bot_identity.ResolvedBotContext.from_snapshot_dict(raw_member)
+                    ok, reason = bot_identity.verify_live_memory_access(db, ctx)
+                    if not ok:
+                        raise ValueError(reason or 'Bot 长期记忆或授权已变更，请重新发起编排')
+            return members
+
+        # Fallback for legacy runs without bot_snapshots_json
+        with db_tx() as db:
+            ref_kind, resolved_id = bot_identity.resolve_bot_reference(
+                db, node.data.botId, target_kind=node.data.targetKind,
+            )
+            if ref_kind == 'group':
+                group = bot_groups.resolve_bot(db, resolved_id, target_kind='group')
+                result = []
+                for m in group['members']:
+                    if m.get('missing'):
+                        raise ValueError(f"群成员「{m.get('name') or m['id']}」已缺失，请修复来源")
+                    ctx = bot_identity.resolve_bot_identity(
+                        db,
+                        bot_id=m['id'],
+                        entry_kind='workflow_group_member',
+                        conversation_id=run.get('conversation_id'),
+                        root_run_id=run['id'],
+                        node_path=snap_key,
+                        workflow_id=run['workflow_id'],
+                        node_id=node.id,
+                        persist_audit=True,
+                    )
+                    result.append(bot_groups.execution_identity(ctx.to_snapshot_dict()))
+                return result
+            ctx = bot_identity.resolve_bot_identity(
+                db,
+                bot_id=resolved_id,
+                entry_kind='workflow_node',
+                conversation_id=run.get('conversation_id'),
+                root_run_id=run['id'],
+                node_path=snap_key,
+                workflow_id=run['workflow_id'],
+                node_id=node.id,
+                persist_audit=True,
+            )
+            return [bot_groups.execution_identity(ctx.to_snapshot_dict())]
 
     def _ancestor_chain(self, run: dict) -> tuple[str, ...]:
         chain = [run['workflow_id']]

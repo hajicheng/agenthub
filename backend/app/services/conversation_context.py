@@ -18,7 +18,9 @@ PUBLIC_CHAT = """m.role IN ('user','agent') AND m.status='complete'
 def estimate_tokens(text: str | list[dict]) -> int:
     if isinstance(text, list):
         return sum(1200 if part.get("type") == "image_url" else estimate_tokens(part.get("text", "")) for part in text)
-    return max(1, len(text) // 3)
+    if not text:
+        return 0
+    return max(1, (len(text.encode("utf-8")) + 2) // 3)
 
 
 def extract_text_from_parts(parts: list[dict[str, Any]]) -> str:
@@ -54,6 +56,7 @@ def build_history_for(
     inherited_run_id: str | None = None,
     inherited_context: list[dict] | None = None,
     native_chat: bool = False,
+    is_bot_group: bool = False,
 ) -> list[dict[str, Any]]:
     with db_read() as conn:
         if isolated:
@@ -111,7 +114,9 @@ def build_history_for(
                 inserted_inheritance = True
             continue
         text = extract_text_from_parts(m["parts"])
-        same_speaker = m["agentId"] == current_agent_id and m.get("botId") == current_bot_id
+        same_speaker = m["agentId"] == current_agent_id and (
+            m.get("botId") == current_bot_id or (not is_bot_group and current_bot_id is not None and m.get("botId") is None)
+        )
         if m["role"] == "agent" and same_speaker and m["status"] in ("aborted", "error"):
             completed = {part.get("callId") for part in m["parts"] if part.get("type") == "tool_result"}
             pending = [
@@ -161,11 +166,13 @@ def build_history_for(
         max_history_image_turns -= 1
 
     # Trim from oldest to stay within token budget
+    if max_tokens <= 0:
+        return []
     total = 0
     kept: list[dict[str, Any]] = []
     for item in reversed(chat_msgs):
         t = estimate_tokens(item.get("content") or "") + len(str(item.get("tool_calls") or "")) // 3
-        if total + t > max_tokens and kept:
+        if total + t > max_tokens:
             break
         kept.append(item)
         total += t

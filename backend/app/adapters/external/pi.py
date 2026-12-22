@@ -18,6 +18,7 @@ from app.adapters.external.rpc import RpcError
 from app.adapters.runtime_context import with_current_time
 from app.adapters.external.history import history_prompt
 from app.adapters.types import AdapterInput
+from app.runner.model_loop import BotAccessRevokedError, assert_bot_access
 from app.observability import redact_diagnostic
 from app.services.env_policy import is_blocked_env_name
 from app.services.workspace_utils import is_path_safe
@@ -519,6 +520,7 @@ async def stream_pi(inp: AdapterInput, abort: asyncio.Event, event: Callable[...
     payload: dict[str, Any] = {"message": prompt}
     if images:
         payload["images"] = images
+    assert_bot_access(inp)
     await client.command("prompt", payload)
 
     parts: dict[str, int] = {}
@@ -527,6 +529,8 @@ async def stream_pi(inp: AdapterInput, abort: asyncio.Event, event: Callable[...
     incoming = asyncio.create_task(client.notifications.get())
     local = asyncio.create_task(inp.provider_events.get())
     stopped = asyncio.create_task(abort.wait())
+    revoked_event = asyncio.Event()
+    revoked_reason: list[str] = []
 
     async def steer() -> None:
         while True:
@@ -536,6 +540,12 @@ async def stream_pi(inp: AdapterInput, abort: asyncio.Event, event: Callable[...
             item_id, text, attachments = item
             delivered = False
             try:
+                if inp.verify_bot_access is not None:
+                    allowed, reason = inp.verify_bot_access()
+                    if not allowed:
+                        revoked_reason.append(reason or "Bot 长期记忆或授权已变更，请重新发起运行")
+                        revoked_event.set()
+                        return
                 text, encoded = prepare_images(text, attachments, inp.supports_vision)
                 await client.command("steer", {"message": text, "images": [
                     {"type": "image", "mimeType": a.mime_type, "data": data} for a, data in encoded]})
@@ -546,10 +556,13 @@ async def stream_pi(inp: AdapterInput, abort: asyncio.Event, event: Callable[...
                 inp.finish_steer(item_id, delivered)
 
     steering = asyncio.create_task(steer())
+    revoked = asyncio.create_task(revoked_event.wait())
     finished = False
     try:
         while not finished:
-            done, _ = await asyncio.wait([incoming, local, stopped], return_when=asyncio.FIRST_COMPLETED)
+            done, _ = await asyncio.wait([incoming, local, stopped, revoked], return_when=asyncio.FIRST_COMPLETED)
+            if revoked in done:
+                raise BotAccessRevokedError(revoked_reason[0] if revoked_reason else "Bot 长期记忆或授权已变更，请重新发起运行")
             if stopped in done:
                 break
             if local in done:
@@ -641,9 +654,9 @@ async def stream_pi(inp: AdapterInput, abort: asyncio.Event, event: Callable[...
                 yield event("part.end", partIndex=parts[last_kind])
             yield event("message.end")
     finally:
-        for task in (incoming, local, stopped, steering):
+        for task in (incoming, local, stopped, steering, revoked):
             task.cancel()
-        await asyncio.gather(incoming, local, stopped, steering, return_exceptions=True)
+        await asyncio.gather(incoming, local, stopped, steering, revoked, return_exceptions=True)
         if not finished:
             with suppress(RpcError, OSError, TimeoutError):
                 await client.command("abort", timeout=1.5)

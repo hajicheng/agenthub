@@ -29,6 +29,17 @@ def is_path_within(child: str, parent: str) -> bool:
     return c.startswith(p_prefix)
 
 
+def _is_within_managed_bots(path: str) -> bool:
+    from app.config import get_bots_root
+
+    bots_root = os.path.realpath(str(get_bots_root()))
+    if is_path_within(os.path.abspath(path), bots_root):
+        return True
+    if is_path_within(os.path.realpath(path), bots_root):
+        return True
+    return False
+
+
 def resolve_safe_path(workspace: dict[str, Any], target: str) -> str | None:
     cwd = get_effective_cwd(workspace)
     if os.path.isabs(target):
@@ -38,7 +49,11 @@ def resolve_safe_path(workspace: dict[str, Any], target: str) -> str | None:
     if not is_path_within(abs_path, cwd):
         return None
     real_path = os.path.realpath(abs_path)
-    return real_path if is_path_within(real_path, os.path.realpath(cwd)) else None
+    if not is_path_within(real_path, os.path.realpath(cwd)):
+        return None
+    if _is_within_managed_bots(abs_path) or _is_within_managed_bots(real_path):
+        return None
+    return real_path
 
 
 def assert_path_within_workspace(workspace: dict[str, Any], target: str) -> str:
@@ -124,5 +139,8 @@ def is_path_safe(abs_path: str) -> bool:
     for root in _get_system_roots():
         if is_path_within(normalized, os.path.realpath(root)):
             return False
+
+    if _is_within_managed_bots(abs_path) or _is_within_managed_bots(normalized):
+        return False
 
     return True

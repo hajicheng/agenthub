@@ -161,6 +161,7 @@ function MessageInputImpl({ conversationId, workflowName }: ComposerProps) {
   const removeMessages = useAppStore((s) => s.removeMessages)
   const clearConversationHistory = useAppStore((s) => s.clearConversationHistory)
   const conversation = useAppStore((s) => s.conversations[conversationId])
+  const botRecord = useAppStore((s) => (conversation?.botId ? s.bots[conversation.botId] : null))
   const agents = useAppStore((s) => s.agents)
   const usageTotal = useConversationUsageTotal(conversationId)
 
@@ -211,13 +212,13 @@ function MessageInputImpl({ conversationId, workflowName }: ComposerProps) {
     for (const aid of conversation.agentIds) {
       const agent = agents[aid]
       if (!agent) continue
-      const effectiveModelId = conversation.runtimeOverrides?.agents?.[aid]?.modelId ?? agent.modelId
+      const effectiveModelId = conversation.runtimeOverrides?.agents?.[aid]?.modelId ?? botRecord?.modelId ?? agent.modelId
       const limits = getModelLimits(agent.modelProvider, effectiveModelId)
       if (limits.contextWindow > maxCtx) maxCtx = limits.contextWindow
     }
     if (maxCtx <= 0) return 0
     return (usageTotal.lastInputTokens / maxCtx) * 100
-  }, [agents, conversation, usageTotal.lastInputTokens])
+  }, [agents, botRecord?.modelId, conversation, usageTotal.lastInputTokens])
 
   const botGroup = conversation?.botGroup
   const mentionCandidates = useMemo(() => {

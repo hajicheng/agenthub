@@ -298,3 +298,11 @@ The `messageId` on dispatch events identifies the card. The message parts retain
 ## Spec 19 运行控制与终端
 
 Store 的 `liveToolOutputByCallId` 保存有界实时输出，`backgroundTasksByConv` 保存任务快照与 WebSocket 更新。Composer 提供暂停、停止、正在停止过渡态和取消编辑/重生成并还原。队列条显示暂停后的继续执行/彻底结束。Bash 卡片自动展开实时终端，保留用户手动滚动位置，并提供转后台与完整日志。顶栏后台任务抽屉使用现有 shadcn Dialog、Button、Badge，按运行中/最近完成分组并支持独立取消。
+
+## Bot 身份、多聊天与长期记忆界面
+
+- `useAppStore` 新增 `bots: Record<string, BotRecord>`、`lastBotChatByBotId` 与 `useBotList()`；`guardrailsByConv` 保留事件 `detail` 以在 `RuntimeNotices` 中提示长期记忆省略条数或「本轮未加载记忆」。窗口重新获得焦点时刷新 `bots` 与 `conversations`。
+- Bots 侧栏（`Sidebar`）按独立 Bot 分组展示主聊天、附加聊天与「+ 新聊天」，点击 Bot 回到上次使用的聊天（失效回退主聊天），主聊天不提供直接删除。
+- `BotSettingsDialog` 提供「基本资料」「身份与工作方式」「长期记忆」「执行配置」四页签，展示影响的群聊与编排，处理 409 版本冲突并保留本地草稿。
+- `SaveToMemoryDialog`（「记到 Bot」）仅抽取消息可见文本（排除思考、附件与工具输出），群聊强制显式选择目标成员，取消无副作用。
+- `BotGroupSettingsDialog` 与 `WorkflowNodeInspector` 分别管理群聊与编排节点的逐成员记忆授权，展示复述风险提醒；`WorkflowBotPicker` 对拥有多条聊天的 Bot 仅展示一次，换源保留节点 ID 与连线。

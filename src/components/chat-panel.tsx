@@ -1,7 +1,8 @@
 'use client'
 
-import { GroupAvatar } from '@/components/bots/bot-group'
+import { BotGroupSettingsDialog, GroupAvatar } from '@/components/bots/bot-group'
 import { BotAvatar } from '@/components/bots/bot-avatar'
+import { BotSettingsDialog } from '@/components/bots/bot-settings-dialog'
 
 import {
   FilePenLine,
@@ -12,6 +13,7 @@ import {
   MessagesSquare,
   PanelLeftOpen,
   Plus,
+  Settings2,
   X,
 } from 'lucide-react'
 import dynamic from 'next/dynamic'
@@ -91,7 +93,10 @@ export function ChatPanel() {
   const [addOpen, setAddOpen] = useState(false)
   const [filesOpen, setFilesOpen] = useState(false)
   const [artifactsOpen, setArtifactsOpen] = useState(false)
+  const [botSettingsOpen, setBotSettingsOpen] = useState(false)
+  const [groupSettingsOpen, setGroupSettingsOpen] = useState(false)
   const [binding, setBinding] = useState<{ id: string; name: string }>()
+  const activeBot = useAppStore((s) => (conv?.botId ? s.bots[conv.botId] : null))
   const conversationId = conv?.id
   const setRuntimeSnapshot = useAppStore((s) => s.setRuntimeSnapshot)
 
@@ -237,7 +242,7 @@ export function ChatPanel() {
           >
             <Menu className="size-4" />
           </Button>
-          {conv.botGroup ? <GroupAvatar group={conv.botGroup} /> : conv.isBot && <BotAvatar avatar={conv.botProfile?.avatar} className="size-8 rounded-xl" />}
+          {conv.botGroup ? <GroupAvatar group={conv.botGroup} /> : conv.isBot && <BotAvatar avatar={activeBot?.avatar ?? conv.botProfile?.avatar} className="size-8 rounded-xl" />}
           {!conv.isBot && <ParticipantStack
             agents={participantAgents}
             showAdd={conv.mode === 'group'}
@@ -246,7 +251,13 @@ export function ChatPanel() {
           <EditableTitle
             key={conv.id}
             title={conv.title}
-            subtitle={conv.botGroup ? `群聊 · ${conv.botGroup.members.map(m => m.name).join('、')} · ${conv.botGroup.members.find(m => m.id === conv.botGroup?.defaultBotId)?.name ?? '全员'}默认回复` : `${conv.isBot ? 'Bot' : conv.mode === 'single' ? '单聊' : '群聊'} · ${participantAgents.length} 位 Agent · 双击重命名`}
+            subtitle={
+              conv.botGroup
+                ? `群聊 · ${conv.botGroup.members.map((m) => m.name).join('、')} · ${conv.botGroup.members.find((m) => m.id === conv.botGroup?.defaultBotId)?.name ?? '全员'}默认回复`
+                : activeBot
+                  ? `Bot · ${activeBot.name}${conv.isPrimaryBotChat ? '（主聊天）' : '（附加聊天）'} · 双击重命名聊天`
+                  : `${conv.isBot ? 'Bot' : conv.mode === 'single' ? '单聊' : '群聊'} · ${participantAgents.length} 位 Agent · 双击重命名`
+            }
             onRename={async (nextTitle) => {
               const updated = await renameConversation(conv.id, nextTitle)
               upsertConversation(updated)
@@ -264,6 +275,30 @@ export function ChatPanel() {
         </div>
 
         <div className="no-drag flex shrink-0 items-center gap-1.5">
+          {activeBot && (
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => setBotSettingsOpen(true)}
+              className="h-8 gap-1 rounded-lg px-2 text-xs"
+              title="管理 Bot 身份、长期记忆与执行配置"
+            >
+              <Settings2 className="size-3.5" />
+              <span className="hidden sm:inline">Bot 设置</span>
+            </Button>
+          )}
+          {conv.botGroup && (
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => setGroupSettingsOpen(true)}
+              className="h-8 gap-1 rounded-lg px-2 text-xs"
+              title="管理群聊默认回复者与成员长期记忆授权"
+            >
+              <Settings2 className="size-3.5" />
+              <span className="hidden sm:inline">群聊设置</span>
+            </Button>
+          )}
           <BackgroundTasksDrawer key={`background-${conv.id}`} conversationId={conv.id} />
 
           {/* 右侧工作面板切换组（文件树 / 产物库） */}
@@ -316,6 +351,12 @@ export function ChatPanel() {
           </span>
         </div>
       </header>
+      {botSettingsOpen && activeBot && (
+        <BotSettingsDialog botId={activeBot.id} onOpenChange={setBotSettingsOpen} />
+      )}
+      {groupSettingsOpen && conv.botGroup && (
+        <BotGroupSettingsDialog conversation={conv} onOpenChange={setGroupSettingsOpen} />
+      )}
 
       <div
         className={cn(

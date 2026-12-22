@@ -319,4 +319,6 @@ CREATE INDEX IF NOT EXISTS idx_wf_node_runs_run ON workflow_node_runs(workflow_r
 
 ## Bot 与群聊节点
 
-从编排的「选择 Bots」点选现有单聊或群聊，生成一个 `kind: 'bot'` 节点。仅保存来源会话 `botId` 与节点设置，运行使用当前编排工作区。用户创建 Bot 或群聊不会修改任何画布。群聊按成员顺序执行，每人可参考先前回复，输出合并到同一节点的 `text`、`json.members`、`artifactIds` 和 `usage`。来源失效或成员执行失败时节点报错。详见 [Bots 开发文档](../openspec/changes/add-conversation-bots/design.md)。
+从编排的「选择 Bots」点选现有独立 Bot 或群聊，生成一个 `kind: 'bot'` 节点，保存 `{kind: 'bot', targetKind: 'bot' | 'group', botId}` 与节点任务设置（老节点缺 `targetKind` 时按无歧义规则解析）。拥有多条聊天的同一 Bot 在选择器中仅出现一次；运行使用当前编排工作区，不读取来源私聊的临时模型覆盖。
+
+编排根运行启动时递归遍历可达图与已发布子副本，将各 Bot 节点的身份与记忆可见性冻结至 `workflow_runs.bot_snapshots_json`：本次运行中修改 `SOUL.md` 或改名不影响未执行节点，下一次运行加载新版本；嵌套 Bot 节点切换为被引用者身份，不继承外层 Bot 记忆。节点记忆授权默认关闭，需在检查器按 `(workflowId, nodeId, botId)` 显式开启；复制、发布、导入 JSON、删除节点或切换来源均不继承且自动撤销旧授权。群聊节点仍按成员顺序执行并聚合 `text`、`json.members`、`artifactIds` 和 `usage`；若任一成员归档、缺失或不可用，在首位成员执行前报错。详见 [Bot 独立身份与长期记忆开发文档](../openspec/changes/add-bot-identity-and-memory/design.md)。

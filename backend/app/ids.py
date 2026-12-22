@@ -71,3 +71,11 @@ def new_skill_id() -> str:
 
 def new_skill_repo_id() -> str:
     return f"srp_{_nano()}"
+
+
+def new_bot_id() -> str:
+    return f"bot_{_nano()}"
+
+
+def new_bot_run_context_id() -> str:
+    return f"brc_{_nano()}"

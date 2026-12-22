@@ -467,3 +467,7 @@ class AgentRegistry {
 若纯文本模型拒绝图片请求（例如返回 HTTP 400 并提示不支持图片输入），请在该 Agent 的配置中关闭「识图」，再重新发送。Cursor 和 Muse 的运行中插话通过文本传递附件 ID，模型可调用 Local MCP 的 read_attachment 读取。正常发起新轮次仍可直传图片。
 
 新建 Agent 默认开启识图，保留显式关闭。单次直传最多 5 张，每张最多 5 MiB，仅接受 PNG、JPEG、GIF、WebP。读取前校验会话归属和工作区真实路径。SVG 只作文件下载。纯图片消息补充非空文本，未直传时保留附件 ID 供 read_attachment 使用。Codex 和 Claude CLI 插话同步传递图片。外部 Provider 通过宿主读取图片，OpenCode 使用 data URI。
+
+## Bot 身份与运行指纹
+
+`AdapterInput.bot_context` 仅携带不含正文与密钥的审计指纹（`botId`、`revision`、`soulHash`、`memoryGranted`、`memoryHash`、`modelId`、`entryKind`）。Bot 的角色定义与授权记忆由 `AgentRunner` 在构建 `AdapterInput.system_prompt` 时按统一顺序一次性组装，各 Adapter 不重复追加，普通 Agent 会话与委派子任务不注入 Bot 指令。

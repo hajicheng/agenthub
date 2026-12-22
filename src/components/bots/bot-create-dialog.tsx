@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { WorkflowPreview } from '@/components/workflow/workflow-preview'
-import { createConversation, fetchAgents, getServerPlatform } from '@/lib/api'
+import { createBot, fetchAgents, getServerPlatform } from '@/lib/api'
 import type { WorkflowDocument } from '@/lib/workflow-model'
 import { ensureWorkflowAgent, fetchWorkflowProviders, listWorkflows } from '@/lib/ws/workflow-ws-service'
 import type { ApprovalMode } from '@/shared/types'
@@ -18,6 +18,7 @@ import { useAgentList, useAppStore } from '@/stores/app-store'
 
 import { AvatarPicker } from './bot-avatar'
 import { BotAgentPicker, botTargets, type BotChoice, type Directory } from './bot-agent-picker'
+import { REVIEW_SOUL_TEMPLATE } from './bot-settings-dialog'
 
 function ProjectPicker({ path, onChange }: { path?: string; onChange: (path?: string) => void }) {
   const [open, setOpen] = useState(false)
@@ -98,17 +99,30 @@ export function BotCreateDialog({ onOpenChange, publishWorkflow }: {
         agentId = (await ensureWorkflowAgent(selected.providerInstanceId)).id
         store.setAgents(await fetchAgents())
       }
-      const options = {
-        title: name.trim(), isBot: true, botProfile: { avatar, purpose: purpose.trim() }, boundPath: path,
-        botLaunch: { approvalMode: policy, ...(!workflow && choice
-          ? { modelId: choice.modelId, reasoningEffort: choice.reasoningEffort } : {}) },
-      }
       if (!workflow && !agentId) throw new Error('请重新选择智能体')
-      const bot = await createConversation(workflow
-        ? { ...options, workflowId: workflow.id, workflowRevision: workflow.revision ?? 0 }
-        : { ...options, mode: 'single', agentIds: [agentId!] })
-      store.upsertConversation(bot)
-      store.setActiveConversation(bot.id)
+      const created = await createBot(workflow
+        ? {
+            name: name.trim(),
+            avatar,
+            purpose: purpose.trim(),
+            boundPath: path,
+            approvalMode: policy,
+            workflowId: workflow.id,
+            workflowRevision: workflow.revision ?? 0,
+          }
+        : {
+            name: name.trim(),
+            avatar,
+            purpose: purpose.trim(),
+            boundPath: path,
+            approvalMode: policy,
+            agentId: agentId!,
+            ...(choice?.modelId ? { modelId: choice.modelId } : {}),
+            ...(choice?.reasoningEffort ? { reasoningEffort: choice.reasoningEffort } : {}),
+          })
+      store.upsertBot(created.bot)
+      store.upsertConversation(created.conversation)
+      store.setActiveConversation(created.conversation.id)
       store.setSidebarCollapsed(false)
       store.setSidebarMode('bots')
       onOpenChange(false)
@@ -130,9 +144,19 @@ export function BotCreateDialog({ onOpenChange, publishWorkflow }: {
               onChange={(event) => setName(event.target.value)}
               className="min-w-0 flex-1 bg-transparent text-[23px] font-semibold tracking-tight outline-none placeholder:text-muted-foreground/80" />
           </div>
-          <textarea aria-label="职责" placeholder="它是谁，负责做什么" value={purpose} maxLength={4000}
+          <textarea aria-label="职责" placeholder="它是谁，负责做什么（保存为初始 SOUL.md）" value={purpose} maxLength={4000}
             onChange={(event) => setPurpose(event.target.value)}
             className="mt-4 block min-h-24 w-full resize-y rounded-xl border bg-background/80 px-3.5 py-3 text-sm leading-relaxed shadow-xs outline-none placeholder:text-muted-foreground focus:border-ring focus:ring-2 focus:ring-ring/20 sm:min-h-32" />
+          <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+            <span>{purpose.trim() ? '将原样写入 SOUL.md，不会自动扩写' : '留空也可创建，建议补充职责或使用模板'}</span>
+            <button
+              type="button"
+              className="shrink-0 text-primary hover:underline"
+              onClick={() => setPurpose(REVIEW_SOUL_TEMPLATE)}
+            >
+              填入审查模板
+            </button>
+          </div>
         </div>
         <div className="grid min-w-0 gap-4 px-5 py-4 sm:px-6">
           <div className="grid grid-cols-2 gap-3">

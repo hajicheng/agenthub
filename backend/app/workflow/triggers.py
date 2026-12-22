@@ -208,7 +208,8 @@ def _save_system_notice(conversation_id: str, text: str, *, after_created_at: in
 def handle_workflow_command(*, conversation_id: str, target: str, input_text: str,
                             input_data: dict[str, Any] | None = None, trigger_message_id: str | None = None,
                             trigger_message: dict[str, Any] | None = None,
-                            after_created_at: int | None = None) -> dict[str, Any]:
+                            after_created_at: int | None = None,
+                            bot_member: dict[str, Any] | None = None) -> dict[str, Any]:
     if trigger_message is not None:
         trigger_message_id = trigger_message['id']
     if trigger_message_id:
@@ -254,7 +255,7 @@ def handle_workflow_command(*, conversation_id: str, target: str, input_text: st
         payload = {'text': input_text, **(input_data or {})}
         run_id = workflow_engine.start(chosen['id'], token, payload,
                                        conversation_id=conversation_id, trigger_type='message',
-                                       trigger_message=trigger_message)
+                                       trigger_message=trigger_message, bot_member=bot_member)
     except Exception as exc:
         if trigger_message is not None:
             if isinstance(exc, RuntimeError):

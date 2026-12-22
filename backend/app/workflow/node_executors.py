@@ -97,7 +97,9 @@ async def _run_round(run: dict, attempt: dict, agent_id: str, prompt: str, budge
         while True:
             with db_read() as db:
                 state = db.execute('SELECT state,error FROM agent_runs WHERE id=?', (run_id,)).fetchone()
-            if state['state'] in ('complete', 'aborted', 'failed', 'interrupted'):
+            if state['state'] in ('complete', 'aborted', 'failed', 'interrupted') or (
+                state['state'] == 'paused' and state['error']
+            ):
                 break
             now = loop.time()
             suspended = state['state'] in SUSPENDED_AGENT_STATES
@@ -118,7 +120,7 @@ async def _run_round(run: dict, attempt: dict, agent_id: str, prompt: str, budge
     except asyncio.CancelledError:
         await _abort_and_wait(run_id)
         raise
-    if state['state'] == 'aborted':
+    if state['state'] in ('aborted', 'paused'):
         raise AgentAborted(state['error'] or 'Agent run was aborted')
     if state['state'] != 'complete':
         raise ValueError(state['error'] or f"Agent run ended with status {state['state']}")

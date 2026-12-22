@@ -371,6 +371,8 @@ CREATE INDEX IF NOT EXISTS idx_provider_instances_kind ON provider_instances(dri
 
 Spec 24 将会话绑定的唯一键扩展为 `(conversation_id, agent_id, provider_instance_id, session_scope_key)`。普通对话延续 `conversation` scope，工作流节点默认使用 `wf:<workflowRunId>:<nodeId>`。进程租约和复用缓存与数据库绑定使用相同 scope。
 
+Bot 聊天与 Bot 群聊使用 `bot:<botId>` scope 隔离同一底层 Agent 承载的不同 Bot。`ExternalSessionManager._open` 将 `AdapterInput.bot_context`（`botId`、`revision`、`soulHash`、`memoryGranted`、`memoryHash`、`modelId`、`entryKind`）纳入 `continuation_key` 计算并在 `runtime_options_json._botDelivery` 记录送达版本；身份、模型、记忆正文或授权变化时自动断开旧原生线程并按入口历史新建线程，禁止复用携带旧授权或旧记忆的线程。
+
 记录每个 `(conversation_id, agent_id)` 在外部 Provider 侧的原生会话句柄，实现多轮续聊、跨重启恢复、回滚与分叉：
 
 ```sql

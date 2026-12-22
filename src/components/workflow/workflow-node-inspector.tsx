@@ -2,11 +2,12 @@
 
 import { Plus, Trash2, X } from 'lucide-react'
 import { nanoid } from 'nanoid'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { z } from 'zod'
 
+import { fetchBots, fetchScopeMemoryGrants, updateBotMemoryGrant } from '@/lib/api'
 import { issueWebhookToken, revokeWebhookToken } from '@/lib/ws/workflow-ws-service'
-import { useAppStore, useConversationList } from '@/stores/app-store'
+import { useAppStore, useBotList, useConversationList } from '@/stores/app-store'
 import { useWorkflowStore } from '@/stores/workflow-store'
 
 import { formatStats, parseNodeStats } from './workflow-stats'
@@ -40,7 +41,9 @@ function WorktreeChanges({ output }: { output: string }) {
 }
 
 export function WorkflowNodeInspector() {
-  const availableBots = useConversationList().filter(c => c.isBot && !c.archived)
+  const standaloneBots = useBotList().filter((b) => b.state === 'active')
+  const allBotsMap = useAppStore((s) => s.bots)
+  const availableGroups = useConversationList().filter((c) => c.isBot && !!c.botGroup && !c.archived)
   const workflows = useWorkflowStore((s) => s.workflows)
   const activeWorkflowId = useWorkflowStore((s) => s.activeWorkflowId)
   const selectedNodeId = useWorkflowStore((s) => s.selectedNodeId)
@@ -279,27 +282,20 @@ export function WorkflowNodeInspector() {
         )}
 
         {data.kind === 'bot' && (
-          <>
-          <Field label="来源 Bot 或群聊">
-            <select aria-label="来源 Bot 或群聊" className="w-full rounded-lg border border-white/15 bg-[#18181b] p-2"
-              value={data.botId ?? ''} onChange={e => {
-                const selected = availableBots.find(c => c.id === e.target.value)
-                if (selected) updateNodeData(node.id, { botId: selected.id, title: selected.title })
-              }}>
-              {!availableBots.some(c => c.id === data.botId) && <option value={data.botId ?? ''} disabled>来源不可用，请重新选择</option>}
-              {availableBots.map(c => <option value={c.id} key={c.id}>{c.botGroup ? '群聊' : 'Bot'} · {c.title}</option>)}
-            </select>
-          </Field>
-          <Field label="Bot 任务">
-            <textarea rows={5} value={data.prompt ?? ''} placeholder="留空时使用上游输出或初始输入"
-              onChange={e => updateNodeData(node.id, { prompt: e.target.value })}
-              className="w-full resize-y rounded-xl border border-cyan-400/25 bg-cyan-500/10 p-3 text-xs text-cyan-100" />
-            <label className="mt-2 flex items-center gap-2 text-xs">
-              <input type="checkbox" checked={!!data.allowTools} onChange={e => updateNodeData(node.id, { allowTools: e.target.checked })} />
-              允许普通 Bot 使用工具（编排 Bot 使用自身节点配置）
-            </label>
-          </Field>
-          </>
+          <BotNodeInspectorSection
+            workflowId={activeWorkflow.id}
+            workflowName={activeWorkflow.name}
+            nodeId={node.id}
+            nodeTitle={data.title}
+            botId={data.botId ?? ''}
+            targetKind={data.targetKind ?? undefined}
+            prompt={data.prompt ?? ''}
+            allowTools={!!data.allowTools}
+            standaloneBots={standaloneBots}
+            allBotsMap={allBotsMap}
+            availableGroups={availableGroups}
+            onUpdate={(patch) => updateNodeData(node.id, patch)}
+          />
         )}
 
         {data.kind === 'condition' && (
@@ -692,5 +688,174 @@ function WebhookField({ workflowId, initialToken }: { workflowId: string; initia
         {error && <p role="alert" className="text-red-300">{error}</p>}
       </div>
     </Field>
+  )
+}
+
+function BotNodeInspectorSection({
+  workflowId,
+  workflowName,
+  nodeId,
+  nodeTitle,
+  botId,
+  targetKind,
+  prompt,
+  allowTools,
+  standaloneBots,
+  allBotsMap,
+  availableGroups,
+  onUpdate,
+}: {
+  workflowId: string
+  workflowName: string
+  nodeId: string
+  nodeTitle: string
+  botId: string
+  targetKind?: 'bot' | 'group'
+  prompt: string
+  allowTools: boolean
+  standaloneBots: import('@/db/schema').BotRecord[]
+  allBotsMap: Record<string, import('@/db/schema').BotRecord>
+  availableGroups: import('@/db/schema').ConversationWithMeta[]
+  onUpdate: (patch: Partial<import('@/lib/workflow-model').WorkflowNodeData>) => void
+}) {
+  const [grantedIds, setGrantedIds] = useState<Set<string>>(new Set())
+  const [grantBusy, setGrantBusy] = useState(false)
+  const [grantError, setGrantError] = useState('')
+
+  useEffect(() => {
+    let active = true
+    void fetchScopeMemoryGrants('workflow_node', workflowId, nodeId)
+      .then((list) => {
+        if (active) setGrantedIds(new Set(list.map((g) => g.botId)))
+      })
+      .catch(() => {})
+    return () => { active = false }
+  }, [workflowId, nodeId, botId])
+
+  const matchedBot = targetKind !== 'group' ? standaloneBots.find((b) => b.id === botId) : undefined
+  const matchedGroup = targetKind !== 'bot' ? availableGroups.find((g) => g.id === botId) : undefined
+  const sourceAvailable = Boolean(matchedBot || matchedGroup)
+  const archivedBot = !sourceAvailable && botId ? allBotsMap[botId] : undefined
+
+  const grantableMembers = matchedBot
+    ? [{ id: matchedBot.id, name: matchedBot.name, missing: false }]
+    : matchedGroup?.botGroup?.members.map((m) => ({
+        id: m.id,
+        name: m.name,
+        missing: Boolean(m.missing || m.state === 'archived'),
+      })) ?? []
+
+  async function toggleGrant(memberBotId: string, allowed: boolean) {
+    setGrantBusy(true)
+    setGrantError('')
+    try {
+      await updateBotMemoryGrant(memberBotId, {
+        scopeKind: 'workflow_node',
+        scopeId: workflowId,
+        nodeId,
+        allowed,
+      })
+      setGrantedIds((prev) => {
+        const next = new Set(prev)
+        if (allowed) next.add(memberBotId)
+        else next.delete(memberBotId)
+        return next
+      })
+      useAppStore.getState().setBots(await fetchBots())
+    } catch (cause) {
+      setGrantError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setGrantBusy(false)
+    }
+  }
+
+  return (
+    <>
+      <Field label="来源 Bot 或群聊">
+        <select
+          aria-label="来源 Bot 或群聊"
+          className="w-full rounded-lg border border-white/15 bg-[#18181b] p-2"
+          value={sourceAvailable ? `${matchedGroup ? 'group' : 'bot'}:${botId}` : ''}
+          onChange={(e) => {
+            const raw = e.target.value
+            if (!raw) return
+            const [kind, id] = raw.split(':', 2) as ['bot' | 'group', string]
+            const prevSourceName = matchedBot?.name ?? matchedGroup?.title
+            const nextSource =
+              kind === 'group'
+                ? availableGroups.find((g) => g.id === id)
+                : standaloneBots.find((b) => b.id === id)
+            if (!nextSource) return
+            const nextName = 'name' in nextSource ? nextSource.name : nextSource.title
+            const keepCustomTitle = prevSourceName && nodeTitle !== prevSourceName
+            onUpdate({
+              botId: id,
+              targetKind: kind,
+              ...(keepCustomTitle ? {} : { title: nextName }),
+            })
+            setGrantedIds(new Set())
+          }}
+        >
+          {!sourceAvailable && (
+            <option value="" disabled>
+              {archivedBot ? `来源「${archivedBot.name}」已归档，请恢复或换源` : '来源不可用，请重新选择'}
+            </option>
+          )}
+          {availableGroups.map((g) => (
+            <option key={`group:${g.id}`} value={`group:${g.id}`}>群聊 · {g.title}</option>
+          ))}
+          {standaloneBots.map((b) => (
+            <option key={`bot:${b.id}`} value={`bot:${b.id}`}>Bot · {b.name}</option>
+          ))}
+        </select>
+        <p className="mt-1 text-[11px] text-white/45">
+          切换来源时保留节点 ID 与连线，并自动撤销旧节点的记忆授权。
+        </p>
+      </Field>
+
+      <Field label="Bot 任务">
+        <textarea
+          rows={5}
+          value={prompt}
+          placeholder="留空时使用上游输出或初始输入"
+          onChange={(e) => onUpdate({ prompt: e.target.value })}
+          className="w-full resize-y rounded-xl border border-cyan-400/25 bg-cyan-500/10 p-3 text-xs text-cyan-100"
+        />
+        <label className="mt-2 flex items-center gap-2 text-xs">
+          <input type="checkbox" checked={allowTools} onChange={(e) => onUpdate({ allowTools: e.target.checked })} />
+          允许普通 Bot 使用工具（编排 Bot 使用自身节点配置）
+        </label>
+      </Field>
+
+      {grantableMembers.length > 0 && (
+        <Field label="长期记忆授权（默认关闭）">
+          <div className="space-y-2 rounded-xl border border-amber-400/25 bg-amber-500/10 p-2.5 text-[11px] text-amber-100/90">
+            <p>
+              作用范围：工作流「{workflowName}」/ 节点「{nodeTitle}」。
+              开启后，该成员可用的长期记忆可能被模型复述并进入下游节点输出。复制、导入或换源均不继承授权。
+            </p>
+            <div className="space-y-1.5">
+              {grantableMembers.map((member) => (
+                <label
+                  key={member.id}
+                  className="flex items-center justify-between gap-2 rounded-lg bg-black/30 px-2.5 py-1.5 text-xs text-white"
+                >
+                  <span className="truncate">{member.name}{member.missing ? '（不可用）' : ''}</span>
+                  <input
+                    type="checkbox"
+                    aria-label={`允许节点 ${nodeTitle} 读取 ${member.name} 的长期记忆`}
+                    checked={grantedIds.has(member.id)}
+                    disabled={grantBusy || member.missing}
+                    onChange={(e) => void toggleGrant(member.id, e.target.checked)}
+                    className="size-4 accent-cyan-400"
+                  />
+                </label>
+              ))}
+            </div>
+            {grantError && <p role="alert" className="text-red-300">{grantError}</p>}
+          </div>
+        </Field>
+      )}
+    </>
   )
 }

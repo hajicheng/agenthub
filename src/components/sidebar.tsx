@@ -2,9 +2,9 @@
 
 import { Archive, ArchiveRestore, BarChart3, Bot, BotMessageSquare, ChevronDown, ChevronRight, Layers, MessageSquare, PanelLeftClose, Pin, PinOff, Plus, Search, Settings as SettingsIcon, Sparkles, Trash2, Workflow } from 'lucide-react'
 import dynamic from 'next/dynamic'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
-import { BotGroupDialog, GroupAvatar } from '@/components/bots/bot-group'
+import { BotGroupDialog, BotGroupSettingsDialog, GroupAvatar } from '@/components/bots/bot-group'
 import { BotAvatar } from '@/components/bots/bot-avatar'
 import { AgentAvatar } from '@/components/agent-avatar'
 import { providerIcon } from '@/components/workflow/provider-logo'
@@ -21,19 +21,22 @@ import {
 } from '@/components/ui/dialog'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import {
+  createBotChat,
   deleteConversation as deleteConversationAPI,
   fetchAgents,
+  fetchBots,
   fetchConversations,
   renameConversation as renameConversationAPI,
   toggleArchiveConversation as toggleArchiveConversationAPI,
   togglePinConversation as togglePinConversationAPI,
+  updateBot,
 } from '@/lib/api'
 import { createInitialHydrator, type InitialHydrator } from '@/lib/startup-hydration'
 import { subscribeUiCommand } from '@/lib/ui-command-events'
 import { fetchWorkflowProviders } from '@/lib/ws/workflow-ws-service'
 import { cn } from '@/lib/utils'
-import type { AgentRow, ConversationRow } from '@/db/schema'
-import { useAppStore, useConversationList, useUnreadCount, type SidebarMode } from '@/stores/app-store'
+import type { AgentRow, BotRecord, ConversationRow, ConversationWithMeta } from '@/db/schema'
+import { useAppStore, useBotList, useConversationList, useUnreadCount, type SidebarMode } from '@/stores/app-store'
 import { useSearchStore } from '@/stores/search-store'
 
 const AgentLibrary = dynamic(
@@ -45,6 +48,7 @@ const ArtifactLibrary = dynamic(
   { ssr: false },
 )
 const BotCreateDialog = dynamic(() => import('@/components/bots/bot-create-dialog').then((m) => m.BotCreateDialog))
+const BotSettingsDialog = dynamic(() => import('@/components/bots/bot-settings-dialog').then((m) => m.BotSettingsDialog))
 
 const NewConversationDialog = dynamic(
   () => import('@/components/new-conversation-dialog').then((m) => m.NewConversationDialog),
@@ -61,9 +65,12 @@ export function Sidebar() {
   const mobileOpen = useAppStore((s) => s.mobileSidebarOpen)
   const setMobileSidebarOpen = useAppStore((s) => s.setMobileSidebarOpen)
   const conversations = useConversationList()
+  const botRecords = useBotList()
+  const lastBotChatByBotId = useAppStore((s) => s.lastBotChatByBotId)
   const activeId = useAppStore((s) => s.activeConversationId)
   const setActive = useAppStore((s) => s.setActiveConversation)
   const setConversations = useAppStore((s) => s.setConversations)
+  const setBots = useAppStore((s) => s.setBots)
   const setAgents = useAppStore((s) => s.setAgents)
   const agents = useAppStore((s) => s.agents)
   const streamConnected = useAppStore((s) => s.streamConnected)
@@ -78,12 +85,15 @@ export function Sidebar() {
   const [dialogOpen, setDialogOpen] = useState(false)
   const [groupOpen, setGroupOpen] = useState(false)
   const [botDialogOpen, setBotDialogOpen] = useState(false)
+  const [botSettingsId, setBotSettingsId] = useState<string | null>(null)
+  const [groupSettingsConv, setGroupSettingsConv] = useState<ConversationWithMeta | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [showRecent, setShowRecent] = useState(true)
   const [showArchived, setShowArchived] = useState(false)
+  const [expandedBotIds, setExpandedBotIds] = useState<Record<string, boolean>>({})
 
   const hasMiddlePanel = mode === 'bots' || mode === 'conversations' || mode === 'artifacts' || mode === 'agents'
   const showMiddlePanel = hasMiddlePanel && !collapsed
@@ -107,13 +117,72 @@ export function Sidebar() {
     () => conversations.filter((c) => !c.archived && !c.isBot),
     [conversations],
   )
-  const bots = conversations.filter((c) => c.isBot && !c.archived)
-  const individuals = bots.filter(c => !c.botGroup)
-  const groups = bots.filter(c => c.botGroup)
+  const activeBots = useMemo(
+    () => botRecords.filter((b) => b.state !== 'archived'),
+    [botRecords],
+  )
+  const archivedBots = useMemo(
+    () => botRecords.filter((b) => b.state === 'archived'),
+    [botRecords],
+  )
+  const groups = useMemo(
+    () => conversations.filter((c) => c.isBot && !!c.botGroup && !c.archived),
+    [conversations],
+  )
   const archivedConversations = useMemo(
-    () => conversations.filter((c) => c.archived && !!c.isBot === (mode === 'bots')),
+    () => conversations.filter((c) => c.archived && (mode === 'bots' ? !!(c.isBot && c.botGroup) : !c.isBot)),
     [conversations, mode],
   )
+  const archivedCount = mode === 'bots' ? archivedBots.length + archivedConversations.length : archivedConversations.length
+
+  const refreshBotsAndConversations = useCallback(async () => {
+    try {
+      const [convList, botList] = await Promise.all([fetchConversations(), fetchBots()])
+      setConversations(convList)
+      setBots(botList)
+    } catch (err) {
+      console.error('[Sidebar] refresh failed', err)
+    }
+  }, [setBots, setConversations])
+
+  const handleToggleBotArchive = async (bot: BotRecord) => {
+    try {
+      await updateBot(bot.id, {
+        expectedRevision: bot.revision,
+        state: bot.state === 'archived' ? 'active' : 'archived',
+      })
+      await refreshBotsAndConversations()
+    } catch (err) {
+      console.error('[Sidebar] toggle bot archive failed', err)
+    }
+  }
+
+  const handleCreateBotChat = async (bot: BotRecord) => {
+    try {
+      const conv = await createBotChat(bot.id)
+      upsertConversation(conv)
+      setActive(conv.id)
+      setExpandedBotIds((prev) => ({ ...prev, [bot.id]: true }))
+      setBots(await fetchBots())
+      setMobileSidebarOpen(false)
+    } catch (err) {
+      console.error('[Sidebar] create bot chat failed', err)
+    }
+  }
+
+  const handleActivateBot = (bot: BotRecord) => {
+    const convMap = useAppStore.getState().conversations
+    const lastId = lastBotChatByBotId[bot.id]
+    const targetId =
+      (lastId && convMap[lastId] && !convMap[lastId].archived ? lastId : null) ??
+      bot.primaryConversationId ??
+      bot.chats[0]?.conversationId ??
+      null
+    if (targetId) {
+      setActive(targetId)
+      setMobileSidebarOpen(false)
+    }
+  }
 
   const handleTogglePin = async (convId: string) => {
     try {
@@ -150,8 +219,9 @@ export function Sidebar() {
   useEffect(() => {
     const conversationsHydrator = createInitialHydrator({
       load: async () => {
-        const list = await fetchConversations()
+        const [list, botsList] = await Promise.all([fetchConversations(), fetchBots()])
         setConversations(list)
+        setBots(botsList)
       },
       onError: (err) => console.error('[Sidebar] fetchConversations failed, retrying', err),
     })
@@ -187,7 +257,15 @@ export function Sidebar() {
       }
       initialHydratorsRef.current = []
     }
-  }, [setConversations, setAgents])
+  }, [setConversations, setBots, setAgents])
+
+  useEffect(() => {
+    const onFocus = () => {
+      void refreshBotsAndConversations()
+    }
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [refreshBotsAndConversations])
 
   useEffect(() => {
     if (!streamConnected) return
@@ -242,6 +320,7 @@ export function Sidebar() {
       await deleteConversationAPI(deleteTargetId)
       removeConversation(deleteTargetId)
       setDeleteTargetId(null)
+      setBots(await fetchBots())
     } catch (err) {
       console.error('[Sidebar] delete failed', err)
     } finally {
@@ -398,11 +477,56 @@ export function Sidebar() {
                   {/* 会话列表 */}
                   <ScrollArea className="min-h-0 flex-1">
                     {mode === 'bots' ? <>
-                      <BotsSection count={individuals.length} onCreate={() => setBotDialogOpen(true)}>
-                        {individuals.map(renderConversation)}
+                      <BotsSection count={activeBots.length} onCreate={() => setBotDialogOpen(true)}>
+                        {activeBots.map((bot) => {
+                          const botConvs = conversations.filter((c) => c.botId === bot.id && !c.archived)
+                          const hasActiveChat = botConvs.some((c) => c.id === activeId)
+                          const expanded = expandedBotIds[bot.id] ?? (botConvs.length > 1 || hasActiveChat)
+                          return (
+                            <BotSidebarGroup
+                              key={bot.id}
+                              bot={bot}
+                              chats={botConvs}
+                              activeId={activeId}
+                              expanded={expanded}
+                              renamingId={renamingId}
+                              onToggleExpand={() => setExpandedBotIds((prev) => ({ ...prev, [bot.id]: !expanded }))}
+                              onActivateBot={() => handleActivateBot(bot)}
+                              onOpenSettings={() => setBotSettingsId(bot.id)}
+                              onArchiveBot={() => void handleToggleBotArchive(bot)}
+                              onNewChat={() => void handleCreateBotChat(bot)}
+                              onActivateChat={(cid) => {
+                                setActive(cid)
+                                setMobileSidebarOpen(false)
+                              }}
+                              onStartRenameChat={(cid) => setRenamingId(cid)}
+                              onFinishRenameChat={(cid, currentTitle, next) => void finishRename(cid, currentTitle, next)}
+                              onDeleteChat={(cid) => setDeleteTargetId(cid)}
+                            />
+                          )
+                        })}
                       </BotsSection>
                       <BotsSection group count={groups.length} onCreate={() => setGroupOpen(true)}>
-                        {groups.map(renderConversation)}
+                        {groups.map((c) => (
+                          <ConversationItem
+                            key={c.id}
+                            conversation={c}
+                            firstAgent={c.agentIds[0] ? agents[c.agentIds[0]] : null}
+                            isActive={activeId === c.id}
+                            isRenaming={renamingId === c.id}
+                            isArchived={c.archived}
+                            onActivate={() => {
+                              setActive(c.id)
+                              setMobileSidebarOpen(false)
+                            }}
+                            onTogglePin={() => void handleTogglePin(c.id)}
+                            onToggleArchive={() => void handleToggleArchive(c.id)}
+                            onStartRename={() => setRenamingId(c.id)}
+                            onFinishRename={(next) => void finishRename(c.id, c.title, next)}
+                            onRequestDelete={() => setDeleteTargetId(c.id)}
+                            onOpenGroupSettings={() => setGroupSettingsConv(c)}
+                          />
+                        ))}
                       </BotsSection>
                     </> : (
                     <div className="px-2 py-1.5">
@@ -433,7 +557,7 @@ export function Sidebar() {
                     </div>)}
 
                     {/* 已归档区：可折叠，展开后每项可取消归档 */}
-                    {archivedConversations.length > 0 && (
+                    {archivedCount > 0 && (
                       <div className="border-t border-sidebar-border/60 px-2 py-1.5">
                         <button
                           type="button"
@@ -447,10 +571,31 @@ export function Sidebar() {
                           )}
                           <Archive className="size-3" />
                           <span>已归档</span>
-                          <span className="ml-auto tabular-nums opacity-70">{archivedConversations.length}</span>
+                          <span className="ml-auto tabular-nums opacity-70">{archivedCount}</span>
                         </button>
                         {showArchived && (
                           <div className="mt-1 space-y-1">
+                            {mode === 'bots' && archivedBots.map((bot) => (
+                              <div
+                                key={bot.id}
+                                className="group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 transition hover:bg-sidebar-accent/70"
+                              >
+                                <BotAvatar avatar={bot.avatar} className="size-7 rounded-lg opacity-75" />
+                                <div className="min-w-0 flex-1">
+                                  <div className="truncate text-[13px] font-medium leading-4">{bot.name}</div>
+                                  <div className="truncate text-[11px] text-muted-foreground">已归档 Bot</div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleToggleBotArchive(bot)}
+                                  title="取消归档"
+                                  aria-label={`恢复 ${bot.name}`}
+                                  className="transition-colors hover:text-sky-500"
+                                >
+                                  <ArchiveRestore className="size-3.5" />
+                                </button>
+                              </div>
+                            ))}
                             {archivedConversations.map(renderConversation)}
                           </div>
                         )}
@@ -468,8 +613,10 @@ export function Sidebar() {
         )}
 
         {dialogOpen && <NewConversationDialog open={dialogOpen} onOpenChange={setDialogOpen} />}
-        {groupOpen && <BotGroupDialog bots={individuals} close={() => setGroupOpen(false)} />}
+        {groupOpen && <BotGroupDialog bots={activeBots} close={() => setGroupOpen(false)} />}
         {botDialogOpen && <BotCreateDialog onOpenChange={setBotDialogOpen} />}
+        {botSettingsId && <BotSettingsDialog botId={botSettingsId} onOpenChange={(open) => { if (!open) setBotSettingsId(null) }} />}
+        {groupSettingsConv && <BotGroupSettingsDialog conversation={groupSettingsConv} onOpenChange={(open) => { if (!open) setGroupSettingsConv(null) }} />}
         {settingsOpen && <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />}
 
         {!!deleteTargetId && (
@@ -526,6 +673,158 @@ function BotsSection({ count, onCreate, children, group }: { group?: boolean; co
   )
 }
 
+function BotSidebarGroup({
+  bot,
+  chats,
+  activeId,
+  expanded,
+  renamingId,
+  onToggleExpand,
+  onActivateBot,
+  onOpenSettings,
+  onArchiveBot,
+  onNewChat,
+  onActivateChat,
+  onStartRenameChat,
+  onFinishRenameChat,
+  onDeleteChat,
+}: {
+  bot: BotRecord
+  chats: ConversationWithMeta[]
+  activeId: string | null
+  expanded: boolean
+  renamingId: string | null
+  onToggleExpand: () => void
+  onActivateBot: () => void
+  onOpenSettings: () => void
+  onArchiveBot: () => void
+  onNewChat: () => void
+  onActivateChat: (conversationId: string) => void
+  onStartRenameChat: (conversationId: string) => void
+  onFinishRenameChat: (conversationId: string, currentTitle: string, next: string) => void
+  onDeleteChat: (conversationId: string) => void
+}) {
+  const orderedChats = useMemo(
+    () => [...chats].sort((a, b) => Number(Boolean(b.isPrimaryBotChat)) - Number(Boolean(a.isPrimaryBotChat)) || b.updatedAt - a.updatedAt),
+    [chats],
+  )
+  const isBotActive = orderedChats.some((c) => c.id === activeId)
+  return (
+    <div className="space-y-0.5">
+      <div
+        className={cn(
+          'group flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 transition hover:bg-sidebar-accent/70',
+          isBotActive && 'bg-sidebar-accent/60 text-sidebar-accent-foreground',
+        )}
+      >
+        <button
+          type="button"
+          onClick={onToggleExpand}
+          aria-expanded={expanded}
+          aria-label={expanded ? `收起 ${bot.name} 的聊天` : `展开 ${bot.name} 的聊天`}
+          className="shrink-0 rounded p-0.5 text-muted-foreground hover:text-foreground"
+        >
+          {expanded ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
+        </button>
+        <button
+          type="button"
+          onClick={onActivateBot}
+          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+        >
+          <BotAvatar avatar={bot.avatar} className="size-7 rounded-xl" />
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[13px] font-medium leading-4">{bot.name}</div>
+            <div className="truncate text-[11px] leading-3.5 text-muted-foreground">
+              {bot.purpose || (bot.sourceKind === 'workflow' ? '编排 Bot' : '单个 Bot')}
+            </div>
+          </div>
+        </button>
+        <div className="flex items-center gap-0.5 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
+          <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); onOpenSettings() }}
+            title="Bot 设置"
+            aria-label={`${bot.name} 设置`}
+            className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+          >
+            <SettingsIcon className="size-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); onArchiveBot() }}
+            title="归档"
+            aria-label={`归档 ${bot.name}`}
+            className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-sky-500"
+          >
+            <Archive className="size-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {expanded && (
+        <div className="ml-5 space-y-0.5 border-l border-border/60 pl-2">
+          {orderedChats.map((chat) => {
+            const isCurrent = activeId === chat.id
+            const isRenaming = renamingId === chat.id
+            return (
+              <div
+                key={chat.id}
+                className={cn(
+                  'group flex items-center gap-1.5 rounded-md px-2 py-1 text-xs transition hover:bg-sidebar-accent/70',
+                  isCurrent && 'bg-sidebar-accent font-medium text-sidebar-accent-foreground',
+                )}
+              >
+                {isRenaming ? (
+                  <RenameInput
+                    key={chat.id}
+                    initial={chat.title}
+                    onCommit={(next) => onFinishRenameChat(chat.id, chat.title, next)}
+                    onCancel={() => onFinishRenameChat(chat.id, chat.title, chat.title)}
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onActivateChat(chat.id)}
+                    onDoubleClick={(e) => { e.stopPropagation(); onStartRenameChat(chat.id) }}
+                    title="双击重命名聊天标题"
+                    className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                  >
+                    <MessageSquare className="size-3 shrink-0 text-muted-foreground" />
+                    <span className="truncate">{chat.isPrimaryBotChat && chat.title === bot.name ? '主聊天' : chat.title}</span>
+                    {chat.isPrimaryBotChat && (
+                      <span className="shrink-0 rounded bg-muted px-1 py-0 text-[10px] text-muted-foreground">主</span>
+                    )}
+                  </button>
+                )}
+                {!isRenaming && !chat.isPrimaryBotChat && (
+                  <button
+                    type="button"
+                    onClick={(e) => { e.stopPropagation(); onDeleteChat(chat.id) }}
+                    title="删除聊天"
+                    aria-label={`删除聊天 ${chat.title}`}
+                    className="opacity-0 transition group-hover:opacity-100 hover:text-destructive"
+                  >
+                    <Trash2 className="size-3" />
+                  </button>
+                )}
+              </div>
+            )
+          })}
+          <button
+            type="button"
+            onClick={onNewChat}
+            aria-label={`为 ${bot.name} 新建聊天`}
+            className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-muted-foreground transition hover:bg-muted hover:text-foreground"
+          >
+            <Plus className="size-3" />
+            <span>新聊天</span>
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
 function ConversationItem({
   conversation,
   firstAgent,
@@ -538,6 +837,7 @@ function ConversationItem({
   onStartRename,
   onFinishRename,
   onRequestDelete,
+  onOpenGroupSettings,
 }: {
   conversation: ConversationRow
   firstAgent: AgentRow | null
@@ -550,6 +850,7 @@ function ConversationItem({
   onStartRename: () => void
   onFinishRename: (next: string) => void | Promise<void>
   onRequestDelete: () => void
+  onOpenGroupSettings?: () => void
 }) {
   const isPinned = !!conversation.pinnedAt
   const unread = useUnreadCount(conversation.id)
@@ -614,6 +915,20 @@ function ConversationItem({
       </button>
       {!isRenaming && (
         <div className="flex items-center gap-1 opacity-0 transition group-hover:opacity-100">
+          {onOpenGroupSettings && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                onOpenGroupSettings()
+              }}
+              title="群聊设置"
+              aria-label={`${conversation.title} 设置`}
+              className="transition-colors hover:text-foreground"
+            >
+              <SettingsIcon className="size-3.5" />
+            </button>
+          )}
           <button
             type="button"
             onClick={(e) => {

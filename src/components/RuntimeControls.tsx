@@ -35,6 +35,9 @@ export const GUARDRAIL_LABELS: Record<GuardrailKind, string> = {
   budget_warn: '本次运行已使用 80% 的 Token 预算。',
   budget_capped: 'Token 预算已用完，Agent 正在收尾。',
   dangling_repaired: '已修复中断的工具调用记录。',
+  bot_memory_warning: '本轮未加载记忆。',
+  bot_memory_omitted: '受上下文预算限制，本轮省略了部分长期记忆。',
+  bot_memory_revoked: 'Bot 长期记忆或读取授权已变更，运行已暂停，请重新发起。',
 }
 
 export function RuntimePolicyDialog({
@@ -201,7 +204,11 @@ export function RuntimeNotices({ conversationId }: { conversationId: string }) {
   if (!notices.length && !approvals.length) return null
   return (
     <div className="max-h-[40vh] shrink-0 space-y-2 overflow-auto border-t px-3 py-2">
-      {notices.map(({ runId, kind }) => <p role="status" className="text-xs text-amber-800 dark:text-amber-300" key={`${runId}-${kind}`}>{GUARDRAIL_LABELS[kind]}</p>)}
+      {notices.map(({ runId, kind, detail }) => (
+        <p role="status" className="text-xs text-amber-800 dark:text-amber-300" key={`${runId}-${kind}`}>
+          {(kind === 'bot_memory_warning' || kind === 'bot_memory_omitted') && detail ? detail : GUARDRAIL_LABELS[kind]}
+        </p>
+      ))}
       {approvals.map((approval) => <ToolApprovalCard key={approval.id} approval={approval} />)}
     </div>
   )

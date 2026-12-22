@@ -1,10 +1,11 @@
 'use client'
 
-import { Copy, Check, CornerUpLeft, Loader2, Pencil, Pin, RotateCcw, Star, Trash2 } from 'lucide-react'
+import { BookmarkPlus, Copy, Check, CornerUpLeft, Loader2, Pencil, Pin, RotateCcw, Star, Trash2 } from 'lucide-react'
 import dynamic from 'next/dynamic'
 import { memo, useEffect, useMemo, useState } from 'react'
 
 import { AgentInfoPopover } from '@/components/agent-info-popover'
+import { SaveToMemoryDialog, type MemoryTargetOption } from '@/components/bots/save-to-memory-dialog'
 import { EditMessageInput } from '@/components/edit-message-input'
 import { MessageMentions } from '@/components/markdown'
 import { PartList } from '@/components/message-parts'
@@ -113,17 +114,38 @@ function MessageItemImpl({
   }, [mentionAgents, botGroup, message.mentionedAgentIds])
   const bot = useAppStore((s) => {
     const conversation = s.conversations[message.conversationId]
-    return conversation?.isBot && !conversation.workflowId && conversation.mode === 'single'
-      && message.agentId === conversation.agentIds[0] ? conversation : null
+    return conversation?.isBot && !conversation.botGroup ? conversation : null
+  })
+  const botRecord = useAppStore((s) => {
+    const conversation = s.conversations[message.conversationId]
+    return conversation?.botId ? s.bots[conversation.botId] : null
   })
   const member = botGroup?.members.find(m => m.id === message.botId)
-  const name = isUser ? '我' : message.role === 'system' ? '系统' : message.botName ?? bot?.title ?? agent?.name ?? 'Unknown'
+  const name = isUser ? '我' : message.role === 'system' ? '系统' : message.botName ?? botRecord?.name ?? bot?.title ?? agent?.name ?? 'Unknown'
   const showWithdrawAndEdit = isUser && isLatestUser
   const showRegenerate = !isUser && isLatestAgent && message.status !== 'streaming'
 
   const [editing, setEditing] = useState(false)
   const [busy, setBusy] = useState(false)
   const [confirmWithdraw, setConfirmWithdraw] = useState(false)
+  const [memoryDialogOpen, setMemoryDialogOpen] = useState(false)
+
+  const visibleMemoryText = useMemo(
+    () => message.parts.filter((p) => p.type === 'text').map((p) => p.content).join('\n').trim(),
+    [message.parts],
+  )
+  const memoryTargets: MemoryTargetOption[] = useMemo(() => {
+    if (botGroup) {
+      return botGroup.members
+        .filter((m) => !m.missing && m.state !== 'archived')
+        .map((m) => ({ id: m.id, name: m.name, avatar: m.avatar }))
+    }
+    if (botRecord && botRecord.state === 'active') {
+      return [{ id: botRecord.id, name: botRecord.name, avatar: botRecord.avatar }]
+    }
+    return []
+  }, [botGroup, botRecord])
+  const canSaveToMemory = Boolean(visibleMemoryText && memoryTargets.length > 0 && message.status !== 'streaming')
 
   const group = useAppStore(s => s.conversations[message.conversationId]?.mode === 'group')
   const [copyStatus, setCopyStatus] = useState<'已复制' | '复制失败' | null>(null)
@@ -245,7 +267,7 @@ function MessageItemImpl({
                 : agent && <AgentInfoPopover agent={agent} size="xs" avatarClassName="size-5" />}
               <span className="font-medium text-foreground/85">{name}</span>
               {bot && agent && <AgentInfoPopover agent={agent} infoOnly />}
-              <span className="truncate">{(agent && bot?.runtimeOverrides?.agents?.[agent.id]?.modelId) ?? agent?.modelId}</span>
+              <span className="truncate">{(agent && bot?.runtimeOverrides?.agents?.[agent.id]?.modelId) ?? botRecord?.modelId ?? agent?.modelId}</span>
             </>}
           </div>
         )}
@@ -359,6 +381,17 @@ function MessageItemImpl({
               >
                 <CornerUpLeft className="size-3.5" />
               </button>
+              {canSaveToMemory && (
+                <button
+                  type="button"
+                  onClick={() => setMemoryDialogOpen(true)}
+                  className="transition hover:text-foreground"
+                  title="记到 Bot"
+                  aria-label="记到 Bot"
+                >
+                  <BookmarkPlus className="size-3.5" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => void handleTogglePin()}
@@ -415,6 +448,15 @@ function MessageItemImpl({
         )}
       </div>
 
+      {memoryDialogOpen && (
+        <SaveToMemoryDialog
+          initialText={visibleMemoryText}
+          targets={memoryTargets}
+          defaultBotId={botGroup ? undefined : botRecord?.id}
+          requireExplicitChoice={Boolean(botGroup)}
+          onOpenChange={setMemoryDialogOpen}
+        />
+      )}
       {confirmWithdraw && (
         <Dialog
           open={confirmWithdraw}

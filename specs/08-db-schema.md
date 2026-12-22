@@ -386,3 +386,16 @@ FastAPI 启动时迁移 `provider_instances`、`provider_sessions` 以及 agents
 - agent_runs.worktree_path 和 delegate_scope 为可空 TEXT，保存继承的工作目录与原生会话作用域。
 - delegated_tasks.root_task_id、worktree_path、worktree_branch 为可空 TEXT。首次委派以自身 id 作为默认根任务。
 - run_message_queue.agent_delivery_json 为可空 TEXT，记录 Agent 排队发送的输出约束和追问关系。request_id 对发送步骤及子问题通知分别去重。
+
+## 独立 Bot 身份与长期记忆持久化
+
+FastAPI bootstrap 幂等创建以下表与增量列，并在启动时执行 `recover_all_pending_file_ops` 与幂等迁移 `migrate_legacy_bots`：
+
+- `bots`：`id` PK、`name`、`avatar`、`source_kind`（`agent` / `workflow`）、互斥的 `agent_id` / `workflow_id`（`CHECK(NOT (agent_id IS NOT NULL AND workflow_id IS NOT NULL))`）、`model_id`、`reasoning_effort`、`memory_enabled`、`revision`、`soul_hash`、`memory_hash`、`state`（`pending`/`active`/`archived`/`corrupted`）、`pending_file_op_json`、时间戳。
+- `bot_chats`：`conversation_id` PK（FK → `conversations` CASCADE）、`bot_id`（FK → `bots` CASCADE）、`is_primary`；以部分唯一索引 `idx_bot_chats_primary ON bot_chats(bot_id) WHERE is_primary = 1` 保证每位 Bot 至多一个主聊天。
+- `bot_group_members`：`(group_conversation_id, bot_id)` 联合主键，`(group_conversation_id, position)` 唯一，含可选 `fallback_snapshot_json` 保留缺失成员待修复快照。
+- `bot_memory_grants`：`(bot_id, scope_kind, scope_id, node_id)` 主键；`scope_kind` 为 `group_chat`（`node_id=''`）或 `workflow_node`。仅显式允许时存在记录。
+- `bot_run_contexts`：审计记录（`id` `brc_` 前缀、`root_run_id`、`trigger_message_id`、`conversation_id`、`node_path`、`bot_id`、`bot_name`、`bot_revision`、`soul_hash`、`memory_hash`、`memory_granted`、`entry_kind`、`model_id`、`omitted_memory_count`、`memory_load_warning`、`created_at`），不含正文、密钥与头像。
+- `bot_migrations`：记录旧会话迁移映射、分类与差异报告。
+- `workflow_runs.bot_snapshots_json` 冻结根运行启动时的可达 Bot 身份快照；`agent_runs.bot_context_id` 关联审计行。
+- 可编辑正文存放于 `<dataDir>/bots/<botId>/SOUL.md` 与 `MEMORY.md`，由 `bot_files.py` 校验真实路径/符号链接/重解析点并以同目录临时文件原子替换；`workspace_utils.py` 禁止将受管目录绑定为聊天工作区或被工具访问。

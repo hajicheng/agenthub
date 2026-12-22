@@ -1,4 +1,5 @@
 import asyncio
+import json
 from collections import OrderedDict
 from contextlib import suppress
 from typing import Literal
@@ -230,7 +231,7 @@ def snapshot(workflow_id: str, selected_run: str | None = None) -> dict:
     providers = provider_instances.list()
     return {'workflow': workflow, 'revision': workflow['revision'], 'eventId': event_bus.last_event_id(),
             'activeRun': run_view(run, with_stats=True) if run else None,
-            'runs': [run_view(row) for row in rows], 'nodeRuns': attempts, 'logs': logs, 'approvals': approvals,
+            'runs': [run_view(row) for row in rows], 'nodeRuns': [node_run_view(row) for row in attempts], 'logs': logs, 'approvals': approvals,
             'availableAgents': [{key: agent[key] for key in (
                 'id', 'name', 'adapterName', 'providerInstanceId', 'avatar', 'modelId', 'providerOptions', 'isBuiltin',
             )} for agent in agents],
@@ -238,6 +239,37 @@ def snapshot(workflow_id: str, selected_run: str | None = None) -> dict:
                                    'snapshot': provider['lastSnapshot']} for provider in providers],
             'defaultWorkflowId': default_workflow_id,
             'externalCatalog': external_catalog(providers, agents)}
+
+
+_SAFE_NODE_RUN_KEYS = (
+    'id', 'workflow_run_id', 'node_id', 'node_kind', 'attempt', 'status',
+    'agent_id', 'agent_run_id', 'provider_session_id', 'worktree_path',
+    'input_hash', 'output_json', 'error', 'started_at', 'ended_at',
+)
+_SAFE_INPUT_SNAPSHOT_KEYS = (
+    'input', 'allowTools', 'sessionScopeKey', 'prompt', 'botId', 'targetKind',
+    'modelId', 'providerOptions', 'approvalMode', 'workspacePath', 'worktreeBranch',
+)
+
+
+def _sanitize_input_snapshot_json(raw: object) -> str:
+    if not isinstance(raw, str) or not raw:
+        return '{}'
+    try:
+        parsed = json.loads(raw)
+    except (ValueError, TypeError):
+        return '{}'
+    if not isinstance(parsed, dict):
+        return '{}'
+    safe = {k: parsed[k] for k in _SAFE_INPUT_SNAPSHOT_KEYS if k in parsed}
+    return json.dumps(safe, ensure_ascii=False)
+
+
+def node_run_view(row: dict) -> dict:
+    view = {k: row[k] for k in _SAFE_NODE_RUN_KEYS if k in row}
+    if 'input_snapshot_json' in row:
+        view['input_snapshot_json'] = _sanitize_input_snapshot_json(row['input_snapshot_json'])
+    return view
 
 
 def run_view(row, *, with_stats: bool = False) -> dict:
@@ -270,7 +302,7 @@ def _route(workflow_id: str, event: dict, routes: dict[str, tuple[str, str, int]
             case 'workflow.run.updated':
                 return 'run.status', {**event, 'conversationId': event.get('conversationId')}
             case 'workflow.node.updated':
-                node = event['node']
+                node = node_run_view(event['node'])
                 route_key = node.get('agent_run_id') or (node.get('id') if node.get('node_kind') == 'script' else None)
                 for stale in [key for key, route in routes.items()
                               if route[:2] == (event['runId'], event['nodeId']) and key != route_key]:

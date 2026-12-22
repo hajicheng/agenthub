@@ -55,6 +55,8 @@ def init_db(db_path: str | None = None) -> sqlite3.Connection:
         bootstrap_database(conn)
         if db_path is None:
             _recover_sandbox_paths(conn)
+            from app.services.bot_migration import migrate_legacy_bots
+            migrate_legacy_bots(conn)
         _conn = conn
         return conn
 

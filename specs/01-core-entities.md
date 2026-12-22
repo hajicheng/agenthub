@@ -303,6 +303,8 @@ interface Attachment {
 | Workspace | `ws_` |
 | AgentRun | `run_` |
 | Attachment | `att_` |
+| Bot | `bot_`（旧数据迁移沿用原主会话 ID） |
+| BotRunContext | `brc_` |
 | ToolCall（内存中） | `call_` |
 
 ID 用 `nanoid(12)`，URL-safe alphabet。详见 `src/server/ids.ts`。
@@ -336,3 +338,7 @@ Spec 19 的真暂停使用 `state='paused'`、`status='aborted'`、`stopReason='
 ## 委派追问链
 
 追问 Run 的 parentRunId 指向发起追问的父 Run，parentQueueRunId 指向上一轮子 Run。新任务以 rootTaskId 关联首次委派。已存在的工作目录、分支和外部会话作用域沿用首次委派。按 runId 发送的同级消息沿用目标上下文，不创建委派或完成唤醒关系。
+
+## 9. Bot、BotChat、BotMemoryGrant 与 BotRunContext
+
+独立 Bot 实体（`BotRecord`）拥有稳定 `id`（新建 `bot_<nanoid>`，迁移沿用原主会话 ID）、`name`、`avatar`、`sourceKind`（`'agent' | 'workflow'`，对应互斥的 `agentId` / `workflowId`）、默认 `modelId` / `reasoningEffort`、`memoryEnabled`、`revision`、`soulHash`、`memoryHash` 与 `state`（`'pending' | 'active' | 'archived' | 'corrupted'`）。每位 Bot 通过 `bot_chats` 绑定恰一条主聊天（`isPrimary=true`）与若干独立附加聊天；聊天历史、工作区、置顶、摘要与审批归属于各自 `Conversation`。`SOUL.md` 与 `MEMORY.md` 存于 `<dataDir>/bots/<botId>/`，正文不入 `bot_run_contexts` 审计记录。`ConversationRow` 额外暴露 `botId` 与 `isPrimaryBotChat`。

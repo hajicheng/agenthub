@@ -32,6 +32,7 @@ class NodeData(BaseModel):
     description: str = ''
     agentId: str | None = None
     botId: str | None = None
+    targetKind: Literal['bot', 'group'] | None = None
     providerInstanceId: str | None = Field(default=None, max_length=128)
     modelId: str | None = Field(default=None, max_length=200)
     providerOptions: NodeProviderOptions | None = None

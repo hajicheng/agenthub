@@ -350,6 +350,86 @@ DDL.extend([
         ignored_at INTEGER NOT NULL,
         PRIMARY KEY (target_id, path_hash)
     )""",
+    """CREATE TABLE IF NOT EXISTS bots (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        avatar TEXT NOT NULL DEFAULT 'penguin',
+        source_kind TEXT NOT NULL CHECK(source_kind IN ('agent', 'workflow')),
+        agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
+        workflow_id TEXT REFERENCES workflows(id) ON DELETE SET NULL,
+        model_id TEXT,
+        reasoning_effort TEXT,
+        memory_enabled INTEGER NOT NULL DEFAULT 1,
+        revision INTEGER NOT NULL DEFAULT 1,
+        soul_hash TEXT NOT NULL DEFAULT '',
+        memory_hash TEXT NOT NULL DEFAULT '',
+        state TEXT NOT NULL DEFAULT 'active' CHECK(state IN ('pending', 'active', 'archived', 'corrupted')),
+        pending_file_op_json TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        CHECK(NOT (agent_id IS NOT NULL AND workflow_id IS NOT NULL))
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_bots_state ON bots(state, updated_at DESC)",
+    """CREATE TABLE IF NOT EXISTS bot_chats (
+        conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+        bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+        is_primary INTEGER NOT NULL DEFAULT 0 CHECK(is_primary IN (0, 1)),
+        created_at INTEGER NOT NULL
+    )""",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_bot_chats_primary ON bot_chats(bot_id) WHERE is_primary = 1",
+    "CREATE INDEX IF NOT EXISTS idx_bot_chats_bot ON bot_chats(bot_id, created_at ASC)",
+    """CREATE TABLE IF NOT EXISTS bot_group_members (
+        group_conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        bot_id TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        fallback_snapshot_json TEXT,
+        PRIMARY KEY (group_conversation_id, bot_id),
+        UNIQUE (group_conversation_id, position)
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_bot_group_members_bot ON bot_group_members(bot_id)",
+    """CREATE TABLE IF NOT EXISTS bot_memory_grants (
+        bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+        scope_kind TEXT NOT NULL CHECK(scope_kind IN ('group_chat', 'workflow_node')),
+        scope_id TEXT NOT NULL,
+        node_id TEXT NOT NULL DEFAULT '',
+        grant_id TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (bot_id, scope_kind, scope_id, node_id)
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_bot_memory_grants_scope ON bot_memory_grants(scope_kind, scope_id, node_id)",
+    """CREATE TABLE IF NOT EXISTS bot_run_contexts (
+        id TEXT PRIMARY KEY,
+        root_run_id TEXT,
+        trigger_message_id TEXT,
+        conversation_id TEXT REFERENCES conversations(id) ON DELETE CASCADE,
+        node_path TEXT NOT NULL DEFAULT '',
+        bot_id TEXT NOT NULL,
+        bot_name TEXT NOT NULL,
+        bot_revision INTEGER NOT NULL,
+        soul_hash TEXT NOT NULL,
+        memory_hash TEXT NOT NULL DEFAULT '',
+        memory_granted INTEGER NOT NULL DEFAULT 0,
+        entry_kind TEXT NOT NULL,
+        model_id TEXT,
+        omitted_memory_count INTEGER NOT NULL DEFAULT 0,
+        memory_load_warning TEXT,
+        created_at INTEGER NOT NULL
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_bot_run_contexts_root ON bot_run_contexts(root_run_id, node_path, bot_id)",
+    "CREATE INDEX IF NOT EXISTS idx_bot_run_contexts_conv ON bot_run_contexts(conversation_id, created_at DESC)",
+    """CREATE TABLE IF NOT EXISTS bot_migrations (
+        legacy_conversation_id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL CHECK(kind IN ('bot', 'group', 'corrupted')),
+        target_bot_id TEXT,
+        status TEXT NOT NULL CHECK(status IN ('pending', 'ready', 'corrupted')),
+        diff_json TEXT,
+        updated_at INTEGER NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS bot_schema_repairs (
+        key TEXT PRIMARY KEY,
+        applied_at INTEGER NOT NULL
+    )""",
 ])
 
 FTS_STATEMENTS: list[str] = [
@@ -448,7 +528,13 @@ def bootstrap_database(conn: sqlite3.Connection) -> None:
     _safe_alter(conn, "ALTER TABLE messages ADD COLUMN bot_id TEXT")
     _safe_alter(conn, "ALTER TABLE messages ADD COLUMN bot_name TEXT")
     _safe_alter(conn, "ALTER TABLE agent_runs ADD COLUMN bot_member_json TEXT")
+    _safe_alter(conn, "ALTER TABLE agent_runs ADD COLUMN bot_context_id TEXT")
     _safe_alter(conn, "ALTER TABLE workflow_runs ADD COLUMN bot_member_json TEXT")
+    _safe_alter(conn, "ALTER TABLE workflow_runs ADD COLUMN bot_snapshots_json TEXT")
+    _safe_alter(conn, "ALTER TABLE bot_memory_grants ADD COLUMN grant_id TEXT NOT NULL DEFAULT ''")
+    conn.execute(
+        "UPDATE bot_memory_grants SET grant_id = 'bmg_' || lower(hex(randomblob(8))) WHERE COALESCE(grant_id, '') = ''"
+    )
     _safe_alter(conn, "ALTER TABLE conversations ADD COLUMN runtime_overrides_json TEXT NOT NULL DEFAULT '{}'")
     _safe_alter(conn, "ALTER TABLE workflows ADD COLUMN webhook_token TEXT")
     _safe_alter(conn, "ALTER TABLE workflows ADD COLUMN last_scheduled_at INTEGER")

@@ -18,6 +18,18 @@ from app.tools.registry import tool_registry
 from app.tools.types import ToolContext, ToolResult
 
 
+class BotAccessRevokedError(RuntimeError):
+    """Raised before a follow-up model call when Bot memory or grant authorization was revoked mid-run."""
+
+
+def assert_bot_access(inp: AdapterInput) -> None:
+    """Re-verify Bot memory hash and grant authorization immediately before sending a provider request."""
+    if inp.verify_bot_access is not None:
+        allowed, reason = inp.verify_bot_access()
+        if not allowed:
+            raise BotAccessRevokedError(reason or "Bot 长期记忆或授权已变更，请重新发起运行")
+
+
 @dataclass
 class ModelTurn:
     text: str = ""
@@ -94,6 +106,7 @@ async def run_model_loop(
                 notice = "This is the final turn. Give a final summary and call no tools."
             if notice:
                 outgoing.append({"role": "user", "content": notice})
+            assert_bot_access(inp)
             yield ev("message.start", messageId=mid, agentId=inp.agent_id, runId=inp.run_id)
             model = ModelTurn()
             part_indices: dict[str, int] = {}

@@ -43,14 +43,17 @@ def _rm_dir_with_retry(target: str) -> None:
 
 
 def _with_workspace_meta(conn, conv_row) -> dict[str, Any]:
+    from app.services.bot_service import enrich_conversation_dict
+
     ws = conn.execute(
         "SELECT mode, bound_path FROM workspaces WHERE conversation_id = ?", (conv_row["id"],)
     ).fetchone()
-    return row_to_conversation(
+    conv = row_to_conversation(
         conv_row,
         ws_mode=ws["mode"] if ws else "sandbox",
         ws_bound_path=ws["bound_path"] if ws else None,
     )
+    return enrich_conversation_dict(conn, conv)
 
 
 def workflow_conversation_roster(
@@ -242,6 +245,8 @@ def create_conversation(
 
 
 def list_conversations() -> list[dict[str, Any]]:
+    from app.services.bot_service import enrich_conversation_dict
+
     with db_read() as conn:
         rows = conn.execute(
             """SELECT c.*, w.mode AS ws_mode, w.bound_path AS ws_bound_path
@@ -249,14 +254,17 @@ def list_conversations() -> list[dict[str, Any]]:
                LEFT JOIN workspaces w ON w.conversation_id = c.id
                ORDER BY (c.pinned_at IS NULL) ASC, c.pinned_at DESC, c.updated_at DESC"""
         ).fetchall()
-    return [
-        row_to_conversation(
-            r,
-            ws_mode=r["ws_mode"] or "sandbox",
-            ws_bound_path=r["ws_bound_path"],
-        )
-        for r in rows
-    ]
+        return [
+            enrich_conversation_dict(
+                conn,
+                row_to_conversation(
+                    r,
+                    ws_mode=r["ws_mode"] or "sandbox",
+                    ws_bound_path=r["ws_bound_path"],
+                ),
+            )
+            for r in rows
+        ]
 
 
 def get_conversation(conversation_id: str) -> dict[str, Any] | None:
@@ -274,8 +282,11 @@ def _check_workflows_settled(conn: sqlite3.Connection, conversation_id: str) -> 
 
 async def delete_conversation(conversation_id: str) -> None:
     from app.runner.agent_runner import agent_runner
+    from app.services.bot_service import is_primary_bot_chat
 
     with db_read() as conn:
+        if is_primary_bot_chat(conn, conversation_id):
+            raise PermissionError("Bot 主聊天不能直接删除，请使用清空消息或归档 Bot")
         _check_workflows_settled(conn, conversation_id)
         active_runs = conn.execute(
             """SELECT id FROM agent_runs WHERE conversation_id = ? AND status = 'running'
@@ -295,6 +306,10 @@ async def delete_conversation(conversation_id: str) -> None:
         ws = conn.execute(
             "SELECT root_path FROM workspaces WHERE conversation_id = ?", (conversation_id,)
         ).fetchone()
+        conn.execute(
+            "DELETE FROM bot_memory_grants WHERE scope_kind = 'group_chat' AND scope_id = ?",
+            (conversation_id,),
+        )
         cur = conn.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,))
         if cur.rowcount == 0:
             raise ValueError(f"Conversation not found: {conversation_id}")
@@ -488,9 +503,18 @@ def toggle_archive_conversation(conversation_id: str) -> dict[str, Any]:
         if not row:
             raise ValueError(f"Conversation not found: {conversation_id}")
         next_archived = 0 if row["archived"] else 1
+        now = int(time.time() * 1000)
         conn.execute(
-            "UPDATE conversations SET archived = ? WHERE id = ?", (next_archived, conversation_id)
+            "UPDATE conversations SET archived = ?, updated_at = ? WHERE id = ?", (next_archived, now, conversation_id)
         )
+        primary_link = conn.execute(
+            "SELECT bot_id FROM bot_chats WHERE conversation_id = ? AND is_primary = 1", (conversation_id,)
+        ).fetchone()
+        if primary_link:
+            conn.execute(
+                "UPDATE bots SET state = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
+                ("archived" if next_archived else "active", now, primary_link["bot_id"]),
+            )
         updated = conn.execute("SELECT * FROM conversations WHERE id = ?", (conversation_id,)).fetchone()
         return _with_workspace_meta(conn, updated)
 
@@ -721,11 +745,14 @@ async def send_message(
     workflow_input = None
     mentions: list[str] = []
     members = []
+    direct_bot_member = None
     if conv.get("botGroup") and deploy_intent is None and workflow_intent is None:
-        from app.services.bot_groups import audience, validate_recipients
-        members = audience(conv["botGroup"], content, mentioned_agent_ids)
-        validate_recipients(members)
-        mentions = [m["id"] for m in members]
+        from app.services.bot_groups import audience, validate_and_resolve_group_recipients
+        selected_members = audience(conv["botGroup"], content, mentioned_agent_ids)
+        members = validate_and_resolve_group_recipients(
+            selected_members, conversation_id=conversation_id, trigger_message_id=message_id
+        )
+        mentions = [m.bot_id for m in members]
     elif deploy_intent is None and workflow_intent is None:
         with db_read() as conn:
             mentions = _resolve_mentioned_agents(conn, conv, content, mentioned_agent_ids)
@@ -749,6 +776,24 @@ async def send_message(
             }
         else:
             responder = _resolve_responder(conv)
+        if conv.get("botId") and not mentions:
+            from app.services import bot_groups, bot_identity
+
+            conv_overrides = conv.get("runtimeOverrides") or {}
+            agent_override = (conv_overrides.get("agents") or {}).get(responder) if responder and isinstance(conv_overrides, dict) else None
+            with db_tx() as conn:
+                resolved_ctx = bot_identity.resolve_bot_identity(
+                    conn,
+                    bot_id=conv["botId"],
+                    entry_kind="direct_chat",
+                    conversation_id=conversation_id,
+                    trigger_message_id=message_id,
+                    chat_overrides=agent_override if isinstance(agent_override, dict) else None,
+                    persist_audit=True,
+                )
+            direct_bot_member = bot_groups.execution_identity(resolved_ctx.to_snapshot_dict())
+            if resolved_ctx.agent_id and not workflow_intent:
+                responder = resolved_ctx.agent_id
     msg_record = {
         "id": message_id,
         "conversationId": conversation_id,
@@ -784,6 +829,7 @@ async def send_message(
             input_data=workflow_input,
             trigger_message=msg_record if workflow_input is not None else None,
             after_created_at=now,
+            bot_member=direct_bot_member,
         )
         return {"messageId": message_id, "runIds": [], "messages": [wf_res["message"]], "workflow": wf_res}
 
@@ -798,6 +844,7 @@ async def send_message(
         agent_id=responder,
         conversation_id=conversation_id,
         trigger_message_id=message_id,
+        bot_member=direct_bot_member,
     )
     return {"messageId": message_id, "runIds": [run_id]}
 
@@ -938,18 +985,39 @@ async def regenerate_latest_response(conversation_id: str) -> dict[str, Any]:
         raise ValueError("No user message to regenerate from")
     latest_user = row_to_message(latest_user_row)
 
+    direct_bot_member = None
     with db_read() as conn:
         target = latest_user["mentionedAgentIds"][:1]
         if conv.get("botGroup"):
-            from app.services.bot_groups import audience, validate_recipients
-            members = audience(conv["botGroup"], "", latest_user["mentionedAgentIds"])
-            validate_recipients(members)
+            from app.services.bot_groups import audience, validate_and_resolve_group_recipients
+            selected_members = audience(conv["botGroup"], "", latest_user["mentionedAgentIds"])
+            members = validate_and_resolve_group_recipients(
+                selected_members, conversation_id=conversation_id, trigger_message_id=latest_user["id"]
+            )
         else:
             responder = _resolve_mentioned_agents(conn, conv, "", target)[0] if target else _resolve_responder(conv)
         running = conn.execute(
             "SELECT id FROM agent_runs WHERE conversation_id = ? AND started_at > ? AND status = 'running'",
             (conversation_id, latest_user["createdAt"]),
         ).fetchall()
+    if conv.get("botId") and not conv.get("botGroup") and not target:
+        from app.services import bot_groups, bot_identity
+
+        conv_overrides = conv.get("runtimeOverrides") or {}
+        agent_override = (conv_overrides.get("agents") or {}).get(responder) if isinstance(conv_overrides, dict) else None
+        with db_tx() as conn:
+            resolved_ctx = bot_identity.resolve_bot_identity(
+                conn,
+                bot_id=conv["botId"],
+                entry_kind="direct_chat",
+                conversation_id=conversation_id,
+                trigger_message_id=latest_user["id"],
+                chat_overrides=agent_override if isinstance(agent_override, dict) else None,
+                persist_audit=True,
+            )
+        direct_bot_member = bot_groups.execution_identity(resolved_ctx.to_snapshot_dict())
+        if resolved_ctx.agent_id:
+            responder = resolved_ctx.agent_id
     if running:
         from app.runner.agent_runner import agent_runner
         for r in running:
@@ -1014,6 +1082,7 @@ async def regenerate_latest_response(conversation_id: str) -> dict[str, Any]:
         new_runs = [agent_runner.start_run(
             agent_id=responder, conversation_id=conversation_id,
             trigger_message_id=latest_user["id"], rollback_snapshot=rollback_snapshot,
+            bot_member=direct_bot_member,
         )]
     return {
         "deletedMessageIds": msg_ids,
@@ -1051,10 +1120,10 @@ async def edit_and_resend_latest_user_message(
         raise ValueError(f"Conversation not found: {conversation_id}")
     with db_read() as conn:
         if conv.get("botGroup"):
-            from app.services.bot_groups import audience, validate_recipients
+            from app.services.bot_groups import audience, validate_and_resolve_group_recipients
             recipients = audience(conv["botGroup"], trimmed)
-            validate_recipients(recipients)
-            mentions = [m["id"] for m in recipients]
+            resolved_recips = validate_and_resolve_group_recipients(recipients, conversation_id=conversation_id)
+            mentions = [m.bot_id for m in resolved_recips]
         else:
             mentions = _resolve_mentioned_agents(conn, conv, trimmed)
         was_chat = not orig["mentionedAgentIds"] and conn.execute(
@@ -1063,7 +1132,38 @@ async def edit_and_resend_latest_user_message(
             (conversation_id, message_id),
         ).fetchone() is not None
     if not mentions and (was_chat or not conv["workflowId"]):
-        _resolve_responder(conv)
+        responder = _resolve_responder(conv)
+        if conv.get("botId"):
+            from app.services import bot_identity
+            conv_overrides = conv.get("runtimeOverrides") or {}
+            agent_override = (conv_overrides.get("agents") or {}).get(responder) if isinstance(conv_overrides, dict) else None
+            with db_tx() as conn:
+                bot_identity.resolve_bot_identity(
+                    conn,
+                    bot_id=conv["botId"],
+                    entry_kind="direct_chat",
+                    conversation_id=conversation_id,
+                    chat_overrides=agent_override if isinstance(agent_override, dict) else None,
+                    persist_audit=False,
+                )
+    elif not mentions and conv.get("workflowId") and not was_chat:
+        from app.workflow import repository as wf_repo
+        from app.workflow.graph_validator import Graph, Plan
+        with db_read() as conn:
+            wf = wf_repo.get_workflow(conv["workflowId"], transaction=conn)
+            agents = {r[0] for r in conn.execute("SELECT id FROM agents")}
+            Plan(Graph.model_validate(wf), agents, workflow_id=conv["workflowId"],
+                 workflow_loader=lambda wid: wf_repo.get_workflow(wid, transaction=conn))
+        if conv.get("botId"):
+            from app.services import bot_identity
+            with db_tx() as conn:
+                bot_identity.resolve_bot_identity(
+                    conn,
+                    bot_id=conv["botId"],
+                    entry_kind="direct_chat",
+                    conversation_id=conversation_id,
+                    persist_audit=False,
+                )
     from app.runner.agent_runner import agent_runner
     with db_read() as conn:
         running = conn.execute("SELECT id FROM agent_runs WHERE conversation_id = ? AND state IN ('running', 'waiting_signal', 'sleeping', 'paused')",
@@ -1071,18 +1171,24 @@ async def edit_and_resend_latest_user_message(
     for run in running:
         agent_runner.abort(run["id"])
     await agent_runner.wait_for_prior_finalizing(conversation_id, trigger="edit")
-    from app.services.run_rollback import capture_snapshot
+    from app.services.run_rollback import capture_snapshot, publish_restored, restore_snapshot
     with db_read() as conn:
         rollback_snapshot = capture_snapshot(conn, conversation_id)
     withdrawn = await withdraw_latest_user_message(conversation_id, message_id)
-    sent = await send_message(
-        conversation_id=conversation_id,
-        content=trimmed,
-        parent_message_id=orig["parentMessageId"],
-        attachment_ids=att_ids or None,
-        dispatch_mode="chat" if was_chat else None,
-        mentioned_agent_ids=mentions,
-    )
+    try:
+        sent = await send_message(
+            conversation_id=conversation_id,
+            content=trimmed,
+            parent_message_id=orig["parentMessageId"],
+            attachment_ids=att_ids or None,
+            dispatch_mode="chat" if was_chat else None,
+            mentioned_agent_ids=mentions,
+        )
+    except Exception:
+        with db_tx() as conn:
+            restored = restore_snapshot(conn, conversation_id, None, rollback_snapshot)
+        publish_restored(conversation_id, restored)
+        raise
     with db_tx() as conn:
         for run_id in sent["runIds"]:
             conn.execute("UPDATE agent_runs SET rollback_snapshot_json = ? WHERE id = ?",

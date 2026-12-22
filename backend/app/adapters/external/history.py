@@ -36,8 +36,12 @@ def handoff_budget(inp: AdapterInput, state: dict, resumed: bool) -> int:
     reserve = min(max(16000, (window + 3) // 4 if used is None else 0), (window + 1) // 2)
     if used is None:
         used = _native_estimate(inp.history, state) if resumed else 0
-    current = _size(inp.prompt) + sum(8192 if a.kind == "image" else 4096 for a in inp.attachments)
-    return max(0, min(64000, max(1024, cap) * 4, window - used - current - reserve))
+    system_cost = _size(inp.system_prompt) if (inp.bot_context and inp.system_prompt) else 0
+    current = _size(inp.prompt) + system_cost + sum(8192 if a.kind == "image" else 4096 for a in inp.attachments)
+    upper = min(64000, max(1024, cap) * 4, window - used - current - reserve)
+    if inp.history_max_tokens is not None:
+        upper = min(upper, max(0, inp.history_max_tokens * 3))
+    return max(0, upper)
 
 
 def _missed(history: list[dict], cursor: str | None) -> list[dict]:
@@ -125,7 +129,7 @@ def select_history(history: list[dict], conversation: str, budget: int) -> Hando
 
 
 def prepare_history(inp: AdapterInput, resumed: bool, state: dict) -> Handoff | None:
-    if inp.session_scope_key != "conversation":
+    if inp.session_scope_key != "conversation" and not inp.session_scope_key.startswith("bot:"):
         return None
     history = _missed(inp.history, state.get("cursor")) if resumed else inp.history
     if resumed and (deferred := state.get("deferredThrough")):
@@ -145,7 +149,7 @@ def _save(inp: AdapterInput, state: dict) -> None:
 
 
 async def history_prompt(inp: AdapterInput, resumed: bool, *, codex: bool = False) -> str:
-    if inp.session_scope_key != "conversation":
+    if inp.session_scope_key != "conversation" and not inp.session_scope_key.startswith("bot:"):
         if resumed or not inp.history:
             return inp.prompt
         transcript = json.dumps(inp.history, ensure_ascii=False)[-64000:]
@@ -161,10 +165,34 @@ async def history_prompt(inp: AdapterInput, resumed: bool, *, codex: bool = Fals
     try:
         plan = prepare_history(inp, resumed, state)
     except HandoffBudgetError:
-        if not command:
-            raise
-        _save(inp, state)
-        return inp.prompt
+        if command:
+            _save(inp, state)
+            return inp.prompt
+        # Remaining history budget cannot fit a handoff block: omit history cleanly while
+        # preserving Bot identity, current task, and a compact recovery hint.
+        history = _missed(inp.history, state.get("cursor")) if resumed else inp.history
+        if resumed and (deferred := state.get("deferredThrough")):
+            boundary = next((i for i, item in enumerate(inp.history) if item.get("messageId") == deferred), None)
+            if boundary is not None:
+                history = inp.history[:boundary + 1] + _missed(inp.history[boundary + 1:], None)
+        omitted_ids = [
+            mid for m in history
+            if (mid := m.get("messageId") or m.get("peerMessageId"))
+        ]
+        cursor = next((m["peerMessageId"] for m in reversed(history) if m.get("peerMessageId")), state.get("cursor"))
+        omitted_state = {
+            **state,
+            "status": "omitted",
+            "omitted": [*state.get("omitted", []), *omitted_ids] if resumed else omitted_ids,
+            "cursor": cursor,
+        }
+        omitted_state.pop("deferredThrough", None)
+        _save(inp, omitted_state)
+        return (
+            "[Historical messages were omitted due to context budget limits. "
+            "Use search_chat_history or read_agent_output only if prior context is needed.]\n\n"
+            + inp.prompt
+        )
     if plan is None:
         return inp.prompt
     pending = {**state, "status": "pending", "selected": plan.selected,

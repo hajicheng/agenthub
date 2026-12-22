@@ -327,7 +327,7 @@ function WorkflowEditorInner() {
             <Star className={cn('size-4', isDefault && 'fill-current')} />
           </button>
           <WorkflowBotPicker disabled={!activeWorkflow || !hydrated || libraryBusy || syncConflict || !!syncError}
-            onPick={bot => {
+            onPick={({ botId, targetKind, title }) => {
               const rect = containerRef.current?.getBoundingClientRect()
               if (!rect) return
               const center = screenToFlowPosition({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 })
@@ -339,7 +339,7 @@ function WorkflowEditorInner() {
                 position.x = center.x - 132 + Math.round(Math.cos(angle) * 300 * Math.sqrt(1 + i / 5))
                 position.y = center.y - 70 + Math.round(Math.sin(angle) * 190 * Math.sqrt(1 + i / 5))
               }
-              useWorkflowStore.getState().addNode('bot', position, { botId: bot.id, title: bot.title })
+              useWorkflowStore.getState().addNode('bot', position, { botId, targetKind, title })
             }} />
           <WorkflowRunPanel key={activeWorkflowId} contextConversationId={conversationId} />
           <button type="button" title="发布为 Bot" aria-label="发布为 Bot"

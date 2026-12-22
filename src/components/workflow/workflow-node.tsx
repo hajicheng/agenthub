@@ -127,7 +127,15 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent({
   const [editingTitle, setEditingTitle] = useState(false)
   const [draftTitle, setDraftTitle] = useState(data.title)
 
-  const bot = useAppStore(s => data.botId ? s.conversations[data.botId] : null)
+  const botRecord = useAppStore((s) => (data.botId ? s.bots[data.botId] : null))
+  const botGroupConv = useAppStore((s) => {
+    if (!data.botId) return null
+    const conv = s.conversations[data.botId]
+    return conv?.isBot && conv.botGroup ? conv : null
+  })
+  const hasInvalidGroupMember = Boolean(
+    botGroupConv?.botGroup?.members.some((m) => m.missing || m.state === 'archived' || m.state === 'corrupted'),
+  )
   const meta = KIND_META[data.kind]
   const Icon = meta.Icon
   const isAgent = data.kind === 'agent'
@@ -305,13 +313,36 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent({
           </div>
         </>}
 
-        {data.kind === 'bot' && (bot?.isBot && !bot.archived ? <div className="flex items-center gap-2">
-          {bot.botGroup ? <GroupAvatar group={bot.botGroup} /> : <BotAvatar avatar={bot.botProfile?.avatar} className="size-8 rounded-xl" />}
-          <div className="min-w-0">
-            <p className="truncate text-white/80">{bot.botGroup ? `群聊 · ${bot.botGroup.members.length} 位成员` : bot.title}</p>
-            <p className="line-clamp-2">{bot.botGroup ? bot.botGroup.members.map(m => m.name).join('、') : bot.botProfile?.purpose || '按 Bot 配置执行'}</p>
-          </div>
-        </div> : <span className="text-amber-300">Bot 不可用，请重新选择</span>)}
+        {data.kind === 'bot' && (
+          data.targetKind !== 'group' && botRecord ? (
+            botRecord.state === 'active' ? (
+              <div className="flex items-center gap-2">
+                <BotAvatar avatar={botRecord.avatar} className="size-8 rounded-xl" />
+                <div className="min-w-0">
+                  <p className="truncate text-white/85">{botRecord.name}</p>
+                  <p className="line-clamp-2">{botRecord.purpose || '按 Bot 配置执行'}</p>
+                </div>
+              </div>
+            ) : (
+              <span className="text-amber-300">Bot「{botRecord.name}」已归档，请恢复或重新选择来源</span>
+            )
+          ) : botGroupConv && !botGroupConv.archived && botGroupConv.botGroup ? (
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <GroupAvatar group={botGroupConv.botGroup} />
+                <div className="min-w-0">
+                  <p className="truncate text-white/85">群聊 · {botGroupConv.botGroup.members.length} 位成员</p>
+                  <p className="line-clamp-2">{botGroupConv.botGroup.members.map((m) => m.name).join('、')}</p>
+                </div>
+              </div>
+              {hasInvalidGroupMember && (
+                <p className="text-[11px] text-amber-300">包含已归档或缺失成员，运行前需修复</p>
+              )}
+            </div>
+          ) : (
+            <span className="text-amber-300">Bot 不可用，请在检查器中重新选择</span>
+          )
+        )}
 
         {data.kind === 'condition' && (
           <div className="rounded-xl border border-amber-400/20 bg-amber-500/10 px-2.5 py-1.5 font-mono text-[11px] text-amber-200">

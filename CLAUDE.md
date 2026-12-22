@@ -108,6 +108,8 @@ FastAPI 后端由 `backend/app/runner/orchestration_graph.py` 定义委派工作
 
 Spec 24 的可视化工作流由 `backend/app/workflow/` 调度。Agent 节点复用 `AgentRunner`、审批和工作区机制，原生会话按工作流节点的 scope 隔离。
 
+独立 Bot 身份与长期记忆由 `backend/app/services/bot_files.py`、`bot_migration.py`、`bot_service.py`、`bot_identity.py` 与 `routers/bots.py` 实现。SQLite 持久化 `bots`、`bot_chats`、`bot_group_members`、`bot_memory_grants`、`bot_run_contexts`、`bot_migrations`；可编辑正文 `SOUL.md`（≤ 4000 字符）与 `MEMORY.md`（≤ 32 KiB）存于 `<dataDir>/bots/<botId>/`，经乐观锁与同目录原子替换提交，并受工作区路径隔离保护（禁止绑定为聊天工作区或被工具读取）。运行时按 `bot_identity.py` 统一解析身份、记忆授权与上下文预算；群聊与编排默认不读取私聊记忆，须按入口与成员显式授权。详见 `openspec/changes/add-bot-identity-and-memory/design.md`。
+
 ---
 
 ## 4. 代码风格

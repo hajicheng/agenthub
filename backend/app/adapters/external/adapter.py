@@ -17,6 +17,7 @@ from app.adapters.runtime_context import with_current_time
 from app.adapters.external.history import history_prompt
 from app.adapters.types import AdapterInput
 from app.observability import trace_step
+from app.runner.model_loop import BotAccessRevokedError, assert_bot_access
 
 
 def codex_config(inp: AdapterInput) -> dict:
@@ -135,6 +136,7 @@ class ExternalProviderAdapter:
         def event(kind: str, **data: object) -> dict:
             return {**common, "type": kind, "timestamp": int(time.time() * 1000), **data}
 
+        assert_bot_access(inp)
         if session.instance.driverKind in ACP_KINDS:
             async with aclosing(stream_acp(inp, abort_event, event)) as events:
                 async for entry in events:
@@ -172,6 +174,7 @@ class ExternalProviderAdapter:
             )
         resolved_model: str | None = (inp.model_id or "").strip() or None
         if thread:
+            assert_bot_access(inp)
             try:
                 resumed = await client.call("thread/resume" if codex else "thread.resume", {**options, "threadId": thread})
                 if isinstance(resumed, dict):
@@ -181,6 +184,7 @@ class ExternalProviderAdapter:
             except RpcError:
                 resume = False
         if not resume:
+            assert_bot_access(inp)
             result = await client.call("thread/start" if codex else "thread.ensure", options)
             thread = result["thread"]["id"] if codex else result["id"]
             if isinstance(result, dict):
@@ -209,6 +213,7 @@ class ExternalProviderAdapter:
                 return text, images
             return text, [{"data": data, "mimeType": a.mime_type} for a, data in encoded]
 
+        assert_bot_access(inp)
         prompt, images = turn_input(prompt, inp.attachments)
         if codex:
             sandbox_policy = {"type": "readOnly"}
@@ -247,6 +252,8 @@ class ExternalProviderAdapter:
         incoming = asyncio.create_task(client.notifications.get())
         local = asyncio.create_task(inp.provider_events.get())
         stopped = asyncio.create_task(abort_event.wait())
+        revoked_event = asyncio.Event()
+        revoked_reason: list[str] = []
         async def steer() -> None:
             while True:
                 await asyncio.sleep(0.25)
@@ -255,6 +262,12 @@ class ExternalProviderAdapter:
                 item_id, text, attachments = item
                 delivered = False
                 try:
+                    if inp.verify_bot_access is not None:
+                        allowed, reason = inp.verify_bot_access()
+                        if not allowed:
+                            revoked_reason.append(reason or "Bot 长期记忆或授权已变更，请重新发起运行")
+                            revoked_event.set()
+                            return
                     text, extra = turn_input(text, attachments, steering=True)
                     if codex:
                         await client.call("turn/steer", {"threadId": thread, "expectedTurnId": turn,
@@ -265,10 +278,13 @@ class ExternalProviderAdapter:
                 finally:
                     inp.finish_steer(item_id, delivered)
         steering = asyncio.create_task(steer())
+        revoked = asyncio.create_task(revoked_event.wait())
         finished = False
         try:
             while not finished:
-                done, _ = await asyncio.wait([incoming, local, stopped], return_when=asyncio.FIRST_COMPLETED)
+                done, _ = await asyncio.wait([incoming, local, stopped, revoked], return_when=asyncio.FIRST_COMPLETED)
+                if revoked in done:
+                    raise BotAccessRevokedError(revoked_reason[0] if revoked_reason else "Bot 长期记忆或授权已变更，请重新发起运行")
                 if stopped in done:
                     break
                 if local in done:
@@ -481,9 +497,9 @@ class ExternalProviderAdapter:
                     yield event("part.end", partIndex=index)
                 yield event("message.end")
         finally:
-            for task in (incoming, local, stopped, steering):
+            for task in (incoming, local, stopped, steering, revoked):
                 task.cancel()
-            await asyncio.gather(incoming, local, stopped, steering, return_exceptions=True)
+            await asyncio.gather(incoming, local, stopped, steering, revoked, return_exceptions=True)
             if not finished:
                 with suppress(RpcError, OSError, TimeoutError):
                     await client.call("turn/interrupt" if codex else "turn.interrupt",

@@ -90,6 +90,7 @@ class NewBotGroup(BaseModel, extra="forbid"):
 @router.post("/bot-groups")
 async def create_bot_group(body: NewBotGroup) -> JSONResponse:
     from app.services.bot_groups import make_group
+    from app.services.bot_service import enrich_conversation_dict
 
     try:
         if not body.title.strip():
@@ -97,9 +98,15 @@ async def create_bot_group(body: NewBotGroup) -> JSONResponse:
         with db_tx() as db:
             db.execute("BEGIN IMMEDIATE")
             group = make_group(db, body.botIds, body.defaultBotId)
-            ids = list(dict.fromkeys(m["agentId"] for m in group["members"]))
+            ids = list(dict.fromkeys(m["agentId"] for m in group["members"] if m.get("agentId"))) or ["ag_orchestrator"]
             conv = create_conversation(mode="group", agent_ids=ids, title=body.title.strip(),
                                        is_bot=True, bot_group=group, transaction=db)
+            for pos, member in enumerate(group["members"]):
+                db.execute(
+                    "INSERT INTO bot_group_members(group_conversation_id, bot_id, position) VALUES(?, ?, ?)",
+                    (conv["id"], member["id"], pos),
+                )
+            conv = enrich_conversation_dict(db, conv)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     return JSONResponse({"conversation": conv}, status_code=201)
@@ -117,6 +124,8 @@ async def post_conversation(request: Request) -> JSONResponse:
         return JSONResponse({"error": "Bot settings require a Bot conversation"}, status_code=400)
     launch = body.botLaunch or BotLaunch()
     if body.isBot:
+        from app.services import bot_files, bot_service
+
         body.title = (body.title or "").strip()
         if not 1 <= len(body.title) <= 100:
             return JSONResponse({"error": "Bot 名称需为 1 至 100 个字符"}, status_code=400)
@@ -127,6 +136,27 @@ async def post_conversation(request: Request) -> JSONResponse:
                 return JSONResponse({"error": "请仅选择一个已保存的编排版本"}, status_code=400)
         elif body.mode != "single" or len(body.agentIds) != 1 or body.workflowRevision is not None:
             return JSONResponse({"error": "请选择一位 Agent"}, status_code=400)
+        try:
+            res = bot_service.create_bot(
+                name=body.title,
+                avatar=body.botProfile.avatar if body.botProfile else "penguin",
+                purpose=body.botProfile.purpose if body.botProfile else "",
+                agent_id=body.agentIds[0] if not body.workflowId else None,
+                workflow_id=body.workflowId,
+                workflow_revision=body.workflowRevision,
+                model_id=launch.modelId,
+                reasoning_effort=launch.reasoningEffort,
+                approval_mode=launch.approvalMode,
+                bound_path=body.boundPath,
+                legacy_use_conv_id=True,
+            )
+            return JSONResponse({"conversation": res["conversation"], "bot": res["bot"]}, status_code=201)
+        except workflows.Conflict as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
+        except (bot_files.BotFileFormatError, bot_files.BotFileSecurityError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        except Exception as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
     conv = None
     try:
         with db_tx() as db:
@@ -135,16 +165,11 @@ async def post_conversation(request: Request) -> JSONResponse:
             if workflow_id is not None:
                 db.execute("BEGIN IMMEDIATE")
                 workflow = workflows.get_workflow(workflow_id, transaction=db)
-                if body.isBot:
-                    workflow = workflows.publish_bot_workflow(db, workflow, body.workflowRevision, body.title)
-                    workflow_id = workflow["id"]
                 referenced = workflows.collect_agents(workflow, transaction=db)
                 mode, agent_ids = workflow_conversation_roster(db, [*agent_ids, *referenced])
             conv = create_conversation(mode=mode, agent_ids=agent_ids, title=body.title,
                                        bound_path=body.boundPath, workflow_id=workflow_id, transaction=db,
-                                       is_bot=body.isBot,
-                                       bot_profile=body.botProfile.model_dump() if body.botProfile else None,
-                                       bot_launch=launch.model_dump(exclude_none=True) if body.isBot else None)
+                                       is_bot=False)
     except workflows.Conflict as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
     except Exception as exc:
@@ -160,6 +185,8 @@ async def remove_conversation(conv_id: str) -> JSONResponse:
     try:
         await delete_conversation(conv_id)
         return JSONResponse({"ok": True})
+    except PermissionError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=404)
 

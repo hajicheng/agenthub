@@ -52,6 +52,9 @@ class AdapterInput:
     finish_steer: Any = None
     on_provider_thread: Any = None
     sandbox_required: bool = False
+    bot_context: dict[str, Any] | None = None
+    verify_bot_access: Any = None
+    history_max_tokens: int | None = None
 
 
 class AgentPlatformAdapter(Protocol):

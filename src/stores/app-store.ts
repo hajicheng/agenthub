@@ -4,7 +4,7 @@ import { enableMapSet } from 'immer'
 import { create } from 'zustand'
 import { immer } from 'zustand/middleware/immer'
 
-import type { AgentRunRow, AgentRow, ArtifactRow, AttachmentRow, ConversationWithMeta, MessageRow } from '@/db/schema'
+import type { AgentRunRow, AgentRow, ArtifactRow, AttachmentRow, BotRecord, ConversationWithMeta, MessageRow } from '@/db/schema'
 import type { RuntimeSnapshot } from '@/lib/api'
 import type {
   DispatchPlanItem,
@@ -43,6 +43,8 @@ interface AppState {
   workflowRuns: Record<string, Extract<StreamEvent, { type: 'workflow.run.updated' }>>
   // ─── 实体 ──────────────────────────────────────────
   conversations: Record<string, ConversationWithMeta>
+  bots: Record<string, BotRecord>
+  lastBotChatByBotId: Record<string, string>
   agents: Record<string, AgentRow>
   providerIcons: Record<string, string | undefined>
   messages: Record<string, MessageRow>
@@ -55,7 +57,7 @@ interface AppState {
   backgroundTasksByConv: Record<string, BackgroundTaskRecord[]>
   runtimeQueueByConv: Record<string, QueuedRunInput[]>
   runtimeApprovalsByConv: Record<string, PendingToolApproval[]>
-  guardrailsByConv: Record<string, Array<{ runId: string; kind: GuardrailKind }>>
+  guardrailsByConv: Record<string, Array<{ runId: string; kind: GuardrailKind; detail?: string }>>
 
   // Orchestrator 的调度状态，按 Orchestrator runId 索引
   dispatches: Record<string, DispatchState>
@@ -129,6 +131,8 @@ interface AppState {
   resetForStreamResync(): void
 
   setConversations(list: ConversationWithMeta[]): void
+  setBots(list: BotRecord[]): void
+  upsertBot(bot: BotRecord): void
   setRuntimeSnapshot(conversationId: string, snapshot: RuntimeSnapshot): void
   upsertConversation(conv: ConversationWithMeta): void
   removeConversation(id: string): void
@@ -206,6 +210,8 @@ interface AppState {
 export const useAppStore = create<AppState>()(
   immer((set) => ({
     conversations: {},
+    bots: {},
+    lastBotChatByBotId: {},
     agents: {},
     providerIcons: {},
     messages: {},
@@ -305,7 +311,19 @@ export const useAppStore = create<AppState>()(
 
     setConversations: (list) =>
       set((s) => {
+        s.conversations = {}
         for (const c of list) s.conversations[c.id] = c
+      }),
+
+    setBots: (list) =>
+      set((s) => {
+        s.bots = {}
+        for (const b of list) s.bots[b.id] = b
+      }),
+
+    upsertBot: (bot) =>
+      set((s) => {
+        s.bots[bot.id] = bot
       }),
 
     upsertConversation: (conv) =>
@@ -392,6 +410,9 @@ export const useAppStore = create<AppState>()(
       set((s) => {
         if (id && s.conversations[id] && (s.sidebarMode === 'conversations' || s.sidebarMode === 'bots')) {
           s.sidebarMode = s.conversations[id].isBot ? 'bots' : 'conversations'
+        }
+        if (id && s.conversations[id]?.botId) {
+          s.lastBotChatByBotId[s.conversations[id].botId!] = id
         }
         s.activeConversationId = id
         // 切到该会话即视为已读
@@ -829,7 +850,10 @@ function applyEventDraft(s: AppState, event: StreamEvent): void {
           case 'run.guardrail': {
             const notices = s.guardrailsByConv[event.conversationId] ?? []
             if (!notices.some((notice) => notice.runId === event.runId && notice.kind === event.kind)) {
-              s.guardrailsByConv[event.conversationId] = [...notices.slice(-4), { runId: event.runId, kind: event.kind }]
+              s.guardrailsByConv[event.conversationId] = [
+                ...notices.slice(-4),
+                { runId: event.runId, kind: event.kind, detail: event.detail },
+              ]
             }
             return
           }
@@ -1577,4 +1601,18 @@ export const useConversationUsageTotal = (conversationId: string | null): Conver
       result.inputTokens + result.outputTokens + result.cacheCreationTokens + result.cacheReadTokens
     return result
   }, [conversationId, runs, usageVersion, agents])
+}
+
+export const useBotList = (): BotRecord[] => {
+  const map = useAppStore((s) => s.bots)
+  return useMemo(
+    () =>
+      Object.values(map).sort((a, b) => {
+        const aArch = a.state === 'archived' ? 1 : 0
+        const bArch = b.state === 'archived' ? 1 : 0
+        if (aArch !== bArch) return aArch - bArch
+        return b.updatedAt - a.updatedAt
+      }),
+    [map],
+  )
 }

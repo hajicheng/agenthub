@@ -76,7 +76,11 @@ async def edit_queue(conv_id: str, run_id: str, item_id: str, body: QueuePatch) 
 
 @router.post("/runs/{run_id}/resume")
 async def resume_run(conv_id: str, run_id: str) -> dict:
-    if not agent_runner.resume(conv_id, run_id):
+    try:
+        resumed = agent_runner.resume(conv_id, run_id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if not resumed:
         raise HTTPException(409, "Run or queue cannot be resumed")
     return {"ok": True}
 

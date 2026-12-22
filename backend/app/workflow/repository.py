@@ -130,6 +130,10 @@ def delete_workflow(workflow_id: str) -> None:
         if db.execute('''SELECT 1 FROM workflow_runs WHERE workflow_id=? AND status IN
                       ('queued','running','paused','waiting_approval')''', (workflow_id,)).fetchone():
             raise Conflict('Stop active runs before deleting this workflow')
+        db.execute(
+            "DELETE FROM bot_memory_grants WHERE scope_kind = 'workflow_node' AND scope_id = ?",
+            (workflow_id,),
+        )
         if not db.execute('DELETE FROM workflows WHERE id=?', (workflow_id,)).rowcount:
             raise LookupError('Workflow not found')
 
@@ -179,8 +183,21 @@ def update_canvas(workflow_id: str, revision: int, ops: list[CanvasOp]) -> dict:
         edges = {edge['id']: edge for edge in workflow['edges']}
         for op in ops:
             if op.kind == 'node.upsert' and op.node and op.node.id == op.id:
-                nodes[op.id] = op.node.model_dump(mode='json', exclude_none=True)
+                prev = nodes.get(op.id)
+                nxt = op.node.model_dump(mode='json', exclude_none=True)
+                if prev:
+                    prev_data = prev.get('data') or {}
+                    nxt_data = nxt.get('data') or {}
+                    if prev_data.get('kind') == 'bot' and (
+                        nxt_data.get('kind') != 'bot' or prev_data.get('botId') != nxt_data.get('botId')
+                    ):
+                        from app.services.bot_service import revoke_workflow_node_grants
+                        revoke_workflow_node_grants(db, workflow_id, op.id)
+                nodes[op.id] = nxt
             elif op.kind == 'node.delete':
+                if (nodes.get(op.id) or {}).get('data', {}).get('kind') == 'bot':
+                    from app.services.bot_service import revoke_workflow_node_grants
+                    revoke_workflow_node_grants(db, workflow_id, op.id)
                 nodes.pop(op.id, None)
                 edges = {key: edge for key, edge in edges.items() if op.id not in (edge['source'], edge['target'])}
             elif op.kind == 'edge.upsert' and op.edge and op.edge.id == op.id:

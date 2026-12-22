@@ -53,6 +53,64 @@ export interface BotProfile {
   purpose: string
 }
 
+export type BotState = 'pending' | 'active' | 'archived' | 'corrupted'
+export type BotSourceKind = 'agent' | 'workflow'
+
+export interface BotChatSummary {
+  conversationId: string
+  title: string
+  isPrimary: boolean
+  archived: boolean
+  workspaceMode: 'sandbox' | 'local'
+  workspaceBoundPath: string | null
+  createdAt: number
+  updatedAt: number
+}
+
+export interface BotMemoryGrant {
+  botId: string
+  scopeKind: 'group_chat' | 'workflow_node'
+  scopeId: string
+  nodeId: string
+  scopeLabel?: string
+  createdAt: number
+  updatedAt: number
+}
+
+export interface BotImpactRef {
+  id: string
+  name: string
+  nodeIds?: string[]
+}
+
+export interface BotImpactSummary {
+  groups: BotImpactRef[]
+  workflows: BotImpactRef[]
+}
+
+export interface BotRecord {
+  id: string
+  name: string
+  avatar: string
+  purpose: string
+  sourceKind: BotSourceKind
+  agentId: string | null
+  workflowId: string | null
+  modelId: string | null
+  reasoningEffort: string | null
+  memoryEnabled: boolean
+  revision: number
+  soulHash: string
+  memoryHash: string
+  state: BotState
+  primaryConversationId: string | null
+  chats: BotChatSummary[]
+  impacts?: BotImpactSummary
+  memoryGrants?: BotMemoryGrant[]
+  createdAt: number
+  updatedAt: number
+}
+
 export interface BotMember extends Partial<BotProfile> {
   id: string
   name: string
@@ -60,6 +118,9 @@ export interface BotMember extends Partial<BotProfile> {
   workflowId?: string | null
   modelId?: string
   reasoningEffort?: string
+  state?: BotState
+  missing?: boolean
+  memoryGranted?: boolean
 }
 
 export interface BotGroup {
@@ -70,6 +131,8 @@ export interface BotGroup {
 export interface ConversationRow {
   botGroup?: BotGroup | null
   isBot?: boolean
+  botId?: string | null
+  isPrimaryBotChat?: boolean
   botProfile?: BotProfile | null
   id: string
   title: string

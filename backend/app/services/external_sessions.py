@@ -99,6 +99,8 @@ class ExternalSessionManager:
             raise ValueError("Unsafe provider workspace")
         options = {"options": inp.provider_options, "model": inp.model_id,
                    "account": inherited_account_identity(instance)}
+        if inp.bot_context:
+            options["bot"] = inp.bot_context
         env = None
         if instance.driverKind == "claude-code-cli":
             # Hash the same settings snapshot used to launch the bridge, even on cache hits.
@@ -142,7 +144,7 @@ class ExternalSessionManager:
             saved = json.loads(row[1]) if row else {}
             state = saved.get("_handoff", {"cursor": saved.get("_lastPeerId")})
             session = ExternalSession(instance_id, instance, identity, row[0] if row else None, client, state)
-            if inp.session_scope_key == "conversation" and not inp.run_id.startswith("control_"):
+            if (inp.session_scope_key == "conversation" or inp.session_scope_key.startswith("bot:")) and not inp.run_id.startswith("control_"):
                 session.save_history = lambda data: self._save_history(inp, session, data)
                 if session.native_thread:
                     window = min(state.get("window", 128000), state.get("threshold", float("inf")))
@@ -154,7 +156,11 @@ class ExternalSessionManager:
                         except HandoffBudgetError:
                             replace = True
                     if replace:
-                        prepare_history(inp, False, state)
+                        try:
+                            prepare_history(inp, False, state)
+                        except HandoffBudgetError:
+                            # Align with history_prompt(): allow thread rebuild and omit history cleanly when budget is tight.
+                            pass
                         session.replaced_thread, session.native_thread = session.native_thread, None
             yield session
             reusable = not (instance.driverKind in (*ACP_KINDS, "opencode", "pi") or abort.is_set() or scope.cancelled.is_set()
@@ -201,6 +207,8 @@ class ExternalSessionManager:
             session.history_state = {k: v for k, v in session.history_state.items() if k in ("window", "threshold")}
         session.native_thread = thread
         options = {**inp.provider_options, "_handoff": session.history_state}
+        if inp.bot_context:
+            options["_botDelivery"] = inp.bot_context
         with db_tx() as db:
             db.execute("""UPDATE provider_sessions SET status='invalidated' WHERE conversation_id=?
                        AND agent_id=? AND provider_instance_id<>? AND session_scope_key=?""",

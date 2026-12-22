@@ -18,6 +18,7 @@ from app.routers import (
     background_tasks,
     artifacts,
     attachments,
+    bots,
     conversations,
     deployments,
     fs,
@@ -75,6 +76,7 @@ app.add_middleware(
 app.include_router(ws.router)
 app.include_router(workflows.router)
 app.include_router(agents.router)
+app.include_router(bots.router)
 app.include_router(conversations.router)
 app.include_router(messages.router)
 app.include_router(artifacts.router)

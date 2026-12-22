@@ -61,6 +61,10 @@ def get_skills_root() -> Path:
     return get_data_dir() / "skills"
 
 
+def get_bots_root() -> Path:
+    return get_data_dir() / "bots"
+
+
 PIN_LIMIT_PER_CONVERSATION = 5
 DEFAULT_COMPANION_PORT = 3001
 APP_VERSION = "0.1.0"

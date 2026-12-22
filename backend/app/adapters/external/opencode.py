@@ -22,6 +22,7 @@ from app.adapters.external.rpc import RpcError
 from app.adapters.runtime_context import with_current_time
 from app.adapters.external.history import history_prompt
 from app.adapters.types import AdapterInput
+from app.runner.model_loop import assert_bot_access
 from app.config import get_data_dir
 from app.observability import redact_diagnostic
 from app.services.env_policy import is_blocked_env_name
@@ -575,6 +576,12 @@ async def stream_opencode(inp: AdapterInput, abort: asyncio.Event, event: Callab
         sse_task.cancel()
         await asyncio.gather(sse_task, return_exceptions=True)
         raise RpcError(client.diagnostic(f"OpenCode SSE connection failed: {sse_error[0]}", include_stderr=True))
+    try:
+        assert_bot_access(inp)
+    except BaseException:
+        sse_task.cancel()
+        await asyncio.gather(sse_task, return_exceptions=True)
+        raise
     await client.prompt_async(
         thread,
         prompt_parts,
