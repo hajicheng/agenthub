@@ -1,6 +1,6 @@
 # AgentHub 并行 Worktree 隔离与 Agent 双向交互开发文档
 
-> **文档目的**：在已完成 [INTER_AGENT_OUTPUT_DEV_DOC.md](./INTER_AGENT_OUTPUT_DEV_DOC.md)（Phase 1~4：受控读取、事件等待、异步并行委派与合并唤醒、结构化输出）的基础上，补齐多 Agent 实战协作中最关键的两大能力：
+> **文档目的**：在已完成 [28-inter-agent-output.md](./28-inter-agent-output.md)（Phase 1~4：受控读取、事件等待、异步并行委派与合并唤醒、结构化输出）的基础上，补齐多 Agent 实战协作中最关键的两大能力：
 > 1. **模块一：并行子 Agent 的 Git Worktree 隔离**（解决多子 Agent 并行写代码/跑测试互相覆盖冲突的问题）；
 > 2. **模块二：Agent 间双向交互**（支持对已完成/运行中的子任务或平级 Agent 追问与发消息；支持子 Agent 提问向父 Agent 唤醒与代答）。
 

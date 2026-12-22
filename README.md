@@ -324,7 +324,7 @@ The central contract is `StreamEvent`. Adapter output, tool activity, artifact c
 Key docs:
 
 - [CLAUDE.md](./CLAUDE.md): project rules for AI collaborators
-- [OVERVIEW.md](./OVERVIEW.md): codebase map and current implementation status
+- [OVERVIEW.md](./docs/OVERVIEW.md): codebase map and current implementation status
 - [openspec/project.md](./openspec/project.md): OpenSpec capability index
 - [specs/](./specs): detailed numbered specs
 

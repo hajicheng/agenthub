@@ -4,7 +4,7 @@
 >
 > 本文档与 `openspec/`、`specs/` 配套：CLAUDE.md 定**规则**（怎么做、不做什么），`openspec/specs/` 定 OpenSpec 能力契约，`specs/` 保留编号版详细规格。
 >
-> **新会话快速上手**：想在不通读代码的前提下建立项目全貌（已实现功能 + 代码地图 + 当前进度），先读根目录 `OVERVIEW.md` —— 它定**地图**（做了什么 / 代码在哪），本文档定**规则**。
+> **新会话快速上手**：想在不通读代码的前提下建立项目全貌（已实现功能 + 代码地图 + 当前进度），先读[项目概览](./docs/OVERVIEW.md) —— 它定**地图**（做了什么 / 代码在哪），本文档定**规则**。
 
 ---
 
@@ -100,9 +100,9 @@ message.parts = [
 
 普通群聊默认由 Orchestrator 直接回复。Spec 27 允许用户显式 `@Agent` 单轮直连。Orchestrator 通过 `AgentRunner` 和主 Agent 专用的 `delegate_task` 工具逐项审批，默认同步，显式 `mode=async` 支持并行。**不要**为它写独立服务路径。
 
-FastAPI 后端由 `backend/app/runner/orchestration_graph.py` 定义委派工作流。同步结果回到主 Agent 工具循环，异步完成后通过 `delegated_tasks` 和队列合并唤醒。主 Agent 可用 send_to_agent 追问子任务或联系同伴，用 list_pending_requests 和 respond_pending_request 查看并代答子任务问题。权限审批仅限用户。主 Agent 用 `task_status`、`task_cancel` 管理委派。内置和本地 MCP 工具 `list_agent_runs`、`read_agent_output`、`wait_agent_run` 提供受控读取与等待，`submit_output` 提交经 Schema 校验的 JSON。详见 Spec 06、07 与 `INTER_AGENT_OUTPUT_DEV_DOC.md`。
+FastAPI 后端由 `backend/app/runner/orchestration_graph.py` 定义委派工作流。同步结果回到主 Agent 工具循环，异步完成后通过 `delegated_tasks` 和队列合并唤醒。主 Agent 可用 send_to_agent 追问子任务或联系同伴，用 list_pending_requests 和 respond_pending_request 查看并代答子任务问题。权限审批仅限用户。主 Agent 用 `task_status`、`task_cancel` 管理委派。内置和本地 MCP 工具 `list_agent_runs`、`read_agent_output`、`wait_agent_run` 提供受控读取与等待，`submit_output` 提交经 Schema 校验的 JSON。详见 Spec 06、07 与 [28-inter-agent-output.md](./specs/28-inter-agent-output.md)。
 
-可在「设置 → 上下文压缩」指定独立模型、触发阈值、摘要上限及失败降级。压缩使用全局密钥。普通聊天按会话增量压缩较早的公开消息，共享带发言者和来源 ID 的摘要并保留最近原文。`search_chat_history` 只检索当前会话，支持按消息 ID 核对前后文。自定义 Agent 在普通聊天中默认内置此工具，委派和工作流隔离。详见 Spec 13、16 与 `LONG_CONTEXT_DEV_DOC.md`。
+可在「设置 → 上下文压缩」指定独立模型、触发阈值、摘要上限及失败降级。压缩使用全局密钥。普通聊天按会话增量压缩较早的公开消息，共享带发言者和来源 ID 的摘要并保留最近原文。`search_chat_history` 只检索当前会话，支持按消息 ID 核对前后文。自定义 Agent 在普通聊天中默认内置此工具，委派和工作流隔离。详见 Spec 13、16 与 [32-long-context.md](./specs/32-long-context.md)。
 
 委派可显式指定 `isolation="worktree"`，复用 `backend/app/services/worktree_service.py`。主 Agent 通过 `read_agent_output(view="diff")` 查看改动，通过 `worktree_cleanup` 回收目录并保留分支。详见 Spec 07、08。
 
@@ -326,6 +326,11 @@ Codex adapter 额外约束：运行时 `CODEX_HOME` / `CODEX_SQLITE_HOME` 始终
 - `24-workflow-orchestration.md` — 全局事件 WebSocket 传输与 Workflow 画布编排设计。
 - `26-conversation-default-workflow-dispatch.md` — 绑定会话默认按编排发送，支持临时切回普通对话、附件与引用透传、运行防重及停止。
 - `27-conversation-at-mention.md` — 会话内 `@Agent` 单轮直连，首个有效提及优先于默认编排和主 Agent，后续消息恢复原模式。
+- [28-inter-agent-output.md](./specs/28-inter-agent-output.md) — 跨 Agent 输出获取与协作
+- [29-parallel-worktree-and-interaction.md](./specs/29-parallel-worktree-and-interaction.md) — 并行 Worktree 隔离与 Agent 双向交互
+- [30-chat-ui-and-multimodal.md](./specs/30-chat-ui-and-multimodal.md) — 对话 UI 重构与图片多模态全链路
+- [31-shared-chat-history.md](./specs/31-shared-chat-history.md) — 同一会话中跨 Agent 的历史交接
+- [32-long-context.md](./specs/32-long-context.md) — 长对话的共享摘要、最近原文与检索
 
 ### `skills/`（可复用开发任务模板）
 
@@ -340,6 +345,7 @@ Codex adapter 额外约束：运行时 `CODEX_HOME` / `CODEX_SQLITE_HOME` 始终
 
 ## 9. 文档维护
 
+- 专题开发文档统一放在 [specs/](./specs/)，优先更新已有规格，独立专题按现有编号顺延并更新 §8 索引。项目概览放在 [docs/OVERVIEW.md](./docs/OVERVIEW.md)。
 - specs 与代码冲突时，**以 spec 为准**，先改代码或改 spec（选你认为对的，但要写明）
 - 修改架构原则（§3）或安全约束（§5）必须经过讨论，不可单方面提交
 - 本文档与 specs 不堆砌历史决策记录，过时内容直接删除（git log 是历史的归宿）

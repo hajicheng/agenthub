@@ -324,7 +324,7 @@ L1 Persistence
 关键文档：
 
 - [CLAUDE.md](./CLAUDE.md)：给 AI 协作者的项目规则
-- [OVERVIEW.md](./OVERVIEW.md)：代码地图与当前实现状态
+- [OVERVIEW.md](./docs/OVERVIEW.md)：代码地图与当前实现状态
 - [openspec/project.md](./openspec/project.md)：OpenSpec 能力索引
 - [specs/](./specs)：编号版详细规格
 

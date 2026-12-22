@@ -347,7 +347,7 @@ interface SearchState {
 `runSearch` 内部判定策略（顺序）：
 1. 如果 `query.trim().length < 2` → 清空 hits，不发请求
 2. 用 `Array.from(q).length` 计算码点数。少于 3 个码点时带 `fallback=like`，否则使用 FTS5。短词路径用 `instr` 匹配 text part，避免命中内部推理和工具参数。
-3. Agent 的 `search_chat_history` 复用该索引，限当前会话公开且已完成的消息。关键词按字面查询，支持任意或全部匹配。按消息 ID 查询可读取相邻消息并用 `textOffset` 分页，详见 `LONG_CONTEXT_DEV_DOC.md`。
+3. Agent 的 `search_chat_history` 复用该索引，限当前会话公开且已完成的消息。关键词按字面查询，支持任意或全部匹配。按消息 ID 查询可读取相邻消息并用 `textOffset` 分页，详见 [32-long-context.md](./32-long-context.md)。
 
 `jumpToHit` 内部：
 - `closeSearch()`
