@@ -15,7 +15,7 @@ export function ScrollToEndButton({
   if (!visible) return null
 
   return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-[calc(var(--composer-inset,0px)+10px)] z-20 flex justify-center">
+    <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center">
       <button
         type="button"
         onClick={onClick}

@@ -218,26 +218,42 @@ function MessageListImpl({
 
   useLayoutEffect(() => {
     const lane = laneRef.current
-    if (!lane) return
-    const resize = new ResizeObserver(() => scheduleScrollToBottom())
+    const viewport = viewportRef.current
+    if (!lane || !viewport) return
+    const resize = new ResizeObserver((entries) => {
+      if (entries.some((entry) => entry.target === viewport)) {
+        if (stickToBottomRef.current) {
+          viewport.scrollTop = viewport.scrollHeight
+          return
+        }
+        const near = isNearBottom(viewport)
+        stickToBottomRef.current = near
+        setScrollButtonConvId(
+          !near && viewport.scrollHeight > viewport.clientHeight + STICKY_BOTTOM_THRESHOLD_PX ? conversationId : null,
+        )
+        return
+      }
+      scheduleScrollToBottom()
+    })
     resize.observe(lane, { box: 'border-box' })
+    resize.observe(viewport, { box: 'border-box' })
     return () => resize.disconnect()
-  }, [hasMessages, scheduleScrollToBottom])
+  }, [conversationId, hasMessages, scheduleScrollToBottom])
 
   if (messages.length === 0) {
     if (hideEmptyPlaceholder) return null
     return (
-      <div className="flex min-h-0 flex-1 items-center justify-center p-8 pb-[calc(var(--composer-inset,0px)+2rem)] text-sm text-muted-foreground">
+      <div className="flex min-h-0 flex-1 items-center justify-center p-8 text-sm text-muted-foreground">
         还没有消息，发一条试试。
       </div>
     )
   }
 
   return (
-    <>
+    <div className="relative z-0 flex min-h-0 flex-1 flex-col">
       <TimelineMinimap conversationId={conversationId} messages={messages} viewportRef={viewportRef} />
       <ScrollArea className="topbar-scroll-fade min-h-0 flex-1" viewportRef={viewportRef}>
-        <div ref={laneRef} className="chat-content-lane pt-6 pb-[calc(var(--composer-inset,0px)+16px)]">
+        <div ref={laneRef} className="chat-content-lane pt-6 pb-6">
           {messages.map((m, i) => (
             <MessageItem
               key={m.id}
@@ -255,7 +271,7 @@ function MessageListImpl({
         streaming={isStreamingAny}
         onClick={scrollToEndSmooth}
       />
-    </>
+    </div>
   )
 }
 

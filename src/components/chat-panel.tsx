@@ -431,8 +431,8 @@ export function ChatPanel() {
                 ref={composerStack}
                 data-composer-stack
                 className={cn(
-                  'chat-content-lane z-10',
-                  isConfirmedEmpty ? 'relative w-full' : 'absolute inset-x-0 bottom-0 pb-3',
+                  'chat-content-lane relative z-20 shrink-0',
+                  isConfirmedEmpty ? 'w-full' : 'mt-auto pt-1 pb-3',
                 )}
               >
                 <MessageInput

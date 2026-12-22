@@ -71,15 +71,24 @@
     backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
   }
 }
-/* Keep the fade off the scrolling layer. A composited mask can black out
+/* Keep top/bottom fades off the scrolling layer. A composited mask can black out
    the entire message viewport on Windows Electron. */
+.topbar-scroll-fade::before,
 .topbar-scroll-fade::after {
   content: "";
   position: absolute;
-  inset: 0 0 auto;
-  height: 20px;
   pointer-events: none;
+  z-index: 1;
+}
+.topbar-scroll-fade::after {
+  inset: 0 0.625rem auto 0;
+  height: 20px;
   background: linear-gradient(var(--background), transparent);
+}
+.topbar-scroll-fade::before {
+  inset: auto 0.625rem 0 0;
+  height: 20px;
+  background: linear-gradient(transparent, var(--background));
 }
 :where(svg.lucide[stroke-width="2"]) { stroke-width: 1.75; }
 .accordion-expand { display: grid; grid-template-rows: 0fr; }
