@@ -17,4 +17,4 @@ Workflow authors need to run Agent graphs without placeholder nodes, configure e
 
 ## Impact
 
-Touches FastAPI workflow execution, external providers, settings and conversation endpoints, workflow snapshots, SQLite bootstrap, and provider bridge workers. The canvas and new-conversation interaction are later phases of [Spec 25](../../../specs/25-agent-first-workflow-canvas.md).
+Touches FastAPI workflow execution, external providers, settings and conversation endpoints, workflow snapshots, SQLite bootstrap, and provider bridge workers. The canvas and new-conversation interaction are later phases of [Spec 25](../../../docs/architecture/25-agent-first-workflow-canvas.md).

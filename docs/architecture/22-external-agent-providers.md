@@ -458,7 +458,7 @@ CREATE INDEX IF NOT EXISTS idx_provider_sessions_conv ON provider_sessions(conve
 2. **Claude Code 既有 Adapter 定位（方案 A）**：保留现有 `claude-code`（纯 Python Anthropic Messages API），新增 `claude-code-cli` 作为外部 Claude Code CLI Provider，两者共存互不破坏现有配置。
 3. **Provider 本机登录态默认值**：新建实例默认 `homeMode = 'inherit_user'`（开箱复用本机已登录 CLI 凭据；Codex 仅通过 shadow 目录复制 `auth.json`，继续隔离 `config.toml` 与会话），同时支持在实例设置里切换 `isolated`（或在填写实例级 `apiKey` 时自动隔离凭据）用于多账号与独立 Key 场景。
 4. **Sandbox 模式下的外部 CLI 限制**：`sandbox` 模式下外部 CLI 自身工具无法强制执行 AgentHub 100MB/1000 文件配额，系统自动开启外部 Provider 原生 workspace 限制策略，**不在 UI 中额外展示提示**。
-5. **分阶段交付节奏**：按 [tasks.md](../openspec/changes/add-external-agent-providers/tasks.md) 的 4 个 Phase 推进：
+5. **分阶段交付节奏**：按 [tasks.md](../../openspec/changes/add-external-agent-providers/tasks.md) 的 4 个 Phase 推进：
    - **Phase 1**：L1/L3 基础骨架（`provider_instances` / `provider_sessions` / `ExternalSessionManager` / `AgentHubLocalMcpServer`）+ **Codex** + **Claude Code CLI**；
    - **Phase 2**：共享 **ACP 引擎** + **Antigravity** + **Fx** + **Kiro** + **ACP Registry**；
    - **Phase 3**：**OpenCode** + **Pi** + **Cursor** + **Muse**；

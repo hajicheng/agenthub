@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines the planned Capacitor companion app and remote approval surface. Detailed planning lives in `specs/14-mobile-remote.md`.
+Defines the planned Capacitor companion app and remote approval surface. Detailed planning lives in [14-mobile-remote.md](../../../docs/architecture/14-mobile-remote.md).
 
 ## Requirements
 

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines cross-platform shell, path, sandbox, and process safety rules. Detailed platform notes live in `specs/11-platform.md`.
+Defines cross-platform shell, path, sandbox, and process safety rules. Detailed platform notes live in [11-platform.md](../../../docs/architecture/11-platform.md).
 
 ## Requirements
 
@@ -53,11 +53,15 @@ SDK child process environments MUST preserve required values such as PATH and HO
 
 ### Requirement: AgentHub shell processes SHALL scrub inherited credentials
 
+The environment policy SHALL strip credential variables before launching commands in both local and sandbox workspaces.
+
 #### Scenario: A command starts in either workspace mode
 - **WHEN** AgentHub builds the child environment
 - **THEN** it removes credential names case-insensitively according to Spec 11 and preserves ordinary shell settings.
 
 ### Requirement: Workspace file operations SHALL enforce resolved boundaries and atomic replacement
+
+Workspace access MUST validate resolved paths and serialize atomic file replacements within the applicable quota.
 
 #### Scenario: A path traverses a link
 - **WHEN** a file tool, approval preview, API or workspace deployment resolves a path
@@ -73,6 +77,8 @@ SDK child process environments MUST preserve required values such as PATH and HO
 - **THEN** it accepts only regular files and bounds the read to the configured limit plus one byte.
 
 ### Requirement: Sandbox shell commands SHALL reject recognized path escape patterns
+
+Sandbox enforcement MUST check for path escapes before approval and again before execution.
 
 #### Scenario: A sandbox command matches a Spec 11 escape pattern
 - **WHEN** approval is evaluated or the command reaches the execution handler

@@ -5,7 +5,7 @@
  * - estimate(systemPrompt) - estimate(currentUser) - safetyMargin。UI 的 ContextUsageIndicator
  * 用同一份表展示「上下文 X / Y」。
  *
- * 详见 specs/13-conversation-context.md「Token 预算」节。
+ * 详见 docs/architecture/13-conversation-context.md「Token 预算」节。
  *
  * 维护说明：模型常变（厂商上下文窗常扩），表里都是相对保守的下限。新模型 id 走 provider fallback，
  * 没在表里也跑得起来，只是预算保守一点。要更准就把 id 加进 KNOWN_MODELS。

@@ -28,4 +28,4 @@ Creating a useful agent currently requires users to understand model/provider fi
 - New UI component for the conversational creation wizard and draft confirmation step.
 - New API/service boundary for generating an agent configuration draft from user intent, with zod validation and deterministic post-processing.
 - `src/server/agent-service.ts` and `/api/agents` remain the final persistence path.
-- `openspec/specs/agent-builder/spec.md` and `specs/10-agent-builder.md` need updated creation-flow documentation.
+- `openspec/specs/agent-builder/spec.md` and `docs/architecture/10-agent-builder.md` need updated creation-flow documentation.

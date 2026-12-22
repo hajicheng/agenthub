@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines AgentHub's durable entities and ownership boundaries. Detailed field notes live in `specs/01-core-entities.md`.
+Defines AgentHub's durable entities and ownership boundaries. Detailed field notes live in [01-core-entities.md](../../../docs/architecture/01-core-entities.md).
 
 ## Requirements
 

@@ -1,4 +1,4 @@
-- [x] 1. 新增 eval-harness 能力规格，更新 orchestrator 规格与 `specs/06-orchestrator-flow.md` 说明证据门开关。
+- [x] 1. 新增 eval-harness 能力规格，更新 orchestrator 规格与 `docs/architecture/06-orchestrator-flow.md` 说明证据门开关。
 - [x] 2. `agent-runner.ts` 读取 `AGENTHUB_EVAL_EVIDENCE_GATES`，关闭时跳过 requiredCommands 与证据评估；补单测。
 - [x] 3. 编写 fixture 格式与 `--check-fixtures` 模式。
 - [x] 4. 编写 8–10 个任务（4 个类别），全部通过 `--check-fixtures`。

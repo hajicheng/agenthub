@@ -25,7 +25,7 @@ AgentHub 已在 L3 实现路径边界校验（`workspace_utils.py`）、双平�
 2. **统一 `realpath` Symlink 防护**：升级 `workspace_utils.py` 路径边界解析，确保 `fs_read`、`fs_write`、`fs_list`、`deploy_workspace`、`routers/fs.py` 与 `hitl_approval.py` 全部防符号链接逃逸。
 3. **原子写入 + 路径级并发锁 + 常规文件校验**：升级 `fs_service.py`，写盘加按路径的轻量级 `WeakValueDictionary` 锁并走临时文件 `os.replace` 原子替换；读盘前置 `S_ISREG` 检查防 FIFO 挂死。
 4. **`sandbox` 模式 Bash 路径逃逸拦截**：在 `security.py` 新增 `find_sandbox_escape_pattern()`，仅对 `workspace.mode == "sandbox"` 生效，接入 `_bash_handler` 与 `hitl_approval.baseline`。
-5. **Spec 同步与自动化测试**：同步更新 `openspec/specs/platform-security/spec.md` 与 `specs/11-platform.md`，并补齐 `pytest` 单元测试。
+5. **Spec 同步与自动化测试**：同步更新 `openspec/specs/platform-security/spec.md` 与 `docs/architecture/11-platform.md`，并补齐 `pytest` 单元测试。
 
 ### 2.2 非目标（明确不做）
 
@@ -202,7 +202,7 @@ env = build_sandbox_env()
 | **修改** | `backend/app/tools/registry.py` | `_bash_handler` 接入 `sandbox` 模式路径逃逸拦截 |
 | **修改** | `backend/app/services/hitl_approval.py` | `baseline` 接入 `sandbox` 模式路径逃逸拦截 |
 | **同步 Spec** | `openspec/specs/platform-security/spec.md` | 补充环境变量脱敏、symlink 防护、原子写、`sandbox` Bash 边界要求 |
-| **同步 Spec** | `specs/11-platform.md` | 同步环境变量脱敏名单与 `sandbox` 路径逃逸规则表 |
+| **同步 Spec** | `docs/architecture/11-platform.md` | 同步环境变量脱敏名单与 `sandbox` 路径逃逸规则表 |
 | **新增测试** | `backend/tests/test_local_sandbox_hardening.py` | 覆盖全部 3 个子项与回归边界 |
 
 ---
@@ -240,7 +240,7 @@ env = build_sandbox_env()
 遵循 `CLAUDE.md §7.2`（一个 commit 一件事，spec 与代码分离）：
 
 1. `spec(platform-security): document P0 local sandbox hardening contracts`
-   - 更新 `openspec/specs/platform-security/spec.md` 与 `specs/11-platform.md`
+   - 更新 `openspec/specs/platform-security/spec.md` 与 `docs/architecture/11-platform.md`
 2. `feat(security): scrub secret env vars from bash subprocesses`
    - 新增 `env_policy.py`，接入 `command_scope.py` + 单测
 3. `feat(workspace): enforce realpath symlink checks, atomic writes and file locks`

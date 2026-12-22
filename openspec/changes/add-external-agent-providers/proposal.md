@@ -1,6 +1,6 @@
 # Proposal
 
-> Detailed numbered spec: `specs/22-external-agent-providers.md`.
+> Detailed numbered spec: `docs/architecture/22-external-agent-providers.md`.
 
 ## Why
 
@@ -40,4 +40,4 @@ Referencing `D:\project\t3code`, which supports all 10 built-in provider drivers
 
 ## Impact
 
-Affects FastAPI L1/L2/L3 (`backend/app/db/`, `backend/app/adapters/external/`, `backend/app/services/`, `backend/app/routers/`), adds a lightweight Node.js SDK bridge (`scripts/provider-bridge/`), and extends shared `StreamEvent` / entity types (`src/shared/types.ts`). Frontend UI design is intentionally deferred and will be specified separately. All `CLAUDE.md §6.2` architecture and dependency decisions have been confirmed in `specs/22-external-agent-providers.md §11`.
+Affects FastAPI L1/L2/L3 (`backend/app/db/`, `backend/app/adapters/external/`, `backend/app/services/`, `backend/app/routers/`), adds a lightweight Node.js SDK bridge (`scripts/provider-bridge/`), and extends shared `StreamEvent` / entity types (`src/shared/types.ts`). Frontend UI design is intentionally deferred and will be specified separately. All `CLAUDE.md §6.2` architecture and dependency decisions have been confirmed in `docs/architecture/22-external-agent-providers.md §11`.

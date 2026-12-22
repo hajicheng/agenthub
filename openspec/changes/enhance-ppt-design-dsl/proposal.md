@@ -27,5 +27,5 @@ The current PPT artifact is a narrow `slides` JSON model that can produce orderl
 - `src/server/artifact-content.ts`: normalize legacy and enhanced PPT input into a canonical content model.
 - `src/components/artifact-preview-panel.tsx`: render enhanced PPT slides, expose JSON editing, and surface export mode affordances.
 - `src/server/ppt-export.ts` and `src/app/api/artifacts/[id]/export/route.ts`: support richer editable PPTX generation and a visual-priority export path.
-- `specs/04-artifacts.md` and `openspec/specs/artifacts/spec.md`: document the enhanced PPT contract and export behavior.
+- `docs/architecture/04-artifacts.md` and `openspec/specs/artifacts/spec.md`: document the enhanced PPT contract and export behavior.
 - Dependencies may be needed for HTML-to-image rendering if the visual-priority path is implemented server-side.

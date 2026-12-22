@@ -1,7 +1,7 @@
 # Skill：新增一种 MessagePart 类型
 
 > **目的**:让消息能渲染一种新的内容块(如 `deploy_status` 部署状态卡)。
-> **契约文档**:`specs/03-message-parts.md`(+ 涉及流式时 `specs/02-stream-events.md`)。
+> **[正式契约](../openspec/specs/message-parts/spec.md)**，设计参考 `docs/architecture/03-message-parts.md`(+ 涉及流式时 `docs/architecture/02-stream-events.md`)。
 > *行号基线:commit `b60c4f8`。对不上时按符号名搜索。*
 
 ---
@@ -16,7 +16,7 @@
 
 ## 前置阅读
 
-1. `specs/03-message-parts.md` —— 8 种现有 part 详解 + 设计原则。
+1. `docs/architecture/03-message-parts.md` —— 8 种现有 part 详解 + 设计原则。
 2. `src/shared/types.ts` —— `MessagePart` 联合(`:7-27`)、`PartDelta`(`:30-33`)、`StreamEvent`(`:161-191`)。
 3. `src/components/message-parts.tsx` —— 渲染分发(`PartRenderer`)。
 
@@ -95,7 +95,7 @@ case 'deploy_status':
 
 ### 7. 同步 spec
 
-`specs/03-message-parts.md`:类型定义(`:20-32`)、加一节详解、渲染分发表(`:178-187`)、新增步骤(`:222-233`)。若你加了新 StreamEvent 变体或 PartDelta,**还要**改 `specs/02-stream-events.md`(事件全集 `:18-101`)。
+`docs/architecture/03-message-parts.md`:类型定义(`:20-32`)、加一节详解、渲染分发表(`:178-187`)、新增步骤(`:222-233`)。若你加了新 StreamEvent 变体或 PartDelta,**还要**改 `docs/architecture/02-stream-events.md`(事件全集 `:18-101`)。
 
 ---
 
@@ -124,5 +124,5 @@ case 'deploy_status':
 - [ ] 三处「静默漏改」点都过了一遍(渲染 / delta / history)
 - [ ] 确认是否真需要新 `PartDelta` / 新 StreamEvent 变体(默认都不需要)
 - [ ] producer emit 的 part 形状与联合定义一致,`partIndex` 不冲突
-- [ ] `specs/03` 已同步;动了事件/delta 的同步了 `specs/02`
+- [ ] `openspec/specs/message-parts/spec.md` 与 `docs/architecture/03` 已同步;动了事件/delta 的同步了 `docs/architecture/02`
 - [ ] 没破坏现有事件契约

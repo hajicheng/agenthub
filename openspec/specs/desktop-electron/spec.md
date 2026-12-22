@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines desktop packaging, runtime paths, and Electron-specific constraints. Detailed desktop notes live in `specs/12-desktop-electron.md`.
+Defines desktop packaging, runtime paths, and Electron-specific constraints. Detailed desktop notes live in [12-desktop-electron.md](../../../docs/architecture/12-desktop-electron.md).
 
 ## Requirements
 

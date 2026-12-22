@@ -1,6 +1,6 @@
 /**
  * 共享类型 — 前后端都引用此文件。
- * 与 specs/01-core-entities.md, specs/02-stream-events.md, specs/03-message-parts.md 对应。
+ * 与 docs/architecture/01-core-entities.md, docs/architecture/02-stream-events.md, docs/architecture/03-message-parts.md 对应。
  */
 
 // ─── MessagePart 联合类型 ─────────────────────────────────
@@ -437,7 +437,7 @@ export type DispatchTaskEndStatus = Exclude<DispatchTaskStatus, 'pending' | 'run
 // ─── Agent 写文件审批 ─────────────────────────────────────
 /**
  * Agent 调 fs_write 在 review 模式下产出的「待审批」记录。后端持有 promise，
- * 前端展示 diff 让用户决定 approve / reject。详见 specs/07-tools.md fs_write 一节。
+ * 前端展示 diff 让用户决定 approve / reject。详见 docs/architecture/07-tools.md fs_write 一节。
  */
 export interface PendingWrite {
   id: string                  // pwr_<nanoid>

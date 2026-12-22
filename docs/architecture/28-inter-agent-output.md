@@ -397,7 +397,7 @@ CREATE INDEX IF NOT EXISTS idx_delegated_tasks_child ON delegated_tasks(child_ru
 | `backend/app/runner/orchestration_graph.py` | Phase 3 | `delegate_task` 支持 `sync` / `async` 双模式 |
 | `backend/app/runner/agent_runner.py` | Phase 3~4 | 子 Run 终态合并唤醒回调、Prompt 协作规范注入、`outputSchema` 注入 |
 | `backend/app/workflow/node_executors.py` | Phase 4 | 复用到公共 JSON Schema 校验服务，支持 `submit_output` |
-| `specs/01-core-entities.md` & `specs/02` | Phase 3~4 | 同步新增实体字段与 `run.output_submitted` 等事件契约 |
+| `docs/architecture/01-core-entities.md` & `docs/architecture/02` | Phase 3~4 | 同步新增实体字段与 `run.output_submitted` 等事件契约 |
 
 ---
 

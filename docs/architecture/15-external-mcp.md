@@ -89,7 +89,7 @@ createdAt     integer
 ## 5. 工具命名与事件(契约影响:最小)
 
 - **命名空间**:外部 MCP 工具统一命名 `mcp__<serverName>__<toolName>`(对齐 claude-code/codex SDK 既有约定,如 `mcp__agenthub__write_artifact`),避免与内置工具冲突。
-- **事件**:MCP 工具调用复用现有 `tool.call` / `tool.result`(`specs/02`),`toolName` 用命名空间名。**不新增 StreamEvent,不破坏前端 reducer**。
+- **事件**:MCP 工具调用复用现有 `tool.call` / `tool.result`(`docs/architecture/02`),`toolName` 用命名空间名。**不新增 StreamEvent,不破坏前端 reducer**。
 - **artifact**:外部 MCP 工具一般不产 AgentHub 产物;不触发 `artifact.create`(除非它显式返回 `artifactId` 并被约定识别——首版不做)。
 
 ---

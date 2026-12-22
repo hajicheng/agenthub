@@ -1,8 +1,8 @@
 # 25 · Agent-First 无限画布编排、节点级模型/推理程度配置与全局工作流复用
 
 > **Status**：Implemented（Phase A–C 已落地）
-> **前置规格**：[`24-workflow-orchestration.md`](./24-workflow-orchestration.md)（Phase 0–3 已落地）、[`12-external-cli-providers.md`](./12-external-cli-providers.md)、[`14-agent-management.md`](./14-agent-management.md)
-> **架构约定**：严格遵循 [`CLAUDE.md`](../CLAUDE.md) 五层分层、安全护栏与单向数据流
+> **前置规格**：[`24-workflow-orchestration.md`](./24-workflow-orchestration.md)（Phase 0–3 已落地）、[`22-external-agent-providers.md`](./22-external-agent-providers.md)、[`10-agent-builder.md`](./10-agent-builder.md)
+> **架构约定**：严格遵循 [`CLAUDE.md`](../../CLAUDE.md) 五层分层、安全护栏与单向数据流
 
 ---
 
@@ -41,7 +41,7 @@ Spec 24 已完成后端 DAG 编排引擎（`WorkflowEngine`）、全站 WebSocke
 
 ### 2.1 何为「本机外部 Agent」
 
-对齐 [`backend/app/services/provider_instances.py`](../backend/app/services/provider_instances.py) 中的 `DriverKind`，本期右键画布菜单仅展示 **本地外部 Provider 驱动** 对应的 Agent：
+对齐 [`backend/app/services/provider_instances.py`](../../backend/app/services/provider_instances.py) 中的 `DriverKind`，本期右键画布菜单仅展示 **本地外部 Provider 驱动** 对应的 Agent：
 
 ```ts
 export const EXTERNAL_DRIVER_KINDS = [
@@ -85,7 +85,7 @@ export const EXTERNAL_DRIVER_KINDS = [
 
 ### 3.1 数据结构扩展
 
-#### 前端 Schema（[`src/lib/workflow-model.ts`](../src/lib/workflow-model.ts)）
+#### 前端 Schema（[`src/lib/workflow-model.ts`](../../src/lib/workflow-model.ts)）
 
 在 `WorkflowNodeData` 与 `workflowNodeDataSchema` 中为 `kind === 'agent'` 新增以下**可选**覆盖字段（不填时回退到 Agent / Provider 默认值，100% 向下兼容旧图）：
 
@@ -113,7 +113,7 @@ export interface WorkflowNodeData extends Record<string, unknown> {
 }
 ```
 
-#### 后端 Pydantic Schema（[`backend/app/workflow/graph_validator.py`](../backend/app/workflow/graph_validator.py)）
+#### 后端 Pydantic Schema（[`backend/app/workflow/graph_validator.py`](../../backend/app/workflow/graph_validator.py)）
 
 ```python
 class NodeProviderOptions(BaseModel):
@@ -166,13 +166,13 @@ flowchart LR
 
 具体改动点：
 
-1. **[`backend/app/workflow/workflow_engine.py`](../backend/app/workflow/workflow_engine.py) (`_execute`)**：
+1. **[`backend/app/workflow/workflow_engine.py`](../../backend/app/workflow/workflow_engine.py) (`_execute`)**：
    - 在写入 `workflow_node_runs.input_snapshot_json` 的 `snapshot` 中增加：
      - `modelId`: `node.data.modelId`（仅非空时）
      - `providerOptions`: `node.data.providerOptions.model_dump(exclude_none=True)`（仅非空时）
      - `approvalMode`: `node.data.approvalMode`（仅非空时）
    - **Fallback 隔离**：当主节点失败触发 `fallbackAgentId` 时，`repo.switch_agent` 必须**清除**主节点的 `modelId`、`providerOptions`、`approvalMode` 覆盖（避免把 Codex 的 `gpt-5` 传给 Claude Code 兜底 Agent）。
-2. **[`backend/app/runner/agent_runner.py`](../backend/app/runner/agent_runner.py) (`_execute_simple_run`)**：
+2. **[`backend/app/runner/agent_runner.py`](../../backend/app/runner/agent_runner.py) (`_execute_simple_run`)**：
    - 读取 `workflow`（来自 `workflow_node_runs.input_snapshot_json`）：
      - 若 `workflow.get("modelId")` 非空，覆盖 `inp.model_id = workflow["modelId"]`。
      - 合并 `provider_options`：
@@ -188,7 +188,7 @@ flowchart LR
            inp.provider_options = base_opts
        ```
      - 若 `workflow.get("approvalMode") in ("ask", "auto", "full")`，覆盖 `inp.approval_mode = workflow["approvalMode"]`。（注：既有安全护栏不变——在 `sandbox` 模式下，各驱动仍强制禁止危险无沙箱提权，如 `worker.mjs:51-53` 的 `!p.sandbox` 约束继续生效。）
-3. **[`backend/app/services/external_sessions.py`](../backend/app/services/external_sessions.py) (`_open` line 80–83)**：
+3. **[`backend/app/services/external_sessions.py`](../../backend/app/services/external_sessions.py) (`_open` line 80–83)**：
    - **必须修复**：将 `continuation_key` 的计算来源从 `agent.get("providerOptions")` 改为 **`inp.provider_options`**！
    - 否则当同一 Agent 在节点 1 使用 `low`、节点 2 使用 `high`（或用户单步调试修改了节点 `reasoningEffort`）时，会错误命中旧 `continuation_key` 或复用错误配置的进程/会话。
 4. **`threadMode = 'reuse'` 约束提示**：
@@ -199,7 +199,7 @@ flowchart LR
 
 ## 4. 纯 Agent 直连执行语义（放开强制 `start` / `output`）
 
-### 4.1 校验规则升级（[`backend/app/workflow/graph_validator.py`](../backend/app/workflow/graph_validator.py)）
+### 4.1 校验规则升级（[`backend/app/workflow/graph_validator.py`](../../backend/app/workflow/graph_validator.py)）
 
 保持对含 `start` / `output` 的存量工作流 **100% 向下兼容**，同时放开纯 Agent 编排限制：
 
@@ -212,16 +212,16 @@ flowchart LR
 | 图中 **无 `output` 节点**（Agent-First 新图） | `terminal_nodes = {所有前向出度为 0 的节点}`（不含 `loop` 的 `repeat` 回边）；允许直接运行，不报 `Workflow requires start and output nodes`。 |
 | `single_node` 单节点调试 | 保持原逻辑：仅校验目标节点本身（无需整图有入口/出口）。 |
 
-### 4.2 执行与上下文传递行为（[`backend/app/workflow/workflow_engine.py`](../backend/app/workflow/workflow_engine.py)）
+### 4.2 执行与上下文传递行为（[`backend/app/workflow/workflow_engine.py`](../../backend/app/workflow/workflow_engine.py)）
 
 1. **入口 Agent 接收用户输入**：
    - 当无 `start` 节点时，入口 Agent 节点的 `incoming` 为空，`upstream` 为 `[]`，`input_data` 为本次触发的运行输入（如 `{"text": "帮我重构登录模块并补充测试"}`）。
-   - [`render_prompt`](../backend/app/workflow/template_eval.py) 已有机制：若节点 `prompt` 未显式写 `{{input.text}}` 且 `upstream` 为空，会自动把 `input_data` 附加上下文注入给该 Agent（需在单元测试中显式验证「空 prompt + 纯 Agent 入口节点」与「自定义角色 prompt + 纯 Agent 入口节点」都能收到 `input.text`）。
+   - [`render_prompt`](../../backend/app/workflow/template_eval.py) 已有机制：若节点 `prompt` 未显式写 `{{input.text}}` 且 `upstream` 为空，会自动把 `input_data` 附加上下文注入给该 Agent（需在单元测试中显式验证「空 prompt + 纯 Agent 入口节点」与「自定义角色 prompt + 纯 Agent 入口节点」都能收到 `input.text`）。
 2. **中间与下游 Agent 上下文传递**：
    - `Claude Code → Codex`：Codex 节点自动收到上游 Claude Code 的输出（通过 `upstream` 注入或 `{{<nodeId>.text}}` 模板变量），继续在同一个 Workspace（或独立 Worktree）工作。
 3. **无 `output` 节点时的结果交付与子工作流聚合**：
    - 每个 Agent 节点在执行时本身就会把完整回复消息与产物（Artifact）写入当前执行会话（`conversation_id`），因此会话聊天流天然可见每一步 Agent 的交付，无需再强塞一个重复的 `output` 节点。
-   - **子工作流（`sub_workflow`）适配**：修改 [`workflow_engine.py:590`](../backend/app/workflow/workflow_engine.py#L590)：
+   - **子工作流（`sub_workflow`）适配**：修改 [`workflow_engine.py:590`](../../backend/app/workflow/workflow_engine.py#L590)：
      ```python
      out_ids = [n['id'] for n in child_snap.get('nodes', ()) if (n.get('data') or {}).get('kind') == 'output']
      if not out_ids:
@@ -243,7 +243,7 @@ flowchart LR
 
 - **工作流定义（`workflows` 表）属于全局资源**：一次编排，所有对话共享复用。
 - **全局默认编排（`app_settings.default_workflow_id`）**：用户可在画布顶栏或工作流列表将任意一条工作流标记为「设为全局默认」；同一时间最多 1 条全局默认工作流（也可取消默认）。
-- **新建对话自动预选全局默认编排**：打开 [`NewConversationDialog`](../src/components/new-conversation-dialog.tsx) 时，自动预选当前全局默认工作流，用户可直接点「创建对话」立即使用，也可在下拉框切换为：
+- **新建对话自动预选全局默认编排**：打开 [`NewConversationDialog`](../../src/components/new-conversation-dialog.tsx) 时，自动预选当前全局默认工作流，用户可直接点「创建对话」立即使用，也可在下拉框切换为：
   - 全局默认工作流（带「默认」标签）
   - 其他已保存的工作流
   - **不使用编排（普通对话）**
@@ -262,25 +262,25 @@ flowchart LR
 
 ### 5.3 数据库与 API 增量
 
-1. **SQLite 迁移（[`backend/app/db/bootstrap.py`](../backend/app/db/bootstrap.py)）**：
+1. **SQLite 迁移（[`backend/app/db/bootstrap.py`](../../backend/app/db/bootstrap.py)）**：
    ```sql
    ALTER TABLE app_settings ADD COLUMN default_workflow_id TEXT REFERENCES workflows(id) ON DELETE SET NULL;
    ```
    > `ON DELETE SET NULL` 保证删除默认工作流时自动清空默认引用，不产生悬空 ID。
-2. **Settings API（[`backend/app/services/settings_service.py`](../backend/app/services/settings_service.py) & `routers/settings.py`）**：
+2. **Settings API（[`backend/app/services/settings_service.py`](../../backend/app/services/settings_service.py) & `routers/settings.py`）**：
    - `GET /api/settings` 返回 `defaultWorkflowId: string | null`。
    - `PATCH /api/settings` 允许更新 `defaultWorkflowId`（校验非空时该 workflow 必须存在，否则 400）。
-3. **Workflow API（[`backend/app/routers/workflows.py`](../backend/app/routers/workflows.py)）**：
+3. **Workflow API（[`backend/app/routers/workflows.py`](../../backend/app/routers/workflows.py)）**：
    - `GET /api/workflows` 返回的每个 workflow 附带 `isDefault: boolean`（根据 `app_settings.default_workflow_id` 计算）。
    - 新增 `PUT /api/workflows/{workflow_id}/default`（设为全局默认）与 `DELETE /api/workflows/default`（取消全局默认），幂等返回 `{ defaultWorkflowId }`。
    - 新增 `POST /api/workflows/{workflow_id}/duplicate`：可选 body `{ name?, bindConversationId? }`，复制工作流（重置 `webhook_token` / `last_scheduled_at`），若传 `bindConversationId` 则在同事务内绑定该会话，返回新工作流。
-4. **Provider Ensure-Agent API（[`backend/app/routers/providers.py`](../backend/app/routers/providers.py)）**：
+4. **Provider Ensure-Agent API（[`backend/app/routers/providers.py`](../../backend/app/routers/providers.py)）**：
    - 新增 `POST /api/providers/{instance_id}/ensure-agent`：若已存在 `provider_instance_id = instance_id` 的外部 Agent 则直接返回，否则创建标准外部 Agent 行并返回 `{ agent }`（状态码 200）。
-5. **Create Conversation API（[`backend/app/routers/conversations.py`](../backend/app/routers/conversations.py)）**：
+5. **Create Conversation API（[`backend/app/routers/conversations.py`](../../backend/app/routers/conversations.py)）**：
    - `POST /api/conversations` 扩展接收可选字段 `workflowId?: string | null`：
      - 当传入非空 `workflowId` 时，验证该工作流存在；若前端未传 `agentIds` 或传空数组，自动从工作流中提取引用的 `agentIds`（按 `_collect_agents` 逻辑，至少确保包含工作流内 Agent，并自动决定 `mode = 'group' if len(agents) > 1 else 'single'`）。
      - 将 `workflow_id` 持久化到 `conversations.workflow_id`。
-6. **Workflow WS `init` 快照扩展（[`backend/app/workflow/ws_hub.py`](../backend/app/workflow/ws_hub.py)）**：
+6. **Workflow WS `init` 快照扩展（[`backend/app/workflow/ws_hub.py`](../../backend/app/workflow/ws_hub.py)）**：
    - `availableAgents` 补充字段：`avatar`, `modelId`, `providerOptions`, `isBuiltin`。
    - `providerSnapshots` 补充字段：`driverKind`, `displayName`, `accentColor`, `enabled`, `snapshot`。
    - 顶层补充 `defaultWorkflowId: string | null`。
@@ -293,7 +293,7 @@ flowchart LR
 
 ### 6.1 本机 Agent Logo 统一组件（`ProviderLogo`）
 
-复用项目已有的 [`public/icons/skills/`](../public/icons/skills/) 品牌 SVG 资产（参考 [`src/components/skills/TargetIcon.tsx`](../src/components/skills/TargetIcon.tsx)），抽离可复用的 `<ProviderLogo driverKind={...} acpAgentId={...} size={...} forceDark />`：
+复用项目已有的 [`public/icons/skills/`](../../public/icons/skills/) 品牌 SVG 资产（参考 [`src/components/skills/TargetIcon.tsx`](../../src/components/skills/TargetIcon.tsx)），抽离可复用的 `<ProviderLogo driverKind={...} acpAgentId={...} size={...} forceDark />`：
 
 | 驱动 / 供应商 | 资产路径 | 深色画布反色 |
 |---|---|---|
@@ -311,7 +311,7 @@ flowchart LR
 
 > 注意：工作流画布固定为深色背景，即使主应用处于浅色主题，画布内的 monochrome SVG（Codex / Cursor / Kiro）也必须传入 `forceDark` 强制应用 `invert`，避免深底黑图标看不清。
 
-### 6.2 右键画布菜单（[`workflow-context-menu.tsx`](../src/components/workflow/workflow-context-menu.tsx)）
+### 6.2 右键画布菜单（[`workflow-context-menu.tsx`](../../src/components/workflow/workflow-context-menu.tsx)）
 
 打开方式：在画布空白处右键点击（保留自动视口边界防溢出定位），**不加搜索框**，直接列出全部本机外部 Agent（带 Logo）：
 
@@ -365,13 +365,13 @@ flowchart LR
   └──────────────────────────────────────────────────────┘
 ```
 
-#### A. 节点卡片本体（[`workflow-node.tsx`](../src/components/workflow/workflow-node.tsx)）
+#### A. 节点卡片本体（[`workflow-node.tsx`](../../src/components/workflow/workflow-node.tsx)）
 
 未选中与选中时均保持视觉干净，不在卡片内部堆叠表单下拉框：
 1. **顶部标题区**：品牌 `<ProviderLogo />` + 节点标题（双击可就地重命名）+ hover/选中时右上角极简操作（复制 / 删除 / 打开高级设置）。
 2. **卡片主体**：
    - 静止态：展示任务指令摘要（最多 3 行截断；未填写时显示淡色占位「点击配置任务与模型…」）。
-   - 运行态：边框出现脉冲呼吸光环 + 入口连线流光动画（[`workflow-edge.tsx`](../src/components/workflow/workflow-edge.tsx)），主体区域实时滚动展示最新输出/工具调用摘要（取自 `logs[node.id]`）。
+   - 运行态：边框出现脉冲呼吸光环 + 入口连线流光动画（[`workflow-edge.tsx`](../../src/components/workflow/workflow-edge.tsx)），主体区域实时滚动展示最新输出/工具调用摘要（取自 `logs[node.id]`）。
    - 审批挂起态（`waiting_approval`）：琥珀色光环 + 卡片底部就地展示「⚠ 等待审批：`命令/工具摘要` · `[拒绝]` `[批准继续]`」，无需切出画布。
    - 失败/过期态：`failed` 红色边框 + 错误单行提示；`stale` 灰色斜纹提示上游已重跑。
 3. **卡片底部元信息行**：左侧极简只读文本展示当前生效的 `模型 · 推理程度`（如 `gpt-5.4 · high`，若使用默认则展示 `默认模型`），右侧显示运行状态与耗时/Token（如 `14.2s · 3.8k`）。
@@ -393,7 +393,7 @@ flowchart LR
      - **运行模式紧凑胶囊**（如 `审批: 继承 ▾` 或 ACP 交互模式胶囊，按需显示，点击切换 `ask / auto / full` 或 `worktree` 隔离）。
      - **右侧圆形提交/运行按钮**（`size-8 rounded-full bg-white text-black` 带 `ArrowUp` 图标，复刻 MVLand 右下角主按钮）：点击立即以 `node.run` 单步运行当前 Agent 节点；该节点运行中时切换为停止按钮（`Square` 图标）。
 
-### 6.4 右侧检查器退居「高级设置与日志抽屉」（[`workflow-node-inspector.tsx`](../src/components/workflow/workflow-node-inspector.tsx)）
+### 6.4 右侧检查器退居「高级设置与日志抽屉」（[`workflow-node-inspector.tsx`](../../src/components/workflow/workflow-node-inspector.tsx)）
 
 由于 Agent 节点的日常 80% 配置（任务指令、模型、推理程度、单步运行）已全部收敛到节点下方弹出浮层：
 
@@ -404,14 +404,14 @@ flowchart LR
   - 完整流式日志、Steering 运行中纠偏输入与 Worktree Diff 合并面板
 - 点击非 Agent 流程控制节点（`condition` / `human_gate` / `script` / `loop` / `sub_workflow` / `start` / `output`）时，保持原有右侧检查器展开以配置表达式/脚本/选项。
 
-### 6.5 画布顶栏与工作流切换（[`workflow-editor.tsx`](../src/components/workflow/workflow-editor.tsx)）
+### 6.5 画布顶栏与工作流切换（[`workflow-editor.tsx`](../../src/components/workflow/workflow-editor.tsx)）
 
 在现有顶部栏增量支持：
 1. **设为全局默认开关**：星标/「默认编排」切换按钮，点击调用 `PUT /api/workflows/{id}/default` 或 `DELETE /api/workflows/default`。
 2. **复制为独立副本**：当从某会话进入全局工作流时，展示「当前为全局复用编排 · 复制为本会话副本」操作按钮。
 3. **运行按钮零样板体验**：若画布中只有 Agent 卡片而无 `start` 节点，点击「运行」直接弹出轻量任务输入框即可触发，无需先放 `start` 节点。
 
-### 6.6 新建对话弹窗（[`new-conversation-dialog.tsx`](../src/components/new-conversation-dialog.tsx)）
+### 6.6 新建对话弹窗（[`new-conversation-dialog.tsx`](../../src/components/new-conversation-dialog.tsx)）
 
 在新建对话弹窗中增加「工作流编排」选择区（位于标题/工作区附近，清晰简洁）：
 
@@ -423,7 +423,7 @@ flowchart LR
   - 选中某工作流时，下方展示一条紧凑链路预览条（带 Logo，如 `[Claude] Claude Code (high) → [Codex] Codex (medium)`），并自动关联该工作流的参与 Agent，用户无需再手动勾选一堆 Agent；若想调整编排，提供「在画布中编辑」跳转链接。
   - 切换为「不使用编排（普通对话）」时，完全保留原有的单聊/群聊 Agent 多选体验，零破坏。
 - **进入会话后的触发体验**：
-  - 会话已绑定 `workflowId` 时，会话顶栏的 [`ConversationWorkflow`](../src/components/workflow/conversation-workflow.tsx) 按钮显示已绑定工作流名称与快捷运行入口，且在聊天输入框输入 `/workflow <任务>` 即可直接按该编排执行。
+  - 会话已绑定 `workflowId` 时，会话顶栏的 [`ConversationWorkflow`](../../src/components/workflow/conversation-workflow.tsx) 按钮显示已绑定工作流名称与快捷运行入口，且在聊天输入框输入 `/workflow <任务>` 即可直接按该编排执行。
   - 可用 `/workflow <名称或 ID> -- <任务>` 显式指定其他编排。以引号开头时，引号内精确匹配已保存编排的名称或 ID 也可指定编排，其余引号文本保留在当前编排的任务中。
 
 ---
@@ -435,41 +435,41 @@ flowchart LR
 ### Phase A：后端能力与契约升级（模型/程度透传 + 纯 Agent 执行 + 全局默认工作流）
 
 1. **驱动 Probe 与参数透传补齐**：
-   - [`backend/app/adapters/external/drivers.py`](../backend/app/adapters/external/drivers.py)：`CodexDriver.probe` 提取 `effortLevels`（带合理兜底）。
-   - [`scripts/provider-bridge/worker.mjs`](../scripts/provider-bridge/worker.mjs)：Claude Code CLI `driver.probe` 补充 `effortLevels`。
-   - [`backend/app/adapters/external/acp.py`](../backend/app/adapters/external/acp.py)：`AcpDriver.probe` 从 `configOptions` 提取 `effortLevels`；`AcpSessionRuntime.configure` 透传 `acpConfig`。
-   - [`backend/app/adapters/external/pi.py`](../backend/app/adapters/external/pi.py) & [`scripts/provider-bridge/muse-worker.mjs`](../scripts/provider-bridge/muse-worker.mjs)：基于 `supportsReasoning` 补齐 `effortLevels`。
-   - [`backend/app/adapters/external/opencode.py`](../backend/app/adapters/external/opencode.py)：按能力透传 `variant` / `reasoningEffort`。
+   - [`backend/app/adapters/external/drivers.py`](../../backend/app/adapters/external/drivers.py)：`CodexDriver.probe` 提取 `effortLevels`（带合理兜底）。
+   - [`scripts/provider-bridge/worker.mjs`](../../scripts/provider-bridge/worker.mjs)：Claude Code CLI `driver.probe` 补充 `effortLevels`。
+   - [`backend/app/adapters/external/acp.py`](../../backend/app/adapters/external/acp.py)：`AcpDriver.probe` 从 `configOptions` 提取 `effortLevels`；`AcpSessionRuntime.configure` 透传 `acpConfig`。
+   - [`backend/app/adapters/external/pi.py`](../../backend/app/adapters/external/pi.py) & [`scripts/provider-bridge/muse-worker.mjs`](../../scripts/provider-bridge/muse-worker.mjs)：基于 `supportsReasoning` 补齐 `effortLevels`。
+   - [`backend/app/adapters/external/opencode.py`](../../backend/app/adapters/external/opencode.py)：按能力透传 `variant` / `reasoningEffort`。
 2. **节点级覆盖与线程隔离修复**：
-   - [`backend/app/workflow/graph_validator.py`](../backend/app/workflow/graph_validator.py)：`NodeData` 新增 `providerInstanceId` / `modelId` / `providerOptions` / `approvalMode`；放开无 `start`/`output` 的纯 Agent DAG 校验。
-   - [`backend/app/workflow/workflow_engine.py`](../backend/app/workflow/workflow_engine.py)：写入节点覆盖到 `input_snapshot_json`；fallback 清除主节点覆盖；纯 Agent 子工作流输出聚合。
-   - [`backend/app/runner/agent_runner.py`](../backend/app/runner/agent_runner.py)：在 `_execute_simple_run` 应用 `modelId`、`providerOptions`、`approvalMode` 覆盖。
-   - [`backend/app/services/external_sessions.py`](../backend/app/services/external_sessions.py)：`continuation_key` 改用 `inp.provider_options`（修复节点级参数覆盖不区分线程的隐患）。
+   - [`backend/app/workflow/graph_validator.py`](../../backend/app/workflow/graph_validator.py)：`NodeData` 新增 `providerInstanceId` / `modelId` / `providerOptions` / `approvalMode`；放开无 `start`/`output` 的纯 Agent DAG 校验。
+   - [`backend/app/workflow/workflow_engine.py`](../../backend/app/workflow/workflow_engine.py)：写入节点覆盖到 `input_snapshot_json`；fallback 清除主节点覆盖；纯 Agent 子工作流输出聚合。
+   - [`backend/app/runner/agent_runner.py`](../../backend/app/runner/agent_runner.py)：在 `_execute_simple_run` 应用 `modelId`、`providerOptions`、`approvalMode` 覆盖。
+   - [`backend/app/services/external_sessions.py`](../../backend/app/services/external_sessions.py)：`continuation_key` 改用 `inp.provider_options`（修复节点级参数覆盖不区分线程的隐患）。
 3. **全局默认编排与自动绑定 API**：
-   - [`backend/app/db/bootstrap.py`](../backend/app/db/bootstrap.py)：`app_settings.default_workflow_id`。
-   - [`backend/app/services/settings_service.py`](../backend/app/services/settings_service.py) & `routers/settings.py`、`routers/workflows.py`、`routers/providers.py`、`routers/conversations.py`：默认工作流读写、复制副本、`ensure-agent`、`POST /api/conversations` 支持 `workflowId`。
-   - [`backend/app/workflow/ws_hub.py`](../backend/app/workflow/ws_hub.py)：扩展 `init` 快照字段。
+   - [`backend/app/db/bootstrap.py`](../../backend/app/db/bootstrap.py)：`app_settings.default_workflow_id`。
+   - [`backend/app/services/settings_service.py`](../../backend/app/services/settings_service.py) & `routers/settings.py`、`routers/workflows.py`、`routers/providers.py`、`routers/conversations.py`：默认工作流读写、复制副本、`ensure-agent`、`POST /api/conversations` 支持 `workflowId`。
+   - [`backend/app/workflow/ws_hub.py`](../../backend/app/workflow/ws_hub.py)：扩展 `init` 快照字段。
 
 ### Phase B：Agent-First 无限画布交互（Logo 右键菜单 + 极简卡片 + MVLand 风格下方弹出面板）
 
 > 严格约束：**不修改 `src/components/workflow/workflow-toolbelt.tsx`**；**不把内置/自建 Agent 放入右键菜单**；**右键菜单不放搜索框**。
 
-1. [`src/lib/workflow-model.ts`](../src/lib/workflow-model.ts) & [`src/stores/workflow-store.ts`](../src/stores/workflow-store.ts) & [`src/lib/ws/workflow-ws-service.ts`](../src/lib/ws/workflow-ws-service.ts)：
+1. [`src/lib/workflow-model.ts`](../../src/lib/workflow-model.ts) & [`src/stores/workflow-store.ts`](../../src/stores/workflow-store.ts) & [`src/lib/ws/workflow-ws-service.ts`](../../src/lib/ws/workflow-ws-service.ts)：
    - 同步新 Zod 字段、`externalCatalog` 派生选择器、`defaultWorkflowId`、空画布默认模板、调用 `ensure-agent` / `set-default` / `duplicate` 的方法、控制右侧高级抽屉按需开关的 `inspectorOpen` 状态。
 2. 新增 `src/components/workflow/provider-logo.tsx`（复用 `public/icons/skills/*.svg` 与深色反色规则）。
-3. [`src/components/workflow/workflow-context-menu.tsx`](../src/components/workflow/workflow-context-menu.tsx)：
+3. [`src/components/workflow/workflow-context-menu.tsx`](../../src/components/workflow/workflow-context-menu.tsx)：
    - 重构为「全部本机外部 Agent 列表（带品牌 Logo + 状态点，无搜索框）+ 折叠的更多节点二级菜单 + 整理画布/自适应视图」。
-4. [`src/components/workflow/workflow-node.tsx`](../src/components/workflow/workflow-node.tsx) & 新增 `src/components/workflow/workflow-node-edit-dock.tsx` & [`src/components/workflow/workflow-edge.tsx`](../src/components/workflow/workflow-edge.tsx) & [`src/components/workflow/workflow-canvas.css`](../src/components/workflow/workflow-canvas.css)：
+4. [`src/components/workflow/workflow-node.tsx`](../../src/components/workflow/workflow-node.tsx) & 新增 `src/components/workflow/workflow-node-edit-dock.tsx` & [`src/components/workflow/workflow-edge.tsx`](../../src/components/workflow/workflow-edge.tsx) & [`src/components/workflow/workflow-canvas.css`](../../src/components/workflow/workflow-canvas.css)：
    - 极简 Agent 卡片（顶部 Logo + 名称、主体摘要/实时运行预览、底部 `模型 · 程度` 只读标签与耗时/状态、审批挂起就地操作条）。
    - 参考 MVLand `GenerationEditPanelHost` 实现 `WorkflowNodeEditDock`：单选 Agent 节点时在节点正下方弹出悬浮面板（沉浸式任务 Prompt 输入框 + 模型胶囊 + 推理程度胶囊 + 审批模式胶囊 + 右侧圆形运行按钮），拖拽节点时自动隐藏。
-5. [`src/components/workflow/workflow-node-inspector.tsx`](../src/components/workflow/workflow-node-inspector.tsx) & [`src/components/workflow/workflow-editor.tsx`](../src/components/workflow/workflow-editor.tsx)：
+5. [`src/components/workflow/workflow-node-inspector.tsx`](../../src/components/workflow/workflow-node-inspector.tsx) & [`src/components/workflow/workflow-editor.tsx`](../../src/components/workflow/workflow-editor.tsx)：
    - Agent 节点默认不自动弹右侧大侧栏，改由「高级 / 日志」按钮按需展开；同步节点级模型/推理程度/ACP 配置/审批模式字段；顶栏增加「全局默认」星标与「复制为本会话副本」。
 
 ### Phase C：新建对话全局复用与端到端联调测试
 
-1. [`src/components/new-conversation-dialog.tsx`](../src/components/new-conversation-dialog.tsx) & [`src/lib/api.ts`](../src/lib/api.ts)：
+1. [`src/components/new-conversation-dialog.tsx`](../../src/components/new-conversation-dialog.tsx) & [`src/lib/api.ts`](../../src/lib/api.ts)：
    - 接入全局默认工作流预选、工作流链路预览、自动填充关联 Agent、切换为「不使用编排（普通对话）」。
-2. [`src/components/workflow/conversation-workflow.tsx`](../src/components/workflow/conversation-workflow.tsx)：
+2. [`src/components/workflow/conversation-workflow.tsx`](../../src/components/workflow/conversation-workflow.tsx)：
    - 展示当前会话绑定编排及全局复用提示，提供「打开画布」「复制为副本」快捷入口。
 3. 补齐前后端单测与回归验证（见 §8）。
 

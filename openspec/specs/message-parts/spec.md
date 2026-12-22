@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines the structured content model for messages. Detailed part variants live in `specs/03-message-parts.md`.
+Defines the structured content model for messages. Detailed part variants live in [03-message-parts.md](../../../docs/architecture/03-message-parts.md).
 
 ## Requirements
 

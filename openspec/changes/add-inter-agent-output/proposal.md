@@ -1,6 +1,6 @@
 ## Why
 
-Agents need bounded access to peer results, event-driven waits and parallel assignments. See [28-inter-agent-output.md](../../../specs/28-inter-agent-output.md).
+Agents need bounded access to peer results, event-driven waits and parallel assignments. See [28-inter-agent-output.md](../../../docs/architecture/28-inter-agent-output.md).
 
 ## What Changes
 

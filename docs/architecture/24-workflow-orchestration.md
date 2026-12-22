@@ -4,13 +4,13 @@
 >
 > 架构参考：
 > - 传输层与画布同步协议：`D:\meitu\mvland-web`（`src/websocket/sdk/`、`src/websocket/workflow/`、`src/modules/workflow-editor/controllers/service/websocket/`）
-> - 本机 Agent 调度与 Durable 编排语义：`D:\project\t3code`（`skills/t3-workflows/SKILL.md`）与本仓库 `specs/22-external-agent-providers.md`
+> - 本机 Agent 调度与 Durable 编排语义：`D:\project\t3code`（`skills/t3-workflows/SKILL.md`）与本仓库 `docs/architecture/22-external-agent-providers.md`
 
 ---
 
 ## 1. 背景与目标
 
-AgentHub 已在 `specs/22-external-agent-providers.md` 中打通本机外部 Coding Agent（Codex、Claude Code CLI、WorkBuddy、DSH `deepseek-harness`、OpenCode、Pi、Cursor、Muse、ACP Registry），并在前端具备 `@xyflow/react` 可视化画布雏形（`src/components/workflow/`、`src/stores/workflow-store.ts`）。
+AgentHub 已在 `docs/architecture/22-external-agent-providers.md` 中打通本机外部 Coding Agent（Codex、Claude Code CLI、WorkBuddy、DSH `deepseek-harness`、OpenCode、Pi、Cursor、Muse、ACP Registry），并在前端具备 `@xyflow/react` 可视化画布雏形（`src/components/workflow/`、`src/stores/workflow-store.ts`）。
 
 本规格解决两个核心问题：
 1. **传输层升级**：将全站实时通信从 SSE（`/api/stream`）统一替换为 **WebSocket**（借鉴 `mvland-web` 的「基础 SDK + 业务 Adapter」双层架构），同时承载 IM 实时事件流与 Workflow 画布的高频双向操作。
@@ -56,7 +56,7 @@ L1 Persistence（SQLite + 文件系统）
 
 > **规范同步范围（落地前需同步更新）**：
 > - `CLAUDE.md §2` & `§3.1`：流式传输从 SSE 更新为 WebSocket（保留「IM 群聊委派仍用 LangGraph」不变）。
-> - `openspec/project.md` 与 `specs/02-stream-events.md`：传输层编码更新为 WebSocket 帧协议，`StreamEvent` 联合类型与 `lastEventId` 断线补发语义保持不变。
+> - `openspec/project.md` 与 `docs/architecture/02-stream-events.md`：传输层编码更新为 WebSocket 帧协议，`StreamEvent` 联合类型与 `lastEventId` 断线补发语义保持不变。
 
 ---
 
@@ -296,7 +296,7 @@ CREATE INDEX IF NOT EXISTS idx_wf_node_runs_run ON workflow_node_runs(workflow_r
 ### Phase 0：全站传输层切换（SSE → WebSocket）
 - 实现前端通用 `src/lib/ws/websocket-client.ts`（含单测）。
 - 实现后端 `backend/app/routers/ws.py`（`WS /api/ws/events`，复用 `EventBus` 与 `replay_since`）。
-- 切换 `StreamProvider` 到 `GlobalEventsWsAdapter`，同步更新 `CLAUDE.md`、`openspec/project.md`、`specs/02-stream-events.md`。
+- 切换 `StreamProvider` 到 `GlobalEventsWsAdapter`，同步更新 `CLAUDE.md`、`openspec/project.md`、`docs/architecture/02-stream-events.md`。
 - 验收：现有 IM 对话、审批、流式渲染、断线重连补发与 `resync` 全量回归通过。
 
 ### Phase 1：画布 WebSocket + `WorkflowEngine` MVP
@@ -321,4 +321,4 @@ CREATE INDEX IF NOT EXISTS idx_wf_node_runs_run ON workflow_node_runs(workflow_r
 
 从编排的「选择 Bots」点选现有独立 Bot 或群聊，生成一个 `kind: 'bot'` 节点，保存 `{kind: 'bot', targetKind: 'bot' | 'group', botId}` 与节点任务设置（老节点缺 `targetKind` 时按无歧义规则解析）。拥有多条聊天的同一 Bot 在选择器中仅出现一次；运行使用当前编排工作区，不读取来源私聊的临时模型覆盖。
 
-编排根运行启动时递归遍历可达图与已发布子副本，将各 Bot 节点的身份与记忆可见性冻结至 `workflow_runs.bot_snapshots_json`：本次运行中修改 `SOUL.md` 或改名不影响未执行节点，下一次运行加载新版本；嵌套 Bot 节点切换为被引用者身份，不继承外层 Bot 记忆。节点记忆授权默认关闭，需在检查器按 `(workflowId, nodeId, botId)` 显式开启；复制、发布、导入 JSON、删除节点或切换来源均不继承且自动撤销旧授权。群聊节点仍按成员顺序执行并聚合 `text`、`json.members`、`artifactIds` 和 `usage`；若任一成员归档、缺失或不可用，在首位成员执行前报错。详见 [Bot 独立身份与长期记忆开发文档](../openspec/changes/add-bot-identity-and-memory/design.md)。
+编排根运行启动时递归遍历可达图与已发布子副本，将各 Bot 节点的身份与记忆可见性冻结至 `workflow_runs.bot_snapshots_json`：本次运行中修改 `SOUL.md` 或改名不影响未执行节点，下一次运行加载新版本；嵌套 Bot 节点切换为被引用者身份，不继承外层 Bot 记忆。节点记忆授权默认关闭，需在检查器按 `(workflowId, nodeId, botId)` 显式开启；复制、发布、导入 JSON、删除节点或切换来源均不继承且自动撤销旧授权。群聊节点仍按成员顺序执行并聚合 `text`、`json.members`、`artifactIds` 和 `usage`；若任一成员归档、缺失或不可用，在首位成员执行前报错。详见 [Bot 独立身份与长期记忆开发文档](../../openspec/changes/add-bot-identity-and-memory/design.md)。

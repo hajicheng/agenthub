@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines how users create and edit non-orchestrator agents from the UI. Detailed behavior lives in `specs/10-agent-builder.md`.
+Defines how users create and edit non-orchestrator agents from the UI. Detailed behavior lives in [10-agent-builder.md](../../../docs/architecture/10-agent-builder.md).
 
 ## Requirements
 

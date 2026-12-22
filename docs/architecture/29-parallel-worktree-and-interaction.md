@@ -308,7 +308,7 @@ AgentHub 目前已具备以下可复用资产：
 | `backend/app/tools/output_tools.py` & `types.py` | 模块一 & 二 | 注册 `send_to_agent`、`list_pending_requests`、`respond_pending_request`、`worktree_cleanup` |
 | `backend/app/services/provider_mcp.py` | 模块一 & 二 | 将上述新工具按权限加入 `TOOLS`（同时优化 `submit_output` 仅在当前 Run 存在 `output_schema_json` 时暴露） |
 | `backend/app/main.py` | 模块二 | FastAPI lifespan 启动与停止 `DelegatedQuestionReactor` |
-| `specs/01-core-entities.md`、`specs/02-stream-events.md`、`specs/07-tools.md`、`specs/08-db-schema.md` | 模块一 & 二 | 同步新增字段、工具与事件契约 |
+| `docs/architecture/01-core-entities.md`、`docs/architecture/02-stream-events.md`、`docs/architecture/07-tools.md`、`docs/architecture/08-db-schema.md` | 模块一 & 二 | 同步新增字段、工具与事件契约 |
 
 ---
 

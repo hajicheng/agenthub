@@ -32,7 +32,7 @@
    - 注册到 `tool_registry`（`replay_policy="safe"`），加入 `WORKSPACE_TOOL_NAMES`，并在 `db/bootstrap.py` 为老库已有内置 Agent 平滑补齐；
    - 前端自建 Agent 工具清单（`agent-builder-config.ts`）同步登记 `fs_glob` / `fs_grep`。
 4. **Spec 同步与自动化测试**：
-   - 同步更新 `openspec/specs/tools/spec.md`、`specs/07-tools.md`、`CLAUDE.md`；
+   - 同步更新 `openspec/specs/tools/spec.md`、`docs/architecture/07-tools.md`、`CLAUDE.md`；
    - 新增 `backend/tests/test_sandbox_tools.py` 覆盖抽象层、分段读、深度列举与搜索边界。
 
 ### 2.2 非目标（明确不做）
@@ -339,7 +339,7 @@ def list_dir_in_workspace(
 | **修改** | `backend/app/tools/registry.py` | 工具经由 `get_sandbox_for_workspace` 执行；注册 `fs_glob` / `fs_grep`；扩展 `fs_read` / `fs_list` schema |
 | **修改** | `backend/app/db/bootstrap.py` | 为已有内置 Agent 自动补齐 `fs_glob`、`fs_grep` |
 | **修改** | `src/shared/agent-builder-config.ts` | 自建 Agent 工具面板登记 `fs_glob`、`fs_grep` |
-| **同步 Spec** | `openspec/specs/tools/spec.md`、`specs/07-tools.md`、`CLAUDE.md` | 补充 `Sandbox` 抽象层、`fs_read` 分段读、`fs_list` 深度及 `fs_glob`/`fs_grep` 契约 |
+| **同步 Spec** | `openspec/specs/tools/spec.md`、`docs/architecture/07-tools.md`、`CLAUDE.md` | 补充 `Sandbox` 抽象层、`fs_read` 分段读、`fs_list` 深度及 `fs_glob`/`fs_grep` 契约 |
 | **新增测试** | `backend/tests/test_sandbox_tools.py` | 覆盖全部新增能力与边界用例 |
 
 ---
@@ -373,7 +373,7 @@ def list_dir_in_workspace(
 遵循 `CLAUDE.md §7.2`（spec 与代码分离、一个 commit 一件事）：
 
 1. `spec(tools): document sandbox abstraction, ranged fs_read, and fs_glob/fs_grep`
-   - 更新 `openspec/specs/tools/spec.md`、`specs/07-tools.md`、`CLAUDE.md`
+   - 更新 `openspec/specs/tools/spec.md`、`docs/architecture/07-tools.md`、`CLAUDE.md`
 2. `feat(sandbox): add minimal Sandbox/LocalSandbox abstraction and ranged fs_read`
    - 新增 `backend/app/sandbox/`（`base.py`、`local.py`、`__init__.py`）与 `search.py` 行切分；升级 `fs_service.py` + 单测
 3. `feat(tools): add fs_glob and fs_grep tools and wire Sandbox in tool registry`

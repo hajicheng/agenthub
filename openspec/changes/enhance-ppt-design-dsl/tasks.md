@@ -29,7 +29,7 @@
 ## 5. Tool Guidance And Documentation
 
 - [x] 5.1 Update `write_artifact` tool guidance/examples so agents can produce enhanced PPT decks without inventing unsupported fields.
-- [x] 5.2 Sync `specs/04-artifacts.md` with the enhanced PPT DSL, export modes, compatibility guarantees, and asset constraints.
+- [x] 5.2 Sync `docs/architecture/04-artifacts.md` with the enhanced PPT DSL, export modes, compatibility guarantees, and asset constraints.
 - [x] 5.3 Update OpenSpec/main specs after implementation and run OpenSpec validation if available.
 
 ## 6. Verification

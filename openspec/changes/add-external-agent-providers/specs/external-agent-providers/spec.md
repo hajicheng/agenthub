@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines the multi-provider external coding agent runtime (matching `t3code`'s 10 built-in drivers plus dynamic ACP Registry support), including multi-instance configuration, health/model/auth probing, native thread lifecycle, HITL/question bridging, and local MCP tool injection. Detailed design lives in `specs/22-external-agent-providers.md`.
+Defines the multi-provider external coding agent runtime (matching `t3code`'s 10 built-in drivers plus dynamic ACP Registry support), including multi-instance configuration, health/model/auth probing, native thread lifecycle, HITL/question bridging, and local MCP tool injection. Detailed design lives in `docs/architecture/22-external-agent-providers.md`.
 
 ## ADDED Requirements
 

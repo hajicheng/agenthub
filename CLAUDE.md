@@ -2,7 +2,7 @@
 
 > 这是 AgentHub 项目的「项目级 AI 协作约定」。任何 AI 协作工具（Claude Code、Cursor、Codex 等）在本项目工作时**必须**先读此文档，再开始任务。
 >
-> 本文档与 `openspec/`、`specs/` 配套：CLAUDE.md 定**规则**（怎么做、不做什么），`openspec/specs/` 定 OpenSpec 能力契约，`specs/` 保留编号版详细规格。
+> `CLAUDE.md` 定协作规则，`openspec/specs/` 是唯一正式契约，`docs/architecture/` 提供技术参考。
 >
 > **新会话快速上手**：想在不通读代码的前提下建立项目全貌（已实现功能 + 代码地图 + 当前进度），先读[项目概览](./docs/OVERVIEW.md) —— 它定**地图**（做了什么 / 代码在哪），本文档定**规则**。
 
@@ -63,13 +63,13 @@ L1 Persistence（SQLite + workspace 文件系统）
 - Adapter **永远不**写 DB，它只负责事件流翻译
 - 工具执行（ToolExecutor）属 L3，不是 Adapter 的事
 
-### 3.2 七个核心实体（详见 `specs/01-core-entities.md`）
+### 3.2 七个核心实体（详见 `docs/architecture/01-core-entities.md`）
 
 `Agent` / `Conversation` / `Message` / `Artifact` / `Workspace` / `Tool` / `AgentRun`
 
 修改任一实体的字段时，**必须同步更新 spec 文档**。
 
-### 3.3 统一流式事件（详见 `specs/02-stream-events.md`）
+### 3.3 统一流式事件（详见 `docs/architecture/02-stream-events.md`）
 
 整个系统通过一套 `StreamEvent` 类型粘合：
 - L2 Adapter 产生事件
@@ -100,9 +100,9 @@ message.parts = [
 
 普通群聊默认由 Orchestrator 直接回复。Spec 27 允许用户显式 `@Agent` 单轮直连。Orchestrator 通过 `AgentRunner` 和主 Agent 专用的 `delegate_task` 工具逐项审批，默认同步，显式 `mode=async` 支持并行。**不要**为它写独立服务路径。
 
-FastAPI 后端由 `backend/app/runner/orchestration_graph.py` 定义委派工作流。同步结果回到主 Agent 工具循环，异步完成后通过 `delegated_tasks` 和队列合并唤醒。主 Agent 可用 send_to_agent 追问子任务或联系同伴，用 list_pending_requests 和 respond_pending_request 查看并代答子任务问题。权限审批仅限用户。主 Agent 用 `task_status`、`task_cancel` 管理委派。内置和本地 MCP 工具 `list_agent_runs`、`read_agent_output`、`wait_agent_run` 提供受控读取与等待，`submit_output` 提交经 Schema 校验的 JSON。详见 Spec 06、07 与 [28-inter-agent-output.md](./specs/28-inter-agent-output.md)。
+FastAPI 后端由 `backend/app/runner/orchestration_graph.py` 定义委派工作流。同步结果回到主 Agent 工具循环，异步完成后通过 `delegated_tasks` 和队列合并唤醒。主 Agent 可用 send_to_agent 追问子任务或联系同伴，用 list_pending_requests 和 respond_pending_request 查看并代答子任务问题。权限审批仅限用户。主 Agent 用 `task_status`、`task_cancel` 管理委派。内置和本地 MCP 工具 `list_agent_runs`、`read_agent_output`、`wait_agent_run` 提供受控读取与等待，`submit_output` 提交经 Schema 校验的 JSON。详见 Spec 06、07 与 [28-inter-agent-output.md](./docs/architecture/28-inter-agent-output.md)。
 
-可在「设置 → 上下文压缩」指定独立模型、触发阈值、摘要上限及失败降级。压缩使用全局密钥。普通聊天按会话增量压缩较早的公开消息，共享带发言者和来源 ID 的摘要并保留最近原文。`search_chat_history` 只检索当前会话，支持按消息 ID 核对前后文。自定义 Agent 在普通聊天中默认内置此工具，委派和工作流隔离。详见 Spec 13、16 与 [32-long-context.md](./specs/32-long-context.md)。
+可在「设置 → 上下文压缩」指定独立模型、触发阈值、摘要上限及失败降级。压缩使用全局密钥。普通聊天按会话增量压缩较早的公开消息，共享带发言者和来源 ID 的摘要并保留最近原文。`search_chat_history` 只检索当前会话，支持按消息 ID 核对前后文。自定义 Agent 在普通聊天中默认内置此工具，委派和工作流隔离。详见 Spec 13、16 与 [32-long-context.md](./docs/architecture/32-long-context.md)。
 
 委派可显式指定 `isolation="worktree"`，复用 `backend/app/services/worktree_service.py`。主 Agent 通过 `read_agent_output(view="diff")` 查看改动，通过 `worktree_cleanup` 回收目录并保留分支。详见 Spec 07、08。
 
@@ -159,7 +159,7 @@ Spec 24 的可视化工作流由 `backend/app/workflow/` 调度。Agent 节点�
 
 ### 5.2 Bash 工具黑名单（双平台）
 
-黑名单按宿主平台分支。POSIX（macOS / Linux）与 Windows 各一套，由 `get_banned_patterns(platform)` 暴露。新增或调整规则必须同步 `specs/11-platform.md`「命令黑名单」节和 `backend/app/services/security.py`。
+黑名单按宿主平台分支。POSIX（macOS / Linux）与 Windows 各一套，由 `get_banned_patterns(platform)` 暴露。新增或调整规则必须同步 `docs/architecture/11-platform.md`「命令黑名单」节和 `backend/app/services/security.py`。
 
 **POSIX 黑名单**（节选，完整列表见 spec 11）：
 - `rm -rf /` / `sudo` / `chmod 777 /` / fork bomb / `curl|bash` / `wget|sh` / `eval` / `exec ...`
@@ -180,7 +180,7 @@ AgentHub 管理的 Bash 在 sandbox 模式下还会在审批和执行前检查 S
 - **sandbox 模式**：workspace 单目录上限 100MB / 1000 文件（超过拒绝写入）
 - **local 模式**：不强制配额（用户用 git 等管理自己的真实项目）；创建会话时 `isPathSafe` 已拒过明显敏感目录（`~/.ssh`、`/etc` 等）
 
-文件与命令工具通过 L3 的 `SandboxProvider` 获取 `LocalSandbox`。只读工具 `fs_read` 支持按行读取，`fs_list` 支持最多三层目录，`fs_glob` 和 `fs_grep` 用于工作区内的文件名与内容搜索。契约见 `specs/21-sandbox-abstraction-and-search-tools.md`。
+文件与命令工具通过 L3 的 `SandboxProvider` 获取 `LocalSandbox`。只读工具 `fs_read` 支持按行读取，`fs_list` 支持最多三层目录，`fs_glob` 和 `fs_grep` 用于工作区内的文件名与内容搜索。契约见 `docs/architecture/21-sandbox-abstraction-and-search-tools.md`。
 
 ### 5.4 API Key 管理
 
@@ -209,7 +209,7 @@ Codex adapter 额外约束：运行时 `CODEX_HOME` / `CODEX_SQLITE_HOME` 始终
 
 | 模式 | 何时进入 | 行为 |
 |---|---|---|
-| **Spec 驱动** | 接到「实现 X」类需求 | 先读 `openspec/project.md` 与 `openspec/specs/` 找对应 capability，再读 `specs/` 细节。spec 缺失时**先写 OpenSpec 变更/规格**，让人确认后再写代码 |
+| **Spec 驱动** | 接到「实现 X」类需求 | 先读 `openspec/project.md` 与 `openspec/specs/` 找对应 capability，再读 `docs/architecture/` 细节。spec 缺失时**先写 OpenSpec 变更/规格**，让人确认后再写代码 |
 | **修复驱动** | 接到「修 bug」类需求 | 先定位根因（不是症状）。写修复前在 task / PR 说明根因 |
 | **探索驱动** | 接到「研究 / 设计 X」类需求 | 不写实现代码，输出 spec / 设计文档 |
 
@@ -280,57 +280,12 @@ Codex adapter 额外约束：运行时 `CODEX_HOME` / `CODEX_SQLITE_HOME` 始终
 
 ## 8. Specs 与 Skills 索引
 
-### `openspec/`（项目规格契约）
+### 规格与设计
 
-- `project.md` — 项目上下文、技术栈、OpenSpec 与旧 specs 映射
-- `specs/core-domain/spec.md` — 核心实体和边界
-- `specs/stream-events/spec.md` — StreamEvent 协议
-- `specs/message-parts/spec.md` — MessagePart 结构
-- `specs/artifacts/spec.md` — Artifact 生命周期
-- `specs/adapters/spec.md` — Adapter 契约与 Claude/Codex/Custom 边界
-- `specs/orchestrator/spec.md` — Orchestrator 调度
-- `specs/tools/spec.md` — 工具系统与审批
-- `specs/persistence/spec.md` — SQLite/Drizzle 持久化
-- `specs/frontend/spec.md` — 前端状态与渲染
-- `specs/agent-builder/spec.md` — Agent 创建/编辑
-- `specs/platform-security/spec.md` — 平台安全与命令黑名单
-- `specs/desktop-electron/spec.md` — Electron 桌面版
-- `specs/conversation-context/spec.md` — 跨 run 上下文
-- `specs/mobile-companion/spec.md` — 移动伴随 App
-
-### `specs/`（编号版详细规格）
-
-- `01-core-entities.md` — 7 个核心实体的字段定义
-- `02-stream-events.md` — StreamEvent 完整事件类型
-- `03-message-parts.md` — MessagePart 各类型详解
-- `04-artifacts.md` — Artifact 类型与渲染契约
-- `05-adapter-interface.md` — AgentPlatformAdapter 接口
-- `06-orchestrator-flow.md` — Orchestrator 三阶段工作流
-- `07-tools.md` — 内置工具清单与签名
-- `08-db-schema.md` — Drizzle schema 与索引（含 app_settings 全局 key 表）
-- `09-frontend-architecture.md` — 前端状态结构与事件应用
-- `10-agent-builder.md` — 自建 Agent 流程
-- `11-platform.md` — 平台抽象（POSIX / Windows shell 选择、双平台黑名单、子进程清理）
-- `12-desktop-electron.md` — 桌面版（Electron 打包 DMG / EXE，进程模型 / 路径迁移）
-- `13-conversation-context.md` — 跨 run 对话历史序列化（MessagePart → OpenAI ChatMessage、pinned 注入、agent 视角）
-- `14-mobile-remote.md` — 移动端伴随 App（Capacitor / Tailscale / 远程审批）
-- `15-external-mcp.md` — 外部 MCP 工具接入（设计提案,未实现;统一三 adapter 接入用户配置的 MCP server）
-- `18-runtime-guardrails-and-hitl.md` — Custom 与 ClaudeCode 的共享运行时，涵盖循环检测、悬空 tool_call 修复、Token 预算、Steering / Follow-up、三档审批和 SQLite 续跑。关键 Bash 命令始终要求人工批准。
-- `19-pause-stop-and-long-tools.md` — 暂停/稳健中止、收尾屏障、编辑回滚、续接工具上下文、Bash 流式日志与后台任务抽屉。L3 `CommandScope` / `BackgroundTaskService` 管理进程生命周期；工具 `list_background_tasks` / `cancel_background_task` 管理本会话后台任务；Langfuse 记录控制与后台生命周期，内容仍须显式开启并脱敏。
-- `20-local-sandbox-hardening.md` — 本地沙箱 P0 加固，包括 Bash 环境脱敏、路径逃逸匹配、文件真实路径校验、原子替换与并发配额。
-- `22-external-agent-providers.md` — 外部 Provider 配置、原生会话、审批与 MCP 工具。阶段 1 通过 Codex app-server 和 Claude Agent SDK 接入。Node Bridge 位于 `scripts/provider-bridge/`。
-  阶段 2 通过共享 ACP v1 stdio 客户端接入 Antigravity、Fx、Kiro 和 ACP Registry。ACP 客户端文件与终端回调复用工作区沙箱和命令作用域。
-  阶段 3 通过原生 Python 客户端接入 OpenCode（HTTP REST + SSE v2/v1 与进程账本）和 Pi（严格 LF-JSONL RPC 与临时 MCP 扩展注入），并通过 `scripts/provider-bridge/` 的 Node Bridge 接入 Cursor（`@cursor/sdk`）与 Muse（`@muse-code/sdk`）。
-  阶段 4 补齐 `src/shared/types.ts` 的外部 Provider 实体与增量 `StreamEvent` 类型，并在 `provider.probe`、`provider.turn`、`provider.mcp.call` 接入带凭据脱敏的 Langfuse 观测。
-- `23-skills-management.md` — Skills 统一管理与多目标分发（SSOT 中心仓 `<dataDir>/skills/`、`Skill × Target` 跨平台 Junction/Symlink/Copy 勾选矩阵、未纳管扫描导入/忽略、远程仓库发现与检查更新，以及 `agenthub-builtin` 运行时 `<available_skills>` 注入与 `read_skill` 只读工具）。
-- `24-workflow-orchestration.md` — 全局事件 WebSocket 传输与 Workflow 画布编排设计。
-- `26-conversation-default-workflow-dispatch.md` — 绑定会话默认按编排发送，支持临时切回普通对话、附件与引用透传、运行防重及停止。
-- `27-conversation-at-mention.md` — 会话内 `@Agent` 单轮直连，首个有效提及优先于默认编排和主 Agent，后续消息恢复原模式。
-- [28-inter-agent-output.md](./specs/28-inter-agent-output.md) — 跨 Agent 输出获取与协作
-- [29-parallel-worktree-and-interaction.md](./specs/29-parallel-worktree-and-interaction.md) — 并行 Worktree 隔离与 Agent 双向交互
-- [30-chat-ui-and-multimodal.md](./specs/30-chat-ui-and-multimodal.md) — 对话 UI 重构与图片多模态全链路
-- [31-shared-chat-history.md](./specs/31-shared-chat-history.md) — 同一会话中跨 Agent 的历史交接
-- [32-long-context.md](./specs/32-long-context.md) — 长对话的共享摘要、最近原文与检索
+- [能力与设计索引](./openspec/project.md) 按主题关联正式契约与技术设计。
+- [正式契约](./openspec/specs/) 记录当前要求与验收场景。
+- [变更目录](./openspec/changes/) 保存提案、设计、增量规格和任务清单。
+- [架构设计](./docs/architecture/) 保留技术细节和历史编号。下文及项目中的 Spec 编号均可通过索引查找。
 
 ### `skills/`（可复用开发任务模板）
 
@@ -345,7 +300,7 @@ Codex adapter 额外约束：运行时 `CODEX_HOME` / `CODEX_SQLITE_HOME` 始终
 
 ## 9. 文档维护
 
-- 专题开发文档统一放在 [specs/](./specs/)，优先更新已有规格，独立专题按现有编号顺延并更新 §8 索引。项目概览放在 [docs/OVERVIEW.md](./docs/OVERVIEW.md)。
-- specs 与代码冲突时，**以 spec 为准**，先改代码或改 spec（选你认为对的，但要写明）
+- 行为变更通过 `openspec/changes/` 提出，合并到 `openspec/specs/` 后生效。技术设计放入 `docs/architecture/` 并更新 `openspec/project.md` 索引。项目概览放在 `docs/OVERVIEW.md`。
+- 正式契约与代码冲突时，**以 spec 为准**，先改代码或改 spec（选你认为对的，但要写明）
 - 修改架构原则（§3）或安全约束（§5）必须经过讨论，不可单方面提交
 - 本文档与 specs 不堆砌历史决策记录，过时内容直接删除（git log 是历史的归宿）

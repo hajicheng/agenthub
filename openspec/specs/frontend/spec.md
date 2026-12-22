@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines client state, event application, and major UI boundaries. Detailed frontend notes live in `specs/09-frontend-architecture.md`.
+Defines client state, event application, and major UI boundaries. Detailed frontend notes live in [09-frontend-architecture.md](../../../docs/architecture/09-frontend-architecture.md).
 
 ## Requirements
 

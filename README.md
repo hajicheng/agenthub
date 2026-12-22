@@ -326,7 +326,7 @@ Key docs:
 - [CLAUDE.md](./CLAUDE.md): project rules for AI collaborators
 - [OVERVIEW.md](./docs/OVERVIEW.md): codebase map and current implementation status
 - [openspec/project.md](./openspec/project.md): OpenSpec capability index
-- [specs/](./specs): detailed numbered specs
+- [OpenSpec contracts](./openspec/specs/) and [architecture notes](./docs/architecture/)
 
 ---
 

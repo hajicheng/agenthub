@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines the AgentPlatformAdapter contract and provider-specific boundaries. Detailed adapter notes live in `specs/05-adapter-interface.md`.
+Defines the AgentPlatformAdapter contract and provider-specific boundaries. Detailed adapter notes live in [05-adapter-interface.md](../../../docs/architecture/05-adapter-interface.md).
 
 ## Requirements
 

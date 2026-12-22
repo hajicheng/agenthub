@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines the event contract connecting adapters, AgentRunner persistence, WebSocket transport, and frontend reducers. Detailed event shape lives in `specs/02-stream-events.md`.
+Defines the event contract connecting adapters, AgentRunner persistence, WebSocket transport, and frontend reducers. Detailed event shape lives in [02-stream-events.md](../../../docs/architecture/02-stream-events.md).
 
 ## Requirements
 
@@ -16,7 +16,7 @@ All agent output, tool activity, artifact creation, pending approvals, dispatch 
 - **AND** EventBus publishes the same event to WebSocket subscribers.
 
 ### Requirement: WebSocket transport SHALL support gap recovery
-The `/api/ws/events` endpoint SHALL require an `init` request before live delivery. EventBus SHALL keep a bounded replay buffer, and every `stream.event` notification SHALL carry an `eventId` (`<bootId>-<seq>`). Local clients SHALL discover the FastAPI port via `GET /api/health`. Details live in `specs/02-stream-events.md` §断线恢复.
+The `/api/ws/events` endpoint SHALL require an `init` request before live delivery. EventBus SHALL keep a bounded replay buffer, and every `stream.event` notification SHALL carry an `eventId` (`<bootId>-<seq>`). Local clients SHALL discover the FastAPI port via `GET /api/health`. Details live in [02-stream-events.md](../../../docs/architecture/02-stream-events.md) §断线恢复.
 
 #### Scenario: Short disconnect
 - **WHEN** a client reconnects and supplies a `lastEventId` in the `init` data that is still covered by the replay buffer

@@ -27,6 +27,6 @@
 
 ## 5. Documentation And Verification
 
-- [x] 5.1 Update `specs/10-agent-builder.md` with the new creation-mode choice and conversational draft flow.
+- [x] 5.1 Update `docs/architecture/10-agent-builder.md` with the new creation-mode choice and conversational draft flow.
 - [x] 5.2 Run OpenSpec validation for `add-agent-create-wizard`.
 - [x] 5.3 Run targeted unit tests, typecheck, and lint without running `pnpm build`.

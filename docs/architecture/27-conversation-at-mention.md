@@ -2,7 +2,7 @@
 
 > **Status**：Implemented（已实现）
 > **前置规格**：[`06-orchestrator-flow.md`](./06-orchestrator-flow.md)、[`26-conversation-default-workflow-dispatch.md`](./26-conversation-default-workflow-dispatch.md)
-> **架构约定**：严格遵循 [`CLAUDE.md`](../CLAUDE.md) 五层分层、安全护栏与单向数据流
+> **架构约定**：严格遵循 [`CLAUDE.md`](../../CLAUDE.md) 五层分层、安全护栏与单向数据流
 
 ---
 
@@ -34,7 +34,7 @@ Spec 26 落地后，绑定了工作流的会话默认直接按编排执行，大
 
 ### 2.1 消息发送路由优先级（后端单一事实源）
 
-在 [`backend/app/services/conversation_service.py`](../backend/app/services/conversation_service.py) 的 `send_message()` 中，统一按以下优先级判定本次消息的派发目标：
+在 [`backend/app/services/conversation_service.py`](../../backend/app/services/conversation_service.py) 的 `send_message()` 中，统一按以下优先级判定本次消息的派发目标：
 
 ```mermaid
 flowchart TD
@@ -89,7 +89,7 @@ flowchart TD
 
 ### 3.1 后端 REST API
 
-#### `POST /api/conversations/{conv_id}/messages`（[`backend/app/routers/conversations.py`](../backend/app/routers/conversations.py)）
+#### `POST /api/conversations/{conv_id}/messages`（[`backend/app/routers/conversations.py`](../../backend/app/routers/conversations.py)）
 
 **请求体扩展**：
 
@@ -106,7 +106,7 @@ flowchart TD
 - `mentionedAgentIds`: 可选 `list[str]`；若传入非列表或包含非字符串元素，返回 `400 Invalid mentionedAgentIds`。
 - 响应体维持原普通 Agent 运行格式：`{ "messageId": "msg_...", "runIds": ["run_..."] }`（HTTP `202`）。
 
-### 3.2 前端 API 类型（[`src/lib/api.ts`](../src/lib/api.ts)）
+### 3.2 前端 API 类型（[`src/lib/api.ts`](../../src/lib/api.ts)）
 
 ```ts
 export interface SendMessageBody {
@@ -122,7 +122,7 @@ export interface SendMessageBody {
 
 ## 4. 后端详细改动设计
 
-### 4.1 [`backend/app/services/conversation_service.py`](../backend/app/services/conversation_service.py)
+### 4.1 [`backend/app/services/conversation_service.py`](../../backend/app/services/conversation_service.py)
 
 1. **`insert_user_message()`**：
    - 将 `mentioned_agent_ids` 参数从硬编码 `'[]'` 改为 `json.dumps(message.get("mentionedAgentIds") or [], ensure_ascii=False)`。
@@ -139,7 +139,7 @@ export interface SendMessageBody {
    - `edit_and_resend_latest_user_message`：若编辑后的新内容解析出 `@Agent`，跳过 Orchestrator 前置校验并由 `send_message` 直连目标 Agent。
    - `regenerate_latest_response`：若 `latest_user["mentionedAgentIds"]` 非空，校验首项存在后将其作为 `responder`。
 
-### 4.2 [`backend/app/routers/conversations.py`](../backend/app/routers/conversations.py)
+### 4.2 [`backend/app/routers/conversations.py`](../../backend/app/routers/conversations.py)
 
 - `post_message` 读取并校验 `body.get("mentionedAgentIds")`，传入 `send_message(..., mentioned_agent_ids=mentioned_ids)`。
 
@@ -149,7 +149,7 @@ export interface SendMessageBody {
 
 ### 5.1 新增 `@Agent` 选择菜单组件（`src/components/mention-menu.tsx`）
 
-复用 [`src/components/slash-command-menu.tsx`](../src/components/slash-command-menu.tsx) 的定位与键盘交互范式：
+复用 [`src/components/slash-command-menu.tsx`](../../src/components/slash-command-menu.tsx) 的定位与键盘交互范式：
 
 - **分组与排序**：
   1. **当前会话成员**（`conversation.agentIds` 中的 Agent，展示 `<AgentAvatar />` + 名称 + `adapterName` 徽标）；
@@ -157,7 +157,7 @@ export interface SendMessageBody {
 - **过滤**：按 `name`、`id`、`adapterName`、`description` 大小写不敏感子串过滤。
 - **空态**：无匹配项时自动隐藏菜单，不阻塞正常输入。
 
-### 5.2 输入框集成（[`src/components/message-input.tsx`](../src/components/message-input.tsx)）
+### 5.2 输入框集成（[`src/components/message-input.tsx`](../../src/components/message-input.tsx)）
 
 1. **触发检测（`detectMentionTrigger(text, cursor)`）**：
    - 查找光标前最后一个 `@`，要求 `@` 位于位置 `0` 或前一个字符为空白（`\s`）；
@@ -172,7 +172,7 @@ export interface SendMessageBody {
      - 若当前有普通 `activeRun` 正在运行，且目标 `@Agent` 与 `activeRun.agentId` 不同，拦截发送并提示先停止当前回复，避免错入旧 Agent 队列。
    - 发送成功后清空 `selectedMentions`，不改动 `dispatchMode`。
 
-### 5.3 消息气泡 `@Agent` 高亮（[`src/components/message-item.tsx`](../src/components/message-item.tsx)）
+### 5.3 消息气泡 `@Agent` 高亮（[`src/components/message-item.tsx`](../../src/components/message-item.tsx)）
 
 - 当用户消息 `message.mentionedAgentIds.length > 0` 时，根据 `agents[id]?.name` 将正文中对应的 `@<AgentName>` 渲染为紧凑高亮样式（如 `rounded bg-primary/12 px-1 py-0.5 font-medium text-primary`），便于在聊天流中一眼区分「走编排的消息」与「单点 `@` 某 Agent 的消息」。
 
@@ -182,13 +182,13 @@ export interface SendMessageBody {
 
 | 层级 | 文件路径 | 改动摘要 |
 |---|---|---|
-| L3 后端 | [`backend/app/services/conversation_service.py`](../backend/app/services/conversation_service.py) | `insert_user_message` 持久化 `mentioned_agent_ids`；新增 `_resolve_mentioned_agents`；`send_message` / `edit` / `regenerate` 支持 `@Agent` 直连路由 |
-| L3 后端 | [`backend/app/routers/conversations.py`](../backend/app/routers/conversations.py) | `post_message` 解析校验 `mentionedAgentIds` |
-| L4 前端 | [`src/lib/api.ts`](../src/lib/api.ts) | `SendMessageBody` 新增 `mentionedAgentIds?: string[]` |
+| L3 后端 | [`backend/app/services/conversation_service.py`](../../backend/app/services/conversation_service.py) | `insert_user_message` 持久化 `mentioned_agent_ids`；新增 `_resolve_mentioned_agents`；`send_message` / `edit` / `regenerate` 支持 `@Agent` 直连路由 |
+| L3 后端 | [`backend/app/routers/conversations.py`](../../backend/app/routers/conversations.py) | `post_message` 解析校验 `mentionedAgentIds` |
+| L4 前端 | [`src/lib/api.ts`](../../src/lib/api.ts) | `SendMessageBody` 新增 `mentionedAgentIds?: string[]` |
 | L5 前端 | `src/components/mention-menu.tsx`（新增） | `@Agent` 弹出选择菜单（当前会话成员优先 + 全局 Agent 分组） |
-| L5 前端 | [`src/components/message-input.tsx`](../src/components/message-input.tsx) | `@` 触发检测、键盘选择、直连提示、发送携带 `mentionedAgentIds`、运行态边界保护 |
-| L5 前端 | [`src/components/message-item.tsx`](../src/components/message-item.tsx) | 用户消息内 `@Agent` 高亮渲染 |
-| 规范同步 | [`openspec/specs/orchestrator/spec.md`](../openspec/specs/orchestrator/spec.md) & [`CLAUDE.md`](../CLAUDE.md) | 补充显式 `@Agent` 单轮跳过 Orchestrator/编排的契约与 Spec 27 索引 |
+| L5 前端 | [`src/components/message-input.tsx`](../../src/components/message-input.tsx) | `@` 触发检测、键盘选择、直连提示、发送携带 `mentionedAgentIds`、运行态边界保护 |
+| L5 前端 | [`src/components/message-item.tsx`](../../src/components/message-item.tsx) | 用户消息内 `@Agent` 高亮渲染 |
+| 规范同步 | [`openspec/specs/orchestrator/spec.md`](../../openspec/specs/orchestrator/spec.md) & [`CLAUDE.md`](../../CLAUDE.md) | 补充显式 `@Agent` 单轮跳过 Orchestrator/编排的契约与 Spec 27 索引 |
 
 ---
 

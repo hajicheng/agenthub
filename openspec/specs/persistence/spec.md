@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines SQLite/Drizzle physical schema and key storage. Detailed schema notes live in `specs/08-db-schema.md`.
+Defines SQLite/Drizzle physical schema and key storage. Detailed schema notes live in [08-db-schema.md](../../../docs/architecture/08-db-schema.md).
 
 ## Requirements
 

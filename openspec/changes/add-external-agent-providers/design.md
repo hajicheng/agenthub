@@ -1,6 +1,6 @@
 # Design
 
-> Detailed numbered spec: `specs/22-external-agent-providers.md`.
+> Detailed numbered spec: `docs/architecture/22-external-agent-providers.md`.
 
 ## Context
 

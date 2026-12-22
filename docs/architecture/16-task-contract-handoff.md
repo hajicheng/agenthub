@@ -1,6 +1,6 @@
 # 16 - Task Contract Artifact Handoff
 
-This spec supplements Spec 06 (Orchestrator flow) and Spec 07 (tools) with structured task contracts for multi-agent artifact handoff.
+> Historical DAG design. Current assignments use [individual delegation](../../openspec/specs/orchestrator/spec.md).
 
 ## Dispatch Plan Contract
 

@@ -2,7 +2,7 @@
 
 > **这份文档是给 AI / 新对话窗口的「全貌速览」**：读完它,不翻代码也能掌握项目做了什么、怎么分层、代码在哪、当前进度。
 >
-> 与其它文档的分工：`OVERVIEW.md` 给**地图**（做了什么 / 代码在哪）· `CLAUDE.md` 定**规则**（怎么做 / 不做什么）· `specs/` 定**规格**（每个模块的字段与契约）· `skills/` 给**配方**（扩展任务步骤化指南）· `docs/AI-COLLABORATION.md` 记**协作方法**（方法论复盘 + 实录佐证）· `README.md` 面向**人类用户**（安装 / 快速开始）。
+> 与其它文档的分工：`OVERVIEW.md` 给**地图**（做了什么 / 代码在哪）· `CLAUDE.md` 定**规则**（怎么做 / 不做什么）· `openspec/specs/` 定**规格**（每个模块的字段与契约）· `skills/` 给**配方**（扩展任务步骤化指南）· `docs/AI-COLLABORATION.md` 记**协作方法**（方法论复盘 + 实录佐证）· `README.md` 面向**人类用户**（安装 / 快速开始）。
 >
 > ⚠️ 下篇「代码地图」相对稳定;「附录·当前现状」会随开发过时 —— **以 `git log` 与代码为准**。最后更新见文末。
 
@@ -41,10 +41,10 @@ L1 Persistence                          backend/app/db/（SQLite） + workspace 
 用户发消息 → API 路由 → `AgentRunner` 起 run → 选 `Adapter` 调 LLM → Adapter 吐 **`StreamEvent`** → AgentRunner 持久化 + 经 `EventBus` 推 WebSocket → 前端 `stream-provider` 收事件 → `app-store` reducer 应用 → UI 重渲染。
 
 **核心契约（改动必读对应 spec）**：
-- **`StreamEvent` 联合类型**是粘合全系统的事件协议（`specs/02`）。
-- **Message = parts 数组**（text / thinking / tool_use / artifact_ref …），不是 markdown 字符串（`specs/03`）。
-- **Artifact 独立于 Message**,有自己的生命周期与版本链（`specs/04`）。
-- **Orchestrator 由 AgentRunner 运行**，通过 `delegate_task` 逐项委派（`specs/06`）。
+- **`StreamEvent` 联合类型**是粘合全系统的事件协议（`docs/architecture/02`）。
+- **Message = parts 数组**（text / thinking / tool_use / artifact_ref …），不是 markdown 字符串（`docs/architecture/03`）。
+- **Artifact 独立于 Message**,有自己的生命周期与版本链（`docs/architecture/04`）。
+- **Orchestrator 由 AgentRunner 运行**，通过 `delegate_task` 逐项委派（`docs/architecture/06`）。
 
 ### 3. 功能现状矩阵
 
@@ -126,8 +126,8 @@ DB 文件：`.agenthub-data/agenthub.db`;workspace：`.agenthub-data/workspaces/
 `types.ts`（**`StreamEvent` / `MessagePart` 等跨层类型,改动牵一发动全身**） · `constants.ts` · `model-registry.ts`（模型清单） · `ppt-theme.ts`（`PptTheme` 解析 + 专业默认,预览/导出共用）。
 
 ### 桌面（`electron/`）& 移动（`apps/mobile/`）
-- Electron：`main.ts`（主进程） · `paths.ts`（userData 路径迁移） · `server-bootstrap.ts`（拉起 Next standalone）。`specs/12`。
-- 移动：`apps/mobile/`（Capacitor 伴随客户端,monorepo workspace `@agenthub/mobile`）。`specs/14`。
+- Electron：`main.ts`（主进程） · `paths.ts`（userData 路径迁移） · `server-bootstrap.ts`（拉起 Next standalone）。`docs/architecture/12`。
+- 移动：`apps/mobile/`（Capacitor 伴随客户端,monorepo workspace `@agenthub/mobile`）。`docs/architecture/14`。
 
 ### 测试（`e2e/` + `*.test.ts`）
 - 单元：`src/**/*.test.ts`（Vitest 纯函数：security / workspace-utils / dispatch-plan / artifact-content / ppt-export / ppt-theme）。
@@ -152,7 +152,7 @@ DB 文件：`.agenthub-data/agenthub.db`;workspace：`.agenthub-data/workspaces/
 - 移动端伴随 App 配对通信打通
 
 ### ⚠️ 关键约定（动手前必看）
-- 改实体字段时同步 `specs/01`。改事件时同步 `specs/02`。改 Bash 黑名单时同步 `specs/11` 和 `backend/app/services/security.py`。
+- 改实体字段时同步 `docs/architecture/01`。改事件时同步 `docs/architecture/02`。改 Bash 黑名单时同步 `docs/architecture/11` 和 `backend/app/services/security.py`。
 - 所有 LLM 调用必带 `AbortSignal`;跨进程输入（API body / LLM 输出）必经 zod 校验;fs/bash 必过 Workspace 沙箱。
 - 完整协作规则见 `CLAUDE.md`。
 

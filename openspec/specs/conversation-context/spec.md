@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines cross-run history serialization, pinned message injection, and context compaction. Detailed context rules live in `specs/13-conversation-context.md`.
+Defines cross-run history serialization, pinned message injection, and context compaction. Detailed context rules live in [13-conversation-context.md](../../../docs/architecture/13-conversation-context.md).
 
 ## Requirements
 
@@ -97,3 +97,12 @@ Ordinary chat SHALL reuse a bounded incremental summary across agents, keep rece
 - **THEN** automatic and manual compaction use that model independently of the active agent, using global credentials only.
 - **AND** the history trigger defaults to 75 percent and the estimated summary cap defaults to 4000 tokens. Both are configurable.
 - **AND** if local fallback is disabled, failed model calls preserve the previous summary boundary and native sessions without blocking ordinary chat.
+
+
+### Requirement: Peer handoff on native resume
+
+Ordinary chat SHALL deliver previously unseen public peer turns with speaker and message identity in chronological order, excluding reasoning and raw tools. Handoff MUST fit the remaining context and 64000 UTF-8 bytes.
+
+#### Scenario: Returning to an earlier agent
+- **WHEN** another agent answered since the native thread last received history
+- **THEN** the returning agent sees the attributed answer within budget or receives retrieval IDs for omitted turns. Confirmed delivery is not repeated.

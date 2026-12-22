@@ -1,7 +1,7 @@
 # Skill：新增一个工具
 
 > **目的**:给 Agent 加一个内置工具(LLM 可调用的 function),如 `read_artifact`、`fs_write`、`bash`。
-> **契约文档**:`specs/07-tools.md`。
+> **[正式契约](../openspec/specs/tools/spec.md)**，设计参考 `docs/architecture/07-tools.md`。
 > *行号基线:commit `b60c4f8`。对不上时按符号名搜索。*
 
 ---
@@ -16,7 +16,7 @@
 
 ## 前置阅读
 
-1. `specs/07-tools.md` —— 工具清单、签名约定、命名规则、错误契约。
+1. `docs/architecture/07-tools.md` —— 工具清单、签名约定、命名规则、错误契约。
 2. `src/server/tools/types.ts` —— `ToolDef` / `ToolContext` / `ToolResult`。
 3. `src/server/tools/read-artifact.ts` —— **最简模板**(纯读、zod 校验、按会话 scope)。
 4. `src/server/tools/registry.ts` —— 注册 + `execute`(事实上的 ToolExecutor)。
@@ -116,7 +116,7 @@ function buildRegistry(): ToolRegistry {
 
 ### 5. 同步 spec 07
 
-`specs/07-tools.md`:内置工具清单表(`:69-77`)加一行 + 写一节 `### my_tool`。
+`docs/architecture/07-tools.md`:内置工具清单表(`:69-77`)加一行 + 写一节 `### my_tool`。
 
 ---
 
@@ -156,4 +156,4 @@ function buildRegistry(): ToolRegistry {
 - [ ] 碰 fs/bash 的:路径全过 `assertPathWithinWorkspace`,cwd 为 effective cwd
 - [ ] 长操作尊重 `ctx.abortSignal`
 - [ ] registry 注册了;UI `AVAILABLE_TOOLS` 加了(若需用户可勾)
-- [ ] `specs/07` 已同步;引入禁用命令的同步了 `security.ts` + spec 11
+- [ ] `openspec/specs/tools/spec.md` 与 `docs/architecture/07` 已同步;引入禁用命令的同步了 `security.ts` + spec 11

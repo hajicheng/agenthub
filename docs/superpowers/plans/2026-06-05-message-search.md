@@ -8,7 +8,7 @@
 
 **Tech Stack:** Next.js 16 App Router, Drizzle + better-sqlite3, SQLite FTS5, Zustand + Immer, shadcn/ui (Dialog + Command), zod, vitest, Playwright.
 
-**Spec:** `specs/16-message-search.md`
+**Spec:** `docs/architecture/16-message-search.md`
 
 **Branch:** `spec/search` (already created; this plan executes on a sub-branch or directly on `spec/search` — see Task 0).
 
@@ -1864,7 +1864,7 @@ git commit -m "test(search): add E2E test for global search flow"
 
 - [ ] **Step 1: Walk the spec's acceptance checklist**
 
-Open `specs/16-message-search.md` § 12. For each item, verify by hand or by re-running the relevant test:
+Open `docs/architecture/16-message-search.md` § 12. For each item, verify by hand or by re-running the relevant test:
 
 - [ ] ⌘K 唤起弹窗，ESC 关闭
 - [ ] 输入 → 200ms 内看到结果（建一个 1k 消息测试集）

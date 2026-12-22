@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines AgentHub-managed tools, approval boundaries, and adapter-specific tool ownership. Detailed tool specs live in `specs/07-tools.md`.
+Defines AgentHub-managed tools, approval boundaries, and adapter-specific tool ownership. Detailed tool specs live in [07-tools.md](../../../docs/architecture/07-tools.md).
 
 ## Requirements
 
@@ -108,10 +108,9 @@ AgentHub MUST provide an `ask_user` tool for finite user choices. The tool SHALL
 - **AND** emits the pending question through the conversation event stream
 - **AND** returns the selected answers to the agent after the user responds.
 
-#### Scenario: Orchestrator plan has a key ambiguity
-- **WHEN** the Orchestrator plan stage needs a blocking clarification expressible as 2-4 options
-- **THEN** the plan stage may call `ask_user` before `plan_tasks`
-- **AND** the aggregate stage does not expose `ask_user`.
+#### Scenario: Lead needs clarification
+- **WHEN** the lead with question tooling needs a blocking clarification expressible as 2-4 options
+- **THEN** the lead may call `ask_user` before `delegate_task`.
 
 ### Requirement: Web app artifacts SHALL be deployable to preview URLs
 
@@ -212,3 +211,20 @@ Ordinary chat SHALL offer a read-only search_chat_history tool for public comple
 #### Scenario: A short keyword appears only in private reasoning
 - **WHEN** an agent searches for the keyword
 - **THEN** the result excludes reasoning, tool payloads, isolated runs and other conversations, including on the short-query fallback.
+
+
+### Requirement: Bounded peer output access
+
+list_agent_runs, read_agent_output and wait_agent_run SHALL enforce conversation access settings. Reads MUST redact secrets before pagination and bound pages to 30000 UTF-8 bytes.
+
+#### Scenario: Concurrent completion
+- **WHEN** a caller waits for another run
+- **THEN** the waiter subscribes before reading state, rejects self waits and cycles and releases the subscription on completion, abort or timeout.
+
+### Requirement: Structured results
+
+Delegated and workflow runs with outputSchema SHALL validate submit_output against Draft 2020-12 and enforce a 200000 byte limit.
+
+#### Scenario: Corrected result
+- **WHEN** a valid submission follows a validation error
+- **THEN** the result is persisted and run.output_submitted wakes output waiters.

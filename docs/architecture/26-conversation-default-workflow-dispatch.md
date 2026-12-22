@@ -2,7 +2,7 @@
 
 > **Status**：Implemented（已实现）
 > **前置规格**：[`24-workflow-orchestration.md`](./24-workflow-orchestration.md)、[`25-agent-first-workflow-canvas.md`](./25-agent-first-workflow-canvas.md)
-> **架构约定**：严格遵循 [`CLAUDE.md`](../CLAUDE.md) 五层分层、安全护栏与单向数据流
+> **架构约定**：严格遵循 [`CLAUDE.md`](../../CLAUDE.md) 五层分层、安全护栏与单向数据流
 
 ---
 
@@ -13,7 +13,7 @@
 在 Spec 24 / 25 落地后，用户在「新建对话」中可以直接选择（或自动预选全局默认的）工作流编排，并在 `conversations.workflow_id` 中建立绑定。但实际进入对话后存在明显的心智断层：
 
 1. **绑定了编排却不走编排**：Spec 24 原约定「普通发送沿用聊天流程」，导致用户在绑定了编排的会话里直接打字回车，实际触发的是普通单聊/群聊（`AgentRunner`），并不会按画布编排执行；必须手动输入 `/workflow <任务>` 或点顶栏弹窗再填一遍输入才能触发。
-2. **附件与引用被 `/workflow` 链路挡住**：当前 [`conversation_service.py`](../backend/app/services/conversation_service.py) 仅在 `len(parts) == 1 and not parent_message_id and not attachment_ids` 时解析工作流触发，带图片/文件附件或引用回复时无法走编排。
+2. **附件与引用被 `/workflow` 链路挡住**：当前 [`conversation_service.py`](../../backend/app/services/conversation_service.py) 仅在 `len(parts) == 1 and not parent_message_id and not attachment_ids` 时解析工作流触发，带图片/文件附件或引用回复时无法走编排。
 3. **编排运行中缺少输入防重**：`MessageInput` 目前只感知 `AgentRun` 的运行态，不感知 `WorkflowRun` 的运行态；若直接放开默认按编排发送，用户连续发送容易并发拉起两套相同的本地 CLI 编排，造成工作区竞争。
 
 ### 1.2 核心目标
@@ -34,7 +34,7 @@
 
 ### 2.1 消息发送路由优先级（后端单一事实源）
 
-在 [`backend/app/services/conversation_service.py`](../backend/app/services/conversation_service.py) 的 `send_message()` 中，统一按以下优先级判定本次消息的派发目标：
+在 [`backend/app/services/conversation_service.py`](../../backend/app/services/conversation_service.py) 的 `send_message()` 中，统一按以下优先级判定本次消息的派发目标：
 
 ```mermaid
 flowchart TD
@@ -93,7 +93,7 @@ flowchart TD
 
 ### 3.1 后端 REST API
 
-#### `POST /api/conversations/{conv_id}/messages`（[`backend/app/routers/conversations.py`](../backend/app/routers/conversations.py)）
+#### `POST /api/conversations/{conv_id}/messages`（[`backend/app/routers/conversations.py`](../../backend/app/routers/conversations.py)）
 
 **请求体扩展**：
 
@@ -117,7 +117,7 @@ flowchart TD
 
 聊天页发送 `{"action":"cancel"}`。后端按运行 ID 查找所属工作流并调用 `workflow_engine.control`，返回 202 表示已受理。运行不存在返回 404，状态冲突返回 409，其他动作返回 422。最终状态由全局事件连接同步。
 
-### 3.2 前端 API 类型（[`src/lib/api.ts`](../src/lib/api.ts)）
+### 3.2 前端 API 类型（[`src/lib/api.ts`](../../src/lib/api.ts)）
 
 在 `sendMessage` 参数类型中新增可选字段：
 
@@ -139,14 +139,14 @@ export async function sendMessage(
 
 ## 4. 后端详细改动设计
 
-### 4.1 [`backend/app/workflow/triggers.py`](../backend/app/workflow/triggers.py)
+### 4.1 [`backend/app/workflow/triggers.py`](../../backend/app/workflow/triggers.py)
 
 扩展 `handle_workflow_command` 支持接收可选的 `input_data: dict[str, Any] | None = None` 与 `trigger_message_id: str | None = None`：
 - 当传入 `input_data` 时，直接透传给 `workflow_engine.start(chosen['id'], idempotency_key, input_data, conversation_id=conversation_id, trigger_type='message')`（确保包含 `text` 字段）。
 - 当 `input_data` 为空时，沿用原有 `{'text': input_text}`，100% 向下兼容。
 - 幂等键使用 `f'msg:{trigger_message_id}'`（有 `trigger_message_id` 时）或 `f'cmd:{uuid4().hex}'`，防止重试造成重复启动。
 
-### 4.2 [`backend/app/services/conversation_service.py`](../backend/app/services/conversation_service.py)
+### 4.2 [`backend/app/services/conversation_service.py`](../../backend/app/services/conversation_service.py)
 
 1. **`send_message()`**：
    - 新增参数 `dispatch_mode: Literal["workflow", "chat"] | None = None`。
@@ -162,7 +162,7 @@ export async function sendMessage(
    - 撤回前按 `trigger_message_id` 查询普通顶层 AgentRun。命中时校验 responder，并以 `dispatch_mode="chat"` 重发。否则沿用会话默认模式，纯外部编排无需 Orchestrator。显式命令仍然优先。
    - 返回值透传 `sent.get("messages")` 与 `sent.get("workflow")`，并在 `sent["runIds"]` 为空时安全跳过 `agent_runs` 的 `rollback_snapshot_json` 更新。
 
-### 4.3 [`backend/app/routers/conversations.py`](../backend/app/routers/conversations.py)
+### 4.3 [`backend/app/routers/conversations.py`](../../backend/app/routers/conversations.py)
 
 - `post_message` 读取并校验 `body.get("dispatchMode")`（仅允许 `None | "workflow" | "chat"`），传入 `send_message(..., dispatch_mode=dispatch_mode)`。
 - 捕获 `RuntimeError`（活跃工作流冲突）返回 `status_code=409`；捕获 `ValueError` 返回 `status_code=400`。
@@ -171,7 +171,7 @@ export async function sendMessage(
 
 ## 5. 前端 UI 与交互设计
 
-### 5.1 输入框模式切换器（[`src/components/message-input.tsx`](../src/components/message-input.tsx)）
+### 5.1 输入框模式切换器（[`src/components/message-input.tsx`](../../src/components/message-input.tsx)）
 
 1. **状态管理**：
    - 读取当前会话的 `boundWorkflowId = conversation?.workflowId ?? null`。
@@ -211,7 +211,7 @@ export async function sendMessage(
 4. **斜杠命令提示文案微调**：
    - `/workflow` 命令说明更新为：`临时指定其他工作流运行：/workflow <名称或 ID> -- <任务>（已绑定会话直接发送即可执行）`。
 
-### 5.2 新建对话弹窗提示（[`src/components/new-conversation-dialog.tsx`](../src/components/new-conversation-dialog.tsx)）
+### 5.2 新建对话弹窗提示（[`src/components/new-conversation-dialog.tsx`](../../src/components/new-conversation-dialog.tsx)）
 
 - 当选中了工作流时，底部提示文案从「参与 Agent 由编排自动关联」微调为：**「创建后发消息默认按此编排执行」**，在创建前即建立准确预期。
 
@@ -221,15 +221,15 @@ export async function sendMessage(
 
 | 层级 | 文件路径 | 改动摘要 |
 |---|---|---|
-| L3 后端 | [工作流引擎](../backend/app/workflow/workflow_engine.py) | 在同一事务内检查冲突、保存消息并创建运行 |
-| L3 后端 | [工作流路由](../backend/app/routers/workflows.py) | 提供停止编排的 REST 接口 |
-| L3 后端 | [`backend/app/workflow/triggers.py`](../backend/app/workflow/triggers.py) | `handle_workflow_command` 支持 `input_data` 与 `trigger_message_id` 幂等键 |
-| L3 后端 | [`backend/app/services/conversation_service.py`](../backend/app/services/conversation_service.py) | `send_message` 增加默认工作流派发分支、活跃运行防重、附件/引用透传；兼容 `edit_and_resend_latest_user_message` |
-| L3 后端 | [`backend/app/routers/conversations.py`](../backend/app/routers/conversations.py) | `post_message` 解析校验 `dispatchMode`，`RuntimeError` 映射为 HTTP 409 |
-| L4 前端 | [`src/lib/api.ts`](../src/lib/api.ts) | `sendMessage` 参数补充 `dispatchMode?: 'workflow' | 'chat'` |
-| L5 前端 | [`src/components/message-input.tsx`](../src/components/message-input.tsx) | 新增编排/普通模式切换胶囊、动态 placeholder、活跃 `WorkflowRun` 状态与停止按钮 |
-| L5 前端 | [`src/components/new-conversation-dialog.tsx`](../src/components/new-conversation-dialog.tsx) | 底部提示文案同步为「创建后发消息默认按此编排执行」 |
-| 文档 | [`specs/24-workflow-orchestration.md`](../specs/24-workflow-orchestration.md) & [`CLAUDE.md`](../CLAUDE.md) | 同步更新 Spec 24 Phase 1 描述与 CLAUDE.md Spec 索引 |
+| L3 后端 | [工作流引擎](../../backend/app/workflow/workflow_engine.py) | 在同一事务内检查冲突、保存消息并创建运行 |
+| L3 后端 | [工作流路由](../../backend/app/routers/workflows.py) | 提供停止编排的 REST 接口 |
+| L3 后端 | [`backend/app/workflow/triggers.py`](../../backend/app/workflow/triggers.py) | `handle_workflow_command` 支持 `input_data` 与 `trigger_message_id` 幂等键 |
+| L3 后端 | [`backend/app/services/conversation_service.py`](../../backend/app/services/conversation_service.py) | `send_message` 增加默认工作流派发分支、活跃运行防重、附件/引用透传；兼容 `edit_and_resend_latest_user_message` |
+| L3 后端 | [`backend/app/routers/conversations.py`](../../backend/app/routers/conversations.py) | `post_message` 解析校验 `dispatchMode`，`RuntimeError` 映射为 HTTP 409 |
+| L4 前端 | [`src/lib/api.ts`](../../src/lib/api.ts) | `sendMessage` 参数补充 `dispatchMode?: 'workflow' | 'chat'` |
+| L5 前端 | [`src/components/message-input.tsx`](../../src/components/message-input.tsx) | 新增编排/普通模式切换胶囊、动态 placeholder、活跃 `WorkflowRun` 状态与停止按钮 |
+| L5 前端 | [`src/components/new-conversation-dialog.tsx`](../../src/components/new-conversation-dialog.tsx) | 底部提示文案同步为「创建后发消息默认按此编排执行」 |
+| 文档 | [`docs/architecture/24-workflow-orchestration.md`](../../docs/architecture/24-workflow-orchestration.md) & [`CLAUDE.md`](../../CLAUDE.md) | 同步更新 Spec 24 Phase 1 描述与 CLAUDE.md Spec 索引 |
 
 ---
 

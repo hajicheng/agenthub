@@ -1,7 +1,7 @@
 # Skill：新增一种 Artifact 类型
 
 > **目的**:让产物面板支持一种新产物 kind(如**激活已存在但「死」的 `diff`**,或新增图表 / 表格)。
-> **契约文档**:`specs/04-artifacts.md`。
+> **[正式契约](../openspec/specs/artifacts/spec.md)**，设计参考 `docs/architecture/04-artifacts.md`。
 > *行号基线:commit `b60c4f8`。对不上时按符号名搜索。*
 
 ---
@@ -16,7 +16,7 @@
 
 ## 前置阅读
 
-1. `specs/04-artifacts.md` —— 产物类型、存储策略、渲染契约、版本链。
+1. `docs/architecture/04-artifacts.md` —— 产物类型、存储策略、渲染契约、版本链。
 2. `src/shared/types.ts` —— `ArtifactType`(`:36`)、`ArtifactContent` 联合(`:38-68`)、`DiffHunk`(`:70-76`)。
 3. `src/server/tools/write-artifact.ts` —— LLM 创建产物的唯一入口(zod + 规整)。
 4. `src/components/artifact-preview-panel.tsx` —— 渲染分发 + 版本切换 + iframe 沙箱。
@@ -84,7 +84,7 @@ case 'diff':
 
 ### 5. 同步 spec
 
-`specs/04-artifacts.md`:类型表(`:19-30`)、存储策略(`:34-42`)、MVP 接受类型说明(`:48`)、引用的 zod schema 块(`:50-57`)、渲染契约(`:149-171`)。
+`docs/architecture/04-artifacts.md`:类型表(`:19-30`)、存储策略(`:34-42`)、MVP 接受类型说明(`:48`)、引用的 zod schema 块(`:50-57`)、渲染契约(`:149-171`)。
 
 ---
 
@@ -121,4 +121,4 @@ diff「比较两个版本」依赖现成的版本链机制:
 - [ ] `ArtifactView` 加了渲染 case(确认没静默落到兜底)+ `TypeIcon` 加了图标
 - [ ] 渲染不可信 HTML 的复用了 `sandbox="allow-scripts"` iframe,没加 `allow-same-origin`
 - [ ] 没直接写 `artifacts` 表(只经 `write_artifact`)
-- [ ] `specs/04` 已同步
+- [ ] `openspec/specs/artifacts/spec.md` 与 `docs/architecture/04` 已同步

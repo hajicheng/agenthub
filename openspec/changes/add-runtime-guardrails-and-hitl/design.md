@@ -1,6 +1,6 @@
 # Design
 
-> Detailed numbered spec: `specs/18-runtime-guardrails-and-hitl.md`.
+> Detailed numbered spec: `docs/architecture/18-runtime-guardrails-and-hitl.md`.
 
 ## Context
 

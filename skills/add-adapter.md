@@ -1,7 +1,7 @@
 # Skill：新增一个 Adapter
 
 > **目的**:接入一个新的 agent 平台(如 Codex、OpenCode、Gemini CLI),让它能像 ClaudeCode / CustomAgent 一样被 Agent 选用。
-> **契约文档**:`specs/05-adapter-interface.md`。本指南是它的「落地配方」,并修正了 spec 与真实代码已漂移的几处(见 §坑 2)。
+> **[正式契约](../openspec/specs/adapters/spec.md)**，设计参考 `docs/architecture/05-adapter-interface.md`。本指南是它的「落地配方」,并修正了 spec 与真实代码已漂移的几处(见 §坑 2)。
 > *行号基线:commit `b60c4f8`。对不上时按符号名搜索。*
 
 ---
@@ -15,7 +15,7 @@
 
 ## 前置阅读
 
-1. `specs/05-adapter-interface.md` —— 接口契约、事件翻译职责、Abort 约定。
+1. `docs/architecture/05-adapter-interface.md` —— 接口契约、事件翻译职责、Abort 约定。
 2. `src/server/adapters/types.ts` —— `AgentPlatformAdapter` 接口 + `AdapterInput`(**以此为准**,不是 spec 里的)。
 3. `src/server/adapters/mock-adapter.ts` —— 最干净的骨架,新 adapter 照它抄。
 4. `src/server/adapters/custom-agent-adapter.ts` —— 真实 tool-loop 参考(流式解析 + 工具执行 + usage 上报)。
@@ -126,7 +126,7 @@ adapterName: z.enum(['custom', 'claude-code'])   // → 加 'codex'
 
 ### 7. 同步 spec
 
-`specs/05-adapter-interface.md`:状态表(`:11-16`)、CodexAdapter 节(`:413-423`)、新增步骤清单(`:455-464`)改成「已实现」。
+`docs/architecture/05-adapter-interface.md`:状态表(`:11-16`)、CodexAdapter 节(`:413-423`)、新增步骤清单(`:455-464`)改成「已实现」。
 
 ---
 
@@ -155,4 +155,4 @@ adapterName: z.enum(['custom', 'claude-code'])   // → 加 'codex'
 - [ ] 每个 LLM/网络调用都收了 `AbortSignal`,中止能静默退出
 - [ ] adapter 没碰 DB / 没推 SSE
 - [ ] `AdapterName` / registry / API enum / (UI) 四处一致,选它不会运行时抛错
-- [ ] `specs/05` 已同步;若顺手修了 spec 的漂移,在 commit 里说明
+- [ ] `openspec/specs/adapters/spec.md` 与 `docs/architecture/05` 已同步;若顺手修了 spec 的漂移,在 commit 里说明

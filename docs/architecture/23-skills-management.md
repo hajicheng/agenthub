@@ -4,7 +4,7 @@
 >
 > 参考对标：CC Switch Skills 管理（SSOT 中心仓 + 多目标勾选矩阵 + 未纳管扫描导入 + 远程仓库发现与更新）
 >
-> 关联规格：`specs/11-platform.md`（双平台路径与命令）、`specs/22-external-agent-providers.md`（外部 Provider 实例与 home 隔离）
+> 关联规格：`docs/architecture/11-platform.md`（双平台路径与命令）、`docs/architecture/22-external-agent-providers.md`（外部 Provider 实例与 home 隔离）
 
 ---
 

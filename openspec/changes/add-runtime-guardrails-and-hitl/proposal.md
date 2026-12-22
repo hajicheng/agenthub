@@ -1,6 +1,6 @@
 # Proposal
 
-> Detailed runtime and policy reference lives in `specs/18-runtime-guardrails-and-hitl.md`.
+> Detailed runtime and policy reference lives in `docs/architecture/18-runtime-guardrails-and-hitl.md`.
 
 ## Why
 

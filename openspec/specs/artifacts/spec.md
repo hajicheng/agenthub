@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines generated artifacts, versioning, previews, and export behavior. Detailed artifact content notes live in `specs/04-artifacts.md`.
+Defines generated artifacts, versioning, previews, and export behavior. Detailed artifact content notes live in [04-artifacts.md](../../../docs/architecture/04-artifacts.md).
 
 ## Requirements
 

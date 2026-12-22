@@ -1,6 +1,6 @@
 # Tasks
 
-> Detailed design and confirmed decisions live in `specs/22-external-agent-providers.md`. Ready for phased implementation.
+> Detailed design and confirmed decisions live in `docs/architecture/22-external-agent-providers.md`. Ready for phased implementation.
 
 ## Phase 1: Core Infrastructure, MCP Bridge, Codex & Claude Code CLI (P0)
 

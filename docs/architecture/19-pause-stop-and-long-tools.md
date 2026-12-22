@@ -12,12 +12,12 @@ AgentHub 在 Spec 18 中已具备 `DurableRuntime` SQLite 检查点、统一三�
 
 | 编号 | 当前代码现状 | 带来的体验问题 / 排障盲区 |
 |---|---|---|
-| **G1** | `AgentRunner.abort()` 同步写 DB 并推 `run.end`，同时用 `call_soon(task.cancel)` 异步取消任务；`withdraw` / `regenerate` 靠硬编码 `await asyncio.sleep(0.3)` 等清理（[conversation_service.py](../backend/app/services/conversation_service.py#L575)） | ① 点停止后立刻发新消息，可能与尚未退出的旧 Bash 进程并发写坏同一文件；② 0.3s 盲等既不保险又拖慢响应 |
-| **G2** | `_consume_stream` 按 100ms 节流刷盘 `_message_buffers`，而 `abort()` → `_finalize_run()` 未先把最后 `<100ms` 内存增量刷入 `messages.parts`（[agent_runner.py](../backend/app/runner/agent_runner.py#L827-L829)） | 点停止瞬间刷新页面，半截回复可能比 SSE 画面少最后几个字；新对话中途停止也未自动补标题 |
-| **G3** | `build_history_for()` 跨轮只抽纯文本与悬空工具（[conversation_context.py](../backend/app/services/conversation_context.py#L58-L78)），丢弃上一轮已完成工具的 `tool_use` / `tool_result` | 跑完 3 个 `fs_read` 后中途点停，用户再打字说「继续」，AI 忘记刚才读过的内容，会重新再读一遍文件 |
+| **G1** | `AgentRunner.abort()` 同步写 DB 并推 `run.end`，同时用 `call_soon(task.cancel)` 异步取消任务；`withdraw` / `regenerate` 靠硬编码 `await asyncio.sleep(0.3)` 等清理（[conversation_service.py](../../backend/app/services/conversation_service.py#L575)） | ① 点停止后立刻发新消息，可能与尚未退出的旧 Bash 进程并发写坏同一文件；② 0.3s 盲等既不保险又拖慢响应 |
+| **G2** | `_consume_stream` 按 100ms 节流刷盘 `_message_buffers`，而 `abort()` → `_finalize_run()` 未先把最后 `<100ms` 内存增量刷入 `messages.parts`（[agent_runner.py](../../backend/app/runner/agent_runner.py#L827-L829)） | 点停止瞬间刷新页面，半截回复可能比 SSE 画面少最后几个字；新对话中途停止也未自动补标题 |
+| **G3** | `build_history_for()` 跨轮只抽纯文本与悬空工具（[conversation_context.py](../../backend/app/services/conversation_context.py#L58-L78)），丢弃上一轮已完成工具的 `tool_use` / `tool_result` | 跑完 3 个 `fs_read` 后中途点停，用户再打字说「继续」，AI 忘记刚才读过的内容，会重新再读一遍文件 |
 | **G4** | `abort` 只能写入终态 `aborted`（不可原地点「继续执行」）；编辑重发/重生成中途点停无回滚机制 | 无法“暂停检查后再原地继续”；编辑重发后悔点停会在记录里留一条残缺回复 |
-| **G5** | `_bash_handler` 等命令完全退出后才一次性返回 `stdout/stderr`（[registry.py](../backend/app/tools/registry.py#L241-L301)）；无后台长任务管理 | 跑 3 分钟测试/构建时前端卡片一片空白干等，点停后已跑日志全丢；5~15 分钟超慢任务或未来 Spec 15 外部 MCP 慢工具会锁死聊天框 |
-| **G6** | `observability.py` 中 `trace_step` 在 `abort_event.is_set()` 时会无条件覆写 `status = "aborted"`（[observability.py](../backend/app/observability.py#L196-L197)），且工具调用/暂停/回滚/后台任务缺乏细粒度埋点 | ① `paused` / `rolled_back` / `backgrounded` 会被误记为 `aborted` 或 `failed`；② 无法在 Langfuse 中区分“工具超时 / 用户急停 / 正常失败 / 转后台”，也无法把脱离主协程的后台任务串联回原 Trace |
+| **G5** | `_bash_handler` 等命令完全退出后才一次性返回 `stdout/stderr`（[registry.py](../../backend/app/tools/registry.py#L241-L301)）；无后台长任务管理 | 跑 3 分钟测试/构建时前端卡片一片空白干等，点停后已跑日志全丢；5~15 分钟超慢任务或未来 Spec 15 外部 MCP 慢工具会锁死聊天框 |
+| **G6** | `observability.py` 中 `trace_step` 在 `abort_event.is_set()` 时会无条件覆写 `status = "aborted"`（[observability.py](../../backend/app/observability.py#L196-L197)），且工具调用/暂停/回滚/后台任务缺乏细粒度埋点 | ① `paused` / `rolled_back` / `backgrounded` 会被误记为 `aborted` 或 `failed`；② 无法在 Langfuse 中区分“工具超时 / 用户急停 / 正常失败 / 转后台”，也无法把脱离主协程的后台任务串联回原 Trace |
 
 ---
 
@@ -186,11 +186,11 @@ sequenceDiagram
 
 ## 5. 全链路 Langfuse 可观测性设计（核心章节）
 
-> 本节严格对齐 `backend/app/observability.py` 与 `specs/18-runtime-guardrails-and-hitl.md §10` 的契约：所有埋点以 `session_id = conversation_id` 聚合，严格遵守内容脱敏门控与故障隔离红线。
+> 本节严格对齐 `backend/app/observability.py` 与 `docs/architecture/18-runtime-guardrails-and-hitl.md §10` 的契约：所有埋点以 `session_id = conversation_id` 聚合，严格遵守内容脱敏门控与故障隔离红线。
 
 ### 5.1 `backend/app/observability.py` 前置升级（必做）
 
-当前 `observability.py`（[observability.py](../backend/app/observability.py#L188-L197)）存在两处与本 Spec 冲突的硬编码逻辑，必须先升级：
+当前 `observability.py`（[observability.py](../../backend/app/observability.py#L188-L197)）存在两处与本 Spec 冲突的硬编码逻辑，必须先升级：
 
 1. **放行非错误控制态，避免被 `fail()` 或 `abort_event` 误覆写**：
    - 定义非异常控制终态集合：`_NON_ERROR_STATES = ("waiting_signal", "sleeping", "paused", "rolled_back", "backgrounded", "timed_out")`。
@@ -280,7 +280,7 @@ CREATE INDEX IF NOT EXISTS idx_bg_tasks_conv_status
 - `agent_runs.state` 允许值：`'running' | 'stopping' | 'paused' | 'waiting_signal' | 'sleeping' | 'complete' | 'aborted' | 'failed' | 'interrupted'`
 - `agent_runs.stop_reason` 允许值：`'complete' | 'aborted' | 'paused' | 'rolled_back' | 'failed' | 'interrupted' | 'loop_capped' | 'budget_capped' | 'restart_limit'`
 
-### 6.2 `StreamEvent` 增量（`src/shared/types.ts` & 同步 `specs/02-stream-events.md`）
+### 6.2 `StreamEvent` 增量（`src/shared/types.ts` & 同步 `docs/architecture/02-stream-events.md`）
 
 ```typescript
 export type RunState =
@@ -373,7 +373,7 @@ POST   /api/conversations/{conv_id}/background-tasks/{task_id}/cancel
 | L3 Routers & Main | `backend/app/routers/misc.py`、`backend/app/routers/runtime.py`、`backend/app/routers/background_tasks.py`（新）、`backend/app/main.py` | 扩展 `/runs/{run_id}/abort`；新增 `/tool-logs/{call_id}`、`/tools/{call_id}/background` 与 `/background-tasks/*`；`lifespan` 挂载 `background_task_service.recover()` 与 `shutdown()` |
 | L4 Shared & Store | `src/shared/types.ts`、`src/db/schema.ts`、`src/lib/api.ts`、`src/stores/app-store.ts` | 同步 `RunState`/`RunStopReason`/`StreamEvent`/`BackgroundTaskRecord`；维护 `liveToolOutputByCallId` 与 `backgroundTasksByConv`；消费新增 SSE 事件与快照同步 |
 | L5 UI | `src/components/message-input.tsx`、`src/components/RuntimeControls.tsx`、`src/components/message-parts.tsx`、`src/components/chat-panel.tsx`、`src/components/background-tasks-drawer.tsx`（新） | 「正在停止…」过渡态、暂停/停止交互、`⏸ 运行已暂停 [继续执行] [彻底结束]` 与编辑取消回滚、Bash 卡片实时滚动日志与「转后台运行」按钮、聊天顶栏「后台任务」徽标与抽屉 |
-| Docs | `specs/02-stream-events.md`、`CLAUDE.md` | 同步新增事件协议、工具清单与 Spec 19 索引 |
+| Docs | `docs/architecture/02-stream-events.md`、`CLAUDE.md` | 同步新增事件协议、工具清单与 Spec 19 索引 |
 
 ---
 
@@ -395,7 +395,7 @@ POST   /api/conversations/{conv_id}/background-tasks/{task_id}/cancel
 - [x] 完成 `conversation_context.py` 前序工具上下文继承与 `conversation_service.py` 回滚快照
 - [x] 完成 `BackgroundTaskService`、内置工具 `list_background_tasks`/`cancel_background_task` 与 REST 路由
 - [x] 完成前端 Store、Bash 实时日志卡片、暂停/继续/回滚交互与右上角「后台任务」抽屉
-- [x] 同步更新 `specs/02-stream-events.md` 与 `CLAUDE.md`
+- [x] 同步更新 `docs/architecture/02-stream-events.md` 与 `CLAUDE.md`
 - [x] 通过 `pnpm typecheck`、`pnpm lint`、`pytest` 与 Playwright E2E
 
 #### 必测自动化用例（Pytest + Playwright E2E）
